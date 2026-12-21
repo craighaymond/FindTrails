@@ -1,0 +1,16 @@
+# Python virtual environment & caches
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Local runtime data, SQLite DB, settings (may contain API keys), and downloaded trails
+data/
+trails/
+
+# OS / IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
