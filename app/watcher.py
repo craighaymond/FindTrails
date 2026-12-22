@@ -108,10 +108,12 @@ class DownloadsWatcher:
                 return
 
             gpx_bytes, gpx_name = convert_any_to_gpx(data, path.name)
+            is_recorded_activity = path.suffix.lower() in (".fit", ".tcx")
             res = ingest_gpx_bytes(
                 data=gpx_bytes,
                 original_filename=gpx_name,
                 source="watcher",
+                allow_spatial_duplicate=is_recorded_activity,
                 settings=settings,
             )
 

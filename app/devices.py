@@ -106,6 +106,8 @@ def fit_bytes_to_gpx(fit_bytes: bytes, fallback_name: str = "Garmin Course") -> 
     import gpxpy.gpx
 
     course_name = ""
+    sport_name = ""
+    session_start = None
     points: list[tuple[float, float, float | None, Any]] = []
 
     with fitdecode.FitReader(io.BytesIO(fit_bytes)) as reader:
@@ -116,6 +118,13 @@ def fit_bytes_to_gpx(fit_bytes: bytes, fallback_name: str = "Garmin Course") -> 
                 val = frame.get_value("name")
                 if val and str(val).strip():
                     course_name = str(val).strip()
+            elif frame.name == "session":
+                if not sport_name and frame.has_field("sport"):
+                    sp = frame.get_value("sport")
+                    if sp and str(sp).strip().lower() not in ("generic", "none"):
+                        sport_name = str(sp).replace("_", " ").strip().title()
+                if session_start is None and frame.has_field("start_time"):
+                    session_start = frame.get_value("start_time")
             elif frame.name == "record":
                 lat_raw = frame.get_value("position_lat") if frame.has_field("position_lat") else None
                 lon_raw = frame.get_value("position_long") if frame.has_field("position_long") else None
@@ -134,7 +143,13 @@ def fit_bytes_to_gpx(fit_bytes: bytes, fallback_name: str = "Garmin Course") -> 
     if len(points) < 2:
         raise ValueError("FIT file contains fewer than 2 GPS track points.")
 
-    final_name = course_name or Path(fallback_name).stem
+    ts_for_name = session_start or points[0][3]
+    if course_name:
+        final_name = course_name
+    elif sport_name and ts_for_name is not None and hasattr(ts_for_name, "strftime"):
+        final_name = f"{sport_name} {ts_for_name.strftime('%Y-%m-%d')}"
+    else:
+        final_name = Path(fallback_name).stem
     gpx = gpxpy.gpx.GPX()
     gpx.creator = "OpenTrails (Garmin Device Import)"
     gpx.name = final_name
@@ -177,6 +192,8 @@ def scan_device_trails(root_dir: str | None = None) -> dict[str, Any]:
         garmin_dir = root / "GARMIN" if (root / "GARMIN").exists() else (root / "Garmin" if (root / "Garmin").exists() else None)
         if garmin_dir and garmin_dir.is_dir():
             for label, sub in (
+                ("Activity", garmin_dir / "Activity"),
+                ("Activities", garmin_dir / "Activities"),
                 ("Courses", garmin_dir / "Courses"),
                 ("GPX", garmin_dir / "GPX"),
                 ("NewFiles", garmin_dir / "NewFiles"),
@@ -187,7 +204,7 @@ def scan_device_trails(root_dir: str | None = None) -> dict[str, Any]:
             subfolders.append(("Folder", root))
 
         for folder_label, folder in subfolders:
-            for ext in ("*.gpx", "*.fit"):
+            for ext in ("*.gpx", "*.fit", "*.tcx"):
                 for fp in folder.glob(ext):
                     if not fp.is_file():
                         continue
@@ -195,6 +212,7 @@ def scan_device_trails(root_dir: str | None = None) -> dict[str, Any]:
                     if key in seen_paths:
                         continue
                     seen_paths.add(key)
+                    st = fp.stat()
                     items.append(
                         {
                             "device_name": dev_name,
@@ -202,10 +220,11 @@ def scan_device_trails(root_dir: str | None = None) -> dict[str, Any]:
                             "filename": fp.name,
                             "name": fp.stem,
                             "ext": fp.suffix.lower().lstrip("."),
-                            "size_kb": round(fp.stat().st_size / 1024.0, 1),
+                            "size_kb": round(st.st_size / 1024.0, 1),
+                            "mtime": st.st_mtime,
                             "file_path": key,
                         }
                     )
 
-    items.sort(key=lambda x: (x["device_name"].lower(), x["folder"].lower(), x["name"].lower()))
+    items.sort(key=lambda x: (x["device_name"].lower(), x["folder"].lower(), -(x.get("mtime") or 0), x["name"].lower()))
     return {"usb_devices": devices, "count": len(items), "trails": items}

@@ -725,16 +725,21 @@ async def api_import_device_trails(req: DeviceImportRequest) -> dict[str, Any]:
         if not fp.exists() or not fp.is_file():
             return {"filename": fp.name, "status": "error", "message": "File not found on device"}
         try:
+            from app.formats import convert_any_to_gpx
+
             raw = fp.read_bytes()
             if fp.suffix.lower() == ".fit":
                 gpx_bytes, fname = fit_bytes_to_gpx(raw, fallback_name=fp.name)
-            else:
+            elif fp.suffix.lower() == ".gpx":
                 gpx_bytes, fname = raw, fp.name
+            else:
+                gpx_bytes, fname = convert_any_to_gpx(raw, fp.name)
             res = ingest_gpx_bytes(
                 data=gpx_bytes,
                 original_filename=fname,
                 source=f"device:{req.device_name}",
                 source_id=fp.name,
+                allow_spatial_duplicate=True,
                 settings=settings,
             )
             return {"filename": fp.name, **res.to_dict()}
@@ -777,7 +782,7 @@ def api_send_to_usb(trail_id: int, req: SendToDeviceRequest) -> dict[str, Any]:
 @app.post("/api/import")
 async def api_import_files(
     files: list[UploadFile] = File(...),
-    allow_spatial_duplicate: bool = Form(default=False),
+    allow_spatial_duplicate: bool = Form(default=True),
 ) -> dict[str, Any]:
     import asyncio
 

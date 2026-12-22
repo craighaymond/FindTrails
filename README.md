@@ -14,7 +14,7 @@
 - **Auto-Organized Library:** Every trail is automatically filed into `trails/<Country>/<State>/`, deduplicated, and enriched with elevation data so your Garmin gets real elevation charts and ClimbPro.
 - **Non-Destructive GPX Editor:** Move points, draw new segments, trim start/end, reverse direction, convert to out-and-back, or drop waypoints—always saving as a new copy so your original download is never overwritten.
 - **Multi-Format Import & Export:** Import `.gpx`, `.kml`, `.kmz`, `.geojson`, `.fit`, and `.tcx` files, and export in your preferred format (`.gpx`, `.kml`, or `.geojson`).
-- **Garmin Watch Sync:** Send GPX trails straight to a plugged-in Garmin USB watch (`GARMIN/NewFiles`), import existing `.gpx`/`.fit` courses off your watch, or use Garmin Connect / Explore wireless sync.
+- **Garmin Watch Sync:** Send GPX trails straight to a plugged-in Garmin USB watch (`GARMIN/NewFiles`), import existing `.gpx`/`.fit` courses and recorded hikes (`GARMIN/Activity`) off your watch to compare or edit alongside saved routes, or use Garmin Connect / Explore wireless sync.
 - **Downloads Auto-Import:** Turn on Auto-Import to automatically organize GPX files you export in your browser from any other trail site.
 
 ---
