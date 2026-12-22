@@ -25,11 +25,11 @@
       <button class="tab-btn" data-tab="explore">Globe Explore</button>
       <button class="tab-btn" data-tab="ideas">Trail Ideas</button>
       <button class="tab-btn" data-tab="map">My Trails &amp; Map</button>
-      <button class="tab-btn" data-tab="settings">Settings &amp; Watcher</button>
+      <button class="tab-btn" data-tab="settings">Settings</button>
     </nav>
     <div class="topbar-right">
       <button class="pill pill-btn support-pill" id="btn-open-support" type="button" title="Support OpenTrails">♥ Support</button>
-      <button class="pill pill-btn" id="watcher-pill" type="button" title="Click to toggle Downloads Folder Auto-Organizer">Watcher: Off</button>
+      <button class="pill pill-btn" id="watcher-pill" type="button" title="Click to toggle automatic import of .gpx files from your Downloads folder">Auto-Import: Off</button>
       <button class="btn btn-sm btn-danger" id="btn-shutdown" type="button" title="Shut down the local OpenTrails server">Exit Server</button>
     </div>
   </header>
@@ -164,7 +164,7 @@
           </div>
           <div class="source-note muted small" id="source-description"></div>
           <div class="quick-open-bar">
-            <span class="muted small">Browser sources (auto-caught by Watcher):</span>
+            <span class="muted small">Browser sources (caught automatically when Auto-Import is On):</span>
             <button class="btn btn-sm btn-ghost quick-open-btn" data-site="alltrails" type="button">AllTrails ↗</button>
             <button class="btn btn-sm btn-ghost quick-open-btn" data-site="caltopo" type="button">CalTopo ↗</button>
             <button class="btn btn-sm btn-ghost quick-open-btn" data-site="peakbagger" type="button">Peakbagger ↗</button>
@@ -399,7 +399,7 @@
           <div class="empty-state" style="grid-column:1/-1;">
             Enter a broad idea like <b>Arizona hike</b> or <b>Phoenix mountain bike trail</b> and click <b>Find Trail Ideas</b>.
             <div class="muted small" style="margin-top:6px;">
-              Works immediately with Wikipedia; add a free <b>YouTube Data API</b> or <b>Brave Search API</b> key in <b>Settings &amp; Watcher</b> to pull recent YouTube, Reddit, Strava, Trailforks, and Instagram posts!
+              Works immediately with Google News &amp; Wikipedia; add a free <b>YouTube Data API</b> or <b>Brave Search API</b> key in <b>Settings</b> to pull recent YouTube, Reddit, Strava, Trailforks, and Instagram posts!
             </div>
           </div>
         </div>
@@ -410,9 +410,9 @@
     <section id="tab-settings" class="tab-panel">
       <div class="settings-grid">
         <div class="card">
-          <h3>Library &amp; Auto-Organizer (Downloads Watcher)</h3>
+          <h3>Library &amp; Downloads Auto-Import</h3>
           <p class="muted small">
-            Enable the Downloads Watcher to automatically organize GPX files you download in your browser
+            Turn on Downloads Auto-Import to automatically organize GPX files you download in your browser
             (e.g., from AllTrails, Gaia GPS, Komoot, or Wikiloc) into <code>Country / State</code> folders.
           </p>
           <div class="form-stack">
@@ -422,7 +422,7 @@
             </div>
             <label class="checkbox-inline">
               <input type="checkbox" id="set-watch-enabled" />
-              Enable automatic Downloads folder watcher
+              Enable automatic import from Downloads folder
             </label>
             <div class="field">
               <label for="set-watch-dir">Watched Folder (Browser Downloads)</label>
@@ -500,7 +500,7 @@
         </div>
 
         <div class="card settings-full">
-          <h3>Recent Watcher Activity</h3>
+          <h3>Recent Auto-Import Activity</h3>
           <div id="watcher-log" class="watcher-log">
             <div class="muted small">No auto-imported files yet.</div>
           </div>

@@ -1352,7 +1352,7 @@ function renderWebLinksPanel() {
   panel.innerHTML = `
     <div class="web-links-header" id="web-links-toggle">
       <span><span class="group-chevron">${chev}</span>${escapeHtml(label)}</span>
-      <span class="muted small">Direct links — Downloads Watcher auto-files any .gpx you export</span>
+      <span class="muted small">Direct links — Auto-Import files any .gpx you export</span>
     </div>
     ${
       state.webLinksOpen && items.length
@@ -1755,7 +1755,7 @@ document.querySelectorAll(".quick-open-btn").forEach((btn) => {
       webgpx: q ? `https://www.google.com/search?q=${encodeURIComponent(`"${q}" gpx trail download`)}` : "https://www.google.com/search?q=hiking+trail+gpx+download",
     };
     if (state.currentSettings && !state.currentSettings.watch_enabled) {
-      toast("Tip: Click 'Watcher: Off' in the top-right to auto-organize GPX files you export!", "warn");
+      toast("Tip: Click 'Auto-Import: Off' in the top-right to auto-organize GPX files you export!", "warn");
     }
     window.open(urls[btn.dataset.site] || urls.alltrails, "_blank", "noopener");
   });
@@ -1969,7 +1969,7 @@ async function pollQueue() {
       const latest = events[0];
       if (state.lastWatcherEventTs && latest.timestamp !== state.lastWatcherEventTs) {
         toast(
-          `Watcher: ${latest.filename} — ${latest.message}`,
+          `Auto-Import: ${latest.filename} — ${latest.message}`,
           latest.status === "imported" ? "ok" : latest.status.startsWith("duplicate") ? "warn" : "err"
         );
         if (latest.status === "imported") {
@@ -1998,8 +1998,8 @@ document.getElementById("watcher-pill").addEventListener("click", async () => {
     updateWatcherUI(res.watcher);
     toast(
       res.watcher.running
-        ? `Downloads Watcher enabled (${res.watcher.watch_dir})`
-        : "Downloads Watcher disabled"
+        ? `Downloads Auto-Import enabled (${res.watcher.watch_dir})`
+        : "Downloads Auto-Import disabled"
     );
   } catch (err) {
     toast(`Failed to toggle watcher: ${err.message}`, "err");
@@ -2008,13 +2008,13 @@ document.getElementById("watcher-pill").addEventListener("click", async () => {
 function updateWatcherUI(watcher) {
   const pill = document.getElementById("watcher-pill");
   if (watcher?.running) {
-    pill.textContent = "Watcher: Active";
+    pill.textContent = "Auto-Import: On";
     pill.classList.add("active");
-    pill.title = `Watching ${watcher.watch_dir}`;
+    pill.title = `Auto-importing .gpx files from ${watcher.watch_dir}`;
   } else {
-    pill.textContent = "Watcher: Off";
+    pill.textContent = "Auto-Import: Off";
     pill.classList.remove("active");
-    pill.title = "Enable in Settings & Watcher";
+    pill.title = "Click to automatically import .gpx files downloaded in your browser";
   }
 
   const log = document.getElementById("watcher-log");

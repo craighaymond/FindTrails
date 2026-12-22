@@ -12,7 +12,7 @@
 - **Auto-Organized Library:** Every trail is automatically filed into `trails/<Country>/<State>/`, deduplicated, and enriched with elevation data so your Garmin gets real elevation charts and ClimbPro.
 - **Non-Destructive GPX Editor:** Move points, draw new segments, trim start/end, reverse direction, convert to out-and-back, or drop waypoints—always saving as a new copy so your original download is never overwritten.
 - **Garmin Watch Sync:** Send GPX trails straight to a plugged-in Garmin USB watch (`GARMIN/NewFiles`), import existing `.gpx`/`.fit` courses off your watch, or use Garmin Connect / Explore wireless sync.
-- **Downloads Watcher:** Turn on the folder watcher to automatically organize GPX files you export in your browser from any other trail site.
+- **Downloads Auto-Import:** Turn on Auto-Import to automatically organize GPX files you export in your browser from any other trail site.
 
 ---
 
@@ -54,7 +54,7 @@ python run.py
 
 ## Optional API Keys (Not Required)
 
-OpenTrails works out of the box with **zero API keys**. If you want to expand **Trail Ideas** or web trail links, you can optionally add free API keys in **Settings & Watcher**:
+OpenTrails works out of the box with **zero API keys**. If you want to expand **Trail Ideas** or web trail links, you can optionally add free API keys in **Settings**:
 - **Brave Search API** (free tier: 2,000 searches/month) or **Google Custom Search API**
 - **YouTube Data API v3** (free tier for recent hike/MTB condition videos)
 
