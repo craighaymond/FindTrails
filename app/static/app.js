@@ -4095,6 +4095,17 @@ function renderEditorGeometry() {
       : [];
   editorMap.getSource("ed-draft").setData({ type: "FeatureCollection", features: draftFeats });
 
+  if (editorMap.getSource("ed-draft-pts")) {
+    editorMap.getSource("ed-draft-pts").setData({
+      type: "FeatureCollection",
+      features: editorDraftSeg.map((p) => ({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [p.lon, p.lat] },
+        properties: {},
+      })),
+    });
+  }
+
   // Live stats
   let totalKm = 0;
   let totalPts = 0;
@@ -4196,8 +4207,86 @@ function validateEditorNewName() {
   saveBtn.disabled = conflict;
 }
 
+let editorFreehandDrawing = false;
+let editorLastDrawPx = null;
+
+function _findEditorSnapPoint(lngLat, maxPx = 18) {
+  if (!editorMap || !editorMapLoaded) return null;
+  const cursorPx = editorMap.project([lngLat.lng, lngLat.lat]);
+  let best = null;
+  let bestDist = maxPx;
+
+  const activeSegs = getTrimmedEditorSegments();
+  for (const seg of activeSegs) {
+    if (!seg.length) continue;
+    // Prioritize exact segment start/end points with slightly larger snap radius
+    for (const endIdx of [0, seg.length - 1]) {
+      const pt = seg[endIdx];
+      const pPx = editorMap.project([pt.lon, pt.lat]);
+      const d = Math.hypot(pPx.x - cursorPx.x, pPx.y - cursorPx.y);
+      if (d <= maxPx + 4 && (!best || !best.isEndpoint || d < bestDist)) {
+        bestDist = d;
+        best = { lat: pt.lat, lon: pt.lon, isEndpoint: true };
+      }
+    }
+    if (best && best.isEndpoint) continue;
+    for (const pt of seg) {
+      const pPx = editorMap.project([pt.lon, pt.lat]);
+      const d = Math.hypot(pPx.x - cursorPx.x, pPx.y - cursorPx.y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = { lat: pt.lat, lon: pt.lon, isEndpoint: false };
+      }
+    }
+  }
+  return best;
+}
+
+function _updateEditorSnapAndPreview(lngLat) {
+  if (!editorMap || !editorMapLoaded) return;
+  const snapSrc = editorMap.getSource("ed-snap-dot");
+  const prevSrc = editorMap.getSource("ed-preview-line");
+  if (!lngLat || editorMode !== "add-seg") {
+    if (snapSrc) snapSrc.setData({ type: "FeatureCollection", features: [] });
+    if (prevSrc) prevSrc.setData({ type: "FeatureCollection", features: [] });
+    return;
+  }
+
+  const snap = _findEditorSnapPoint(lngLat);
+  const targetLon = snap ? snap.lon : lngLat.lng;
+  const targetLat = snap ? snap.lat : lngLat.lat;
+
+  if (snapSrc) {
+    snapSrc.setData({
+      type: "FeatureCollection",
+      features: snap
+        ? [{ type: "Feature", geometry: { type: "Point", coordinates: [snap.lon, snap.lat] }, properties: { ep: snap.isEndpoint } }]
+        : [],
+    });
+  }
+  if (prevSrc) {
+    const prevFeats =
+      editorDraftSeg.length >= 1
+        ? [{
+            type: "Feature",
+            geometry: {
+              type: "LineString",
+              coordinates: [
+                [editorDraftSeg[editorDraftSeg.length - 1].lon, editorDraftSeg[editorDraftSeg.length - 1].lat],
+                [targetLon, targetLat],
+              ],
+            },
+            properties: {},
+          }]
+        : [];
+    prevSrc.setData({ type: "FeatureCollection", features: prevFeats });
+  }
+}
+
 function setEditorMode(mode) {
   editorMode = mode;
+  editorFreehandDrawing = false;
+  editorLastDrawPx = null;
   document.querySelectorAll(".editor-mode-btn").forEach((b) => {
     b.classList.toggle("btn-primary", b.dataset.mode === mode);
   });
@@ -4209,11 +4298,16 @@ function setEditorMode(mode) {
     if (mode === "shift") {
       editorMap.dragPan.disable();
       editorMap.getCanvas().style.cursor = "move";
+    } else if (isAdd) {
+      editorMap.dragPan.disable();
+      editorMap.getCanvas().style.cursor = "crosshair";
+      toast("Add Segment: click or drag to draw (snaps magnetically to existing trail). Click Finish Segment when done.", "ok");
     } else {
       editorMap.dragPan.enable();
-      editorMap.getCanvas().style.cursor = isAdd || mode === "waypoint" ? "crosshair" : "";
+      editorMap.getCanvas().style.cursor = mode === "waypoint" ? "crosshair" : "";
     }
   }
+  _updateEditorSnapAndPreview(null);
   renderEditorGeometry();
 }
 
@@ -4287,6 +4381,18 @@ function ensureEditorMap() {
       type: "geojson",
       data: { type: "FeatureCollection", features: [] },
     });
+    editorMap.addSource("ed-draft-pts", {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    });
+    editorMap.addSource("ed-preview-line", {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    });
+    editorMap.addSource("ed-snap-dot", {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    });
     editorMap.addLayer({
       id: "ed-lines-casing",
       type: "line",
@@ -4317,18 +4423,50 @@ function ensureEditorMap() {
       type: "line",
       source: "ed-draft",
       layout: { "line-join": "round", "line-cap": "round" },
-      paint: { "line-color": "#22c55e", "line-width": 3.5, "line-dasharray": [2, 2] },
+      paint: { "line-color": "#22c55e", "line-width": 4 },
+    });
+    editorMap.addLayer({
+      id: "ed-preview-main",
+      type: "line",
+      source: "ed-preview-line",
+      layout: { "line-join": "round", "line-cap": "round" },
+      paint: { "line-color": "#86efac", "line-width": 2.5, "line-dasharray": [2, 2], "line-opacity": 0.9 },
+    });
+    editorMap.addLayer({
+      id: "ed-draft-pts-layer",
+      type: "circle",
+      source: "ed-draft-pts",
+      paint: {
+        "circle-radius": 4.5,
+        "circle-color": "#22c55e",
+        "circle-stroke-width": 2,
+        "circle-stroke-color": "#ffffff",
+      },
+    });
+    editorMap.addLayer({
+      id: "ed-snap-dot-layer",
+      type: "circle",
+      source: "ed-snap-dot",
+      paint: {
+        "circle-radius": 9,
+        "circle-color": "rgba(34, 197, 94, 0.25)",
+        "circle-stroke-width": 2.5,
+        "circle-stroke-color": "#4ade80",
+      },
     });
 
+    const _appendDraftPoint = (lngLat) => {
+      const snap = _findEditorSnapPoint(lngLat);
+      const lat = Number((snap ? snap.lat : lngLat.lat).toFixed(6));
+      const lon = Number((snap ? snap.lon : lngLat.lng).toFixed(6));
+      const prev = editorDraftSeg[editorDraftSeg.length - 1];
+      if (prev && Math.abs(prev.lat - lat) < 1e-6 && Math.abs(prev.lon - lon) < 1e-6) return;
+      editorDraftSeg.push({ lat, lon, ele: null });
+      renderEditorGeometry();
+    };
+
     editorMap.on("click", (e) => {
-      if (editorMode === "add-seg") {
-        editorDraftSeg.push({
-          lat: Number(e.lngLat.lat.toFixed(6)),
-          lon: Number(e.lngLat.lng.toFixed(6)),
-          ele: null,
-        });
-        renderEditorGeometry();
-      } else if (editorMode === "waypoint") {
+      if (editorMode === "waypoint") {
         const label = prompt("Waypoint name (e.g. Trailhead, Water, Summit):", "Waypoint");
         if (label && label.trim()) {
           editorWaypoints.push({
@@ -4342,12 +4480,28 @@ function ensureEditorMap() {
       }
     });
 
-    // Shift Entire GPX drag support
+    // Add-Segment (click or freehand drag with magnetic trail snapping) + Shift Entire GPX
     editorMap.on("mousedown", (e) => {
-      if (editorMode !== "shift" || e.originalEvent.button !== 0) return;
-      editorShiftDrag = { lat: e.lngLat.lat, lon: e.lngLat.lng };
+      if (e.originalEvent.button !== 0) return;
+      if (editorMode === "add-seg") {
+        editorFreehandDrawing = true;
+        editorLastDrawPx = e.point;
+        _appendDraftPoint(e.lngLat);
+      } else if (editorMode === "shift") {
+        editorShiftDrag = { lat: e.lngLat.lat, lon: e.lngLat.lng };
+      }
     });
     editorMap.on("mousemove", (e) => {
+      if (editorMode === "add-seg") {
+        if (editorFreehandDrawing) {
+          if (!editorLastDrawPx || Math.hypot(e.point.x - editorLastDrawPx.x, e.point.y - editorLastDrawPx.y) >= 10) {
+            editorLastDrawPx = e.point;
+            _appendDraftPoint(e.lngLat);
+          }
+        }
+        _updateEditorSnapAndPreview(e.lngLat);
+        return;
+      }
       if (editorMode !== "shift" || !editorShiftDrag) return;
       const dLat = e.lngLat.lat - editorShiftDrag.lat;
       const dLon = e.lngLat.lng - editorShiftDrag.lon;
@@ -4370,6 +4524,8 @@ function ensureEditorMap() {
     });
     window.addEventListener("mouseup", () => {
       editorShiftDrag = null;
+      editorFreehandDrawing = false;
+      editorLastDrawPx = null;
     });
 
     const editorCardEl = document.querySelector(".modal-card-editor");
