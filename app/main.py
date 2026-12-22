@@ -34,6 +34,8 @@ from app.http_client import close_http_clients
 from app.organizer import delete_trail, enrich_library_trails, ingest_gpx_bytes, scan_library_folder
 from app.sources import get_source, list_sources
 from app.threading_pool import MAX_WORKERS, get_worker_pool, shutdown_worker_pool
+from app.updater import apply_update, check_for_update
+from app.version import APP_VERSION
 from app.watcher import downloads_watcher
 
 STATIC_DIR = (BUNDLE_ROOT / "app" / "static") if IS_FROZEN else (Path(__file__).resolve().parent / "static")
@@ -114,7 +116,17 @@ def serve_index() -> FileResponse:
 
 @app.get("/api/health")
 def api_health() -> dict[str, str]:
-    return {"app": "findtrails", "status": "ok"}
+    return {"app": "findtrails", "status": "ok", "version": APP_VERSION}
+
+
+@app.get("/api/update/check")
+async def api_update_check(force: bool = Query(default=False)) -> dict[str, Any]:
+    return await check_for_update(force=force)
+
+
+@app.post("/api/update/apply")
+async def api_update_apply() -> dict[str, Any]:
+    return await apply_update()
 
 
 @app.get("/api/satellite-date")

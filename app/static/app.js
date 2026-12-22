@@ -4727,6 +4727,107 @@ document.getElementById("btn-snapshot-print").addEventListener("click", () => {
   win.document.close();
 });
 
+/* ==================== AUTO-UPDATE CHECKER ==================== */
+let latestUpdateInfo = null;
+
+async function checkAppUpdate(force = false, showFeedback = false) {
+  try {
+    const info = await api(`/api/update/check?force=${force ? "true" : "false"}`);
+    latestUpdateInfo = info;
+    const verEl = document.getElementById("app-version-label");
+    if (verEl && info.current_version) verEl.textContent = `v${info.current_version}`;
+
+    const pill = document.getElementById("btn-open-update");
+    if (info.update_available) {
+      if (pill) {
+        pill.textContent = `⬆ Update v${info.latest_version}`;
+        pill.classList.remove("hidden");
+      }
+      if (showFeedback) {
+        openUpdateModal();
+      }
+    } else {
+      if (pill) pill.classList.add("hidden");
+      if (showFeedback) {
+        if (info.error) {
+          toast(`Could not check updates: ${info.error}`, "warn");
+        } else {
+          toast(`FindTrails v${info.current_version} is up to date!`, "ok");
+        }
+      }
+    }
+  } catch (err) {
+    if (showFeedback) toast(`Update check failed: ${err.message}`, "warn");
+  }
+}
+
+function openUpdateModal() {
+  if (!latestUpdateInfo) return;
+  const info = latestUpdateInfo;
+  document.getElementById("update-modal-title").textContent =
+    `⬆ FindTrails v${info.latest_version} Available`;
+  const sizeTxt = info.asset_size_mb ? ` • ${info.asset_size_mb} MB` : "";
+  const modeTxt = info.is_frozen && info.asset_name
+    ? `Downloads & launches ${info.asset_name}${sizeTxt}`
+    : "Runs safe git pull or opens GitHub Releases";
+  document.getElementById("update-modal-subtitle").textContent =
+    `Installed: v${info.current_version} → Latest: v${info.latest_version} (${modeTxt})`;
+  document.getElementById("update-modal-notes").textContent =
+    info.release_notes || "Includes new features, performance improvements, and bug fixes.";
+  document.getElementById("update-modal-status").textContent = "";
+  const ghLink = document.getElementById("btn-update-github");
+  if (ghLink && info.release_url) ghLink.href = info.release_url;
+  const applyBtn = document.getElementById("btn-apply-update");
+  applyBtn.disabled = false;
+  applyBtn.textContent = info.is_frozen && info.asset_name ? "⬆ Download & Install" : "⬆ Upgrade Now";
+  document.getElementById("update-modal").classList.remove("hidden");
+}
+
+document.getElementById("btn-open-update").addEventListener("click", openUpdateModal);
+document.getElementById("btn-close-update").addEventListener("click", () => {
+  document.getElementById("update-modal").classList.add("hidden");
+});
+document.getElementById("update-modal").addEventListener("click", (e) => {
+  if (e.target.id === "update-modal") document.getElementById("update-modal").classList.add("hidden");
+});
+document.getElementById("btn-check-update").addEventListener("click", async () => {
+  const btn = document.getElementById("btn-check-update");
+  btn.disabled = true;
+  try {
+    await checkAppUpdate(true, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+document.getElementById("btn-apply-update").addEventListener("click", async () => {
+  const btn = document.getElementById("btn-apply-update");
+  const statusEl = document.getElementById("update-modal-status");
+  btn.disabled = true;
+  btn.textContent = "⏳ Upgrading...";
+  statusEl.textContent = "Downloading latest release from GitHub...";
+  try {
+    const res = await api("/api/update/apply", { method: "POST" });
+    statusEl.textContent = res.message || "Update finished.";
+    if (res.shutting_down) {
+      userInitiatedShutdown = true;
+      toast(res.message, "ok");
+      setTimeout(() => setServerStatus(false, true), 1200);
+    } else if (res.status === "pulled" || res.status === "downloaded") {
+      toast(res.message, "ok");
+    } else if (res.status === "manual" && res.release_url) {
+      window.open(res.release_url, "_blank", "noopener");
+    } else if (res.status === "error") {
+      toast(res.message, "warn");
+    }
+  } catch (err) {
+    statusEl.textContent = `Upgrade failed: ${err.message}`;
+    toast(`Upgrade failed: ${err.message}`, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "⬆ Upgrade Now";
+  }
+});
+
 /* ==================== BOOT ==================== */
 document.getElementById("btn-open-support").addEventListener("click", () => {
   document.getElementById("support-modal").classList.remove("hidden");
@@ -4752,4 +4853,5 @@ document.getElementById("btn-close-disclaimer").addEventListener("click", () => 
   } catch {
     setServerStatus(false);
   }
+  setTimeout(() => checkAppUpdate(false, false), 3000);
 })();

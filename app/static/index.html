@@ -28,6 +28,7 @@
       <button class="tab-btn" data-tab="settings">Settings</button>
     </nav>
     <div class="topbar-right">
+      <button class="pill pill-btn update-pill hidden" id="btn-open-update" type="button" title="A new release of FindTrails is available">⬆ Update</button>
       <button class="pill pill-btn support-pill" id="btn-open-support" type="button" title="Support FindTrails">♥ Support</button>
       <button class="pill pill-btn" id="watcher-pill" type="button" title="Click to toggle automatic import of .gpx files from your Downloads folder">Auto-Import: Off</button>
       <button class="btn btn-sm btn-danger" id="btn-shutdown" type="button" title="Stop the local FindTrails server and exit">Exit App</button>
@@ -499,6 +500,7 @@
             <div class="settings-actions">
               <button class="btn btn-primary" id="btn-save-settings" type="button">Save Settings</button>
               <button class="btn" id="btn-rescan" type="button">Rescan Library Folder</button>
+              <button class="btn" id="btn-check-update" type="button">⬆ Check for Updates (<span id="app-version-label">v1.0.1</span>)</button>
               <button class="btn btn-danger" id="btn-clear-cache" type="button" title="Clear local SQLite discovery cache (does not delete saved GPX files)">Clear Discovery Cache (<span id="cache-count">0</span>)</button>
             </div>
           </div>
@@ -771,6 +773,25 @@
         <button class="btn" id="btn-snapshot-download" type="button">⬇ Download</button>
         <button class="btn hidden" id="btn-snapshot-share" type="button">📤 Share</button>
         <button class="btn btn-ghost" id="btn-snapshot-print" type="button">🖨 Print / Save PDF</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- UPDATE AVAILABLE MODAL -->
+  <div id="update-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="width:min(520px, 92vw);">
+      <div class="modal-header">
+        <div>
+          <h3 id="update-modal-title">⬆ Update Available</h3>
+          <div class="muted small" id="update-modal-subtitle">A new FindTrails release is ready</div>
+        </div>
+        <button class="btn btn-sm btn-ghost" id="btn-close-update" type="button">✕</button>
+      </div>
+      <div class="update-notes" id="update-modal-notes"></div>
+      <div class="muted small" id="update-modal-status"></div>
+      <div class="snapshot-actions" style="justify-content:flex-end;">
+        <a class="btn btn-ghost" id="btn-update-github" href="https://github.com/craighaymond/FindTrails/releases" target="_blank" rel="noopener" style="text-decoration:none;">View on GitHub ↗</a>
+        <button class="btn btn-primary" id="btn-apply-update" type="button">⬆ Upgrade Now</button>
       </div>
     </div>
   </div>
