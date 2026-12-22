@@ -2763,19 +2763,55 @@ async function loadCachedInExploreView() {
   } catch {}
 }
 
+let exploreAutoScanTimer = null;
+let exploreScanInFlight = false;
+let exploreLastAutoBbox = "";
+
+function _exploreBboxKey(info) {
+  return `${info.south.toFixed(2)},${info.west.toFixed(2)},${info.north.toFixed(2)},${info.east.toFixed(2)}`;
+}
+
+function scheduleExploreAutoScan() {
+  if (exploreAutoScanTimer) {
+    clearTimeout(exploreAutoScanTimer);
+    exploreAutoScanTimer = null;
+  }
+  const info = exploreBboxInfo();
+  const badge = document.getElementById("explore-status-badge");
+  if (!info || !info.ok) {
+    if (badge && info) {
+      badge.textContent = `Zoom in closer to auto-scan trails (zoom ${info.zoom.toFixed(1)} / 11+)`;
+    }
+    return;
+  }
+  const key = _exploreBboxKey(info);
+  if (key === exploreLastAutoBbox || exploreScanInFlight) return;
+  if (badge) badge.textContent = "⏳ Auto-scanning visible area...";
+  exploreAutoScanTimer = setTimeout(() => {
+    exploreAutoScanTimer = null;
+    const nowInfo = exploreBboxInfo();
+    if (!nowInfo || !nowInfo.ok || exploreScanInFlight) return;
+    exploreLastAutoBbox = _exploreBboxKey(nowInfo);
+    runExploreScan(false);
+  }, 600);
+}
+
 async function runExploreScan(refresh = false) {
   const info = exploreBboxInfo();
   if (!info || !info.ok) {
     toast("Zoom in closer before scanning this area.", "warn");
     return;
   }
+  if (exploreScanInFlight) return;
+  exploreScanInFlight = true;
+  exploreLastAutoBbox = _exploreBboxKey(info);
   const scanBtn = document.getElementById("btn-explore-scan");
   const refBtn = document.getElementById("btn-explore-refresh");
   const badge = document.getElementById("explore-status-badge");
   scanBtn.disabled = true;
   refBtn.disabled = true;
-  scanBtn.textContent = "Scanning 5 GIS sources...";
-  badge.textContent = "Querying OSM, USFS, NPS, USGS & BLM...";
+  scanBtn.textContent = "⏳ Scanning 5 GIS sources...";
+  badge.textContent = "⏳ Querying OSM, USFS, NPS, USGS & BLM...";
 
   try {
     const res = await api(
@@ -2783,8 +2819,10 @@ async function runExploreScan(refresh = false) {
     );
     exploreFeatures = res.geojson.features || [];
     renderExploreLayer();
-    if (res.from_cache) {
-      badge.textContent = `Loaded ${res.count} trail(s) from local cache (click ↻ Refresh to re-scan)`;
+    if (res.count === 0) {
+      badge.textContent = "No public trails found in this view — pan/zoom or click ↻ Refresh";
+    } else if (res.from_cache) {
+      badge.textContent = `Showing ${res.count} trail(s) from local cache (click ↻ Refresh to re-scan)`;
     } else {
       const parts = Object.entries(res.source_counts || {})
         .filter(([, cnt]) => cnt > 0)
@@ -2796,6 +2834,7 @@ async function runExploreScan(refresh = false) {
     toast(`Explore failed: ${err.message}`, "err");
     badge.textContent = `Scan failed: ${err.message}`;
   } finally {
+    exploreScanInFlight = false;
     updateExploreScanButton();
   }
 }
@@ -3120,6 +3159,7 @@ function ensureExploreMap() {
     exploreMap.on("moveend", () => {
       updateExploreScanButton();
       loadCachedInExploreView();
+      scheduleExploreAutoScan();
       const activeLayer = document.querySelector("#explore-basemap-switcher .map-btn.active")?.dataset.layer;
       updateSatelliteDateBadge(exploreMap, "explore-sat-date-badge", activeLayer === "satellite");
       if (exploreIsWeather) {
