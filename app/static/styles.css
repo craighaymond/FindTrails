@@ -1792,7 +1792,7 @@ input:focus, select:focus {
 
 .explore-legend {
   position: absolute;
-  bottom: 14px;
+  bottom: 42px;
   left: 12px;
   background: rgba(15, 20, 25, 0.88);
   border: 1px solid var(--border);
