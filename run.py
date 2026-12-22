@@ -85,13 +85,16 @@ def _open_browser_later(url: str) -> None:
 
 
 def main() -> None:
+    from app.version import APP_VERSION
+
     parser = argparse.ArgumentParser(description="FindTrails local web server")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Preferred starting port (default: 8765)")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
+    parser.add_argument("--verbose", action="store_true", help="Show detailed HTTP request logs")
     args = parser.parse_args()
 
-    # 1. If our own GPS Trail Manager is already running, reuse it instead of spawning a duplicate
+    # 1. If our own FindTrails server is already running, reuse it instead of spawning a duplicate
     existing_url = _get_existing_instance_url()
     if existing_url:
         print(f"FindTrails is already running at {existing_url}")
@@ -108,13 +111,21 @@ def main() -> None:
     _write_runtime(args.host, port, url)
     atexit.register(_cleanup_runtime, os.getpid())
 
-    print(f"Starting FindTrails at {url}")
+    print(f"FindTrails v{APP_VERSION} running at {url}")
+    print('Keep this window open while using FindTrails, or click "Exit App" in your browser to stop.')
     if not args.no_browser:
         threading.Thread(target=_open_browser_later, args=(url,), daemon=True).start()
 
     from app.main import app as fastapi_app
 
-    uvicorn.run(fastapi_app, host=args.host, port=port, reload=False)
+    uvicorn.run(
+        fastapi_app,
+        host=args.host,
+        port=port,
+        reload=False,
+        access_log=args.verbose,
+        log_level="info" if args.verbose else "warning",
+    )
 
 
 if __name__ == "__main__":
