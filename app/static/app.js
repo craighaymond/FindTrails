@@ -2223,12 +2223,15 @@ document.getElementById("btn-queue-clear").addEventListener("click", async () =>
   renderQueueStatus(res);
 });
 
-function setServerStatus(online) {
+function setServerStatus(online, shuttingDown = false) {
   const pill = document.getElementById("server-pill");
   const exitBtn = document.getElementById("btn-shutdown");
   const overlay = document.getElementById("offline-overlay");
+  const titleEl = document.getElementById("offline-title");
+  const subEl = document.getElementById("offline-subtitle");
   if (!pill) return;
   if (online) {
+    userInitiatedShutdown = false;
     pill.textContent = "● Server: Online";
     pill.classList.add("online");
     pill.classList.remove("offline");
@@ -2239,6 +2242,15 @@ function setServerStatus(online) {
     pill.classList.remove("online");
     pill.classList.add("offline");
     if (exitBtn) exitBtn.disabled = true;
+    if (titleEl && subEl) {
+      if (shuttingDown || userInitiatedShutdown) {
+        titleEl.textContent = "OpenTrails Server Is Shutting Down";
+        subEl.textContent = "The local OpenTrails server has been stopped. You can safely close this browser tab.";
+      } else {
+        titleEl.textContent = "OpenTrails Server Is Not Running";
+        subEl.textContent = "The local OpenTrails background server has stopped or is unreachable.";
+      }
+    }
     if (overlay) overlay.classList.remove("hidden");
   }
 }
@@ -2254,14 +2266,15 @@ document.getElementById("btn-retry-server").addEventListener("click", async () =
   }
 });
 
+let userInitiatedShutdown = false;
+
 document.getElementById("btn-shutdown").addEventListener("click", async () => {
+  userInitiatedShutdown = true;
+  setServerStatus(false, true);
   try {
     await api("/api/shutdown", { method: "POST" });
-    setServerStatus(false);
-    toast("Server is shutting down. You can close this browser tab.", "warn");
   } catch (err) {
-    setServerStatus(false);
-    toast("Server stopped.", "warn");
+    // Server may close the connection immediately as it exits
   }
 });
 
