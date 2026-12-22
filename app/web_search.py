@@ -12,7 +12,8 @@ from app.sources.base import USER_AGENT
 
 def _is_direct_importable(url: str) -> bool:
     u = url.lower()
-    if u.split("?")[0].endswith(".gpx"):
+    path = u.split("?")[0]
+    if path.endswith((".gpx", ".kml", ".kmz", ".geojson", ".tcx")):
         return True
     if re.search(r"caltopo\.com/m/[a-z0-9]+", u):
         return True
@@ -54,7 +55,7 @@ async def search_web_trails(query: str, settings: AppSettings) -> dict[str, Any]
             ) as client:
                 resp = await client.get(
                     "https://api.search.brave.com/res/v1/web/search",
-                    params={"q": f"{q} trail gpx", "count": 10},
+                    params={"q": f"{q} trail (gpx OR kml OR kmz)", "count": 10},
                 )
                 resp.raise_for_status()
                 raw = (resp.json().get("web") or {}).get("results") or []
@@ -81,7 +82,7 @@ async def search_web_trails(query: str, settings: AppSettings) -> dict[str, Any]
             ) as client:
                 resp = await client.get(
                     "https://www.googleapis.com/customsearch/v1",
-                    params={"q": f"{q} trail gpx", "key": google_key, "cx": google_cx, "num": 10},
+                    params={"q": f"{q} trail (gpx OR kml OR kmz)", "key": google_key, "cx": google_cx, "num": 10},
                 )
                 resp.raise_for_status()
                 raw = resp.json().get("items") or []
