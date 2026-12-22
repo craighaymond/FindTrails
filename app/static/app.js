@@ -671,14 +671,25 @@ function initMap() {
       const f = e.features?.[0];
       if (!f) return;
       if (f.properties?.id != null) {
-        state.selectedTrailId = Number(f.properties.id);
+        const clickedId = Number(f.properties.id);
+        state.selectedTrailId = clickedId;
+        clearSelectedTrailCallout();
         renderTrailList();
         updateSelectedTrailStyle();
+        const cardEl = document.querySelector(`#trail-list .trail-item[data-id="${clickedId}"]`);
+        if (cardEl) cardEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        const trailObj = (state.trails || []).find((x) => x.id === clickedId) || {
+          id: clickedId,
+          name: f.properties.name,
+          elevation_gain_m: Number(f.properties.elevation_gain_m || 0),
+        };
+        openMainElevationDrawer(trailObj);
       }
       showTrailPopup(f.properties, e.lngLat);
     };
     map.on("click", "unclustered-point", openPopupForFeature);
     map.on("click", "trail-lines-layer", openPopupForFeature);
+    map.on("click", "trail-lines-labels", openPopupForFeature);
 
     map.on("mousemove", "unclustered-point", showHoverTooltip);
     map.on("mousemove", "trail-lines-layer", (e) => {

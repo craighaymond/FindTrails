@@ -90,9 +90,11 @@ body {
 }
 
 .tab-btn.active {
-  color: var(--text);
-  background: var(--panel-alt);
-  border-color: var(--border);
+  color: #f8fafc;
+  background: rgba(34, 197, 94, 0.14);
+  border-color: #22c55e;
+  box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.28);
+  font-weight: 600;
 }
 
 .badge {
