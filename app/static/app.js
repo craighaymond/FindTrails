@@ -464,7 +464,6 @@ function initMap() {
     center: [-98.5, 39.5],
     zoom: 2.4,
     attributionControl: true,
-    preserveDrawingBuffer: true,
   });
 
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
@@ -3207,9 +3206,15 @@ function attachExploreBoxZoom(map) {
 
 function ensureExploreMap() {
   if (exploreMap) return;
+  let initCenter = [-111.48, 33.46];
+  let initZoom = 4.6;
+  if (state.map && state.mapLoaded && state.map.getZoom() >= 5) {
+    const c = state.map.getCenter();
+    initCenter = [c.lng, c.lat];
+    initZoom = Math.min(11.5, Math.max(6.5, state.map.getZoom() - 1.5));
+  }
   exploreMap = new maplibregl.Map({
     container: "explore-map",
-    preserveDrawingBuffer: true,
     style: {
       version: 8,
       glyphs: "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
@@ -3245,8 +3250,8 @@ function ensureExploreMap() {
         { id: "e-osm", type: "raster", source: "osm", layout: { visibility: "none" } },
       ],
     },
-    center: [-111.48, 33.46],
-    zoom: 4.2,
+    center: initCenter,
+    zoom: initZoom,
   });
 
   exploreMap.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
@@ -5207,21 +5212,21 @@ async function openMapSnapshot(mode) {
   }
 
   try {
-    // Wait for a fresh WebGL frame so all active overlays & 3D terrain are rendered
-    await new Promise((resolve) => {
+    // Capture synchronously inside the WebGL render callback (works with preserveDrawingBuffer: false!)
+    const canvas = targetMap.getCanvas();
+    const rawDataUrl = await new Promise((resolve) => {
       let done = false;
       const finish = () => {
         if (done) return;
         done = true;
-        resolve();
+        resolve(canvas.toDataURL("image/png"));
       };
       targetMap.once("render", finish);
       targetMap.triggerRepaint();
       setTimeout(finish, 400);
     });
 
-    const canvas = targetMap.getCanvas();
-    snapshotState.rawMapDataUrl = canvas.toDataURL("image/png");
+    snapshotState.rawMapDataUrl = rawDataUrl;
     snapshotState.rawWidth = canvas.width;
     snapshotState.rawHeight = canvas.height;
     snapshotState.meta = _collectSnapshotMeta(mode);
