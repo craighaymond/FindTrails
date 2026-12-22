@@ -109,6 +109,15 @@ class SaveEditedTrailRequest(BaseModel):
     enrich_elevation: bool = True
 
 
+@app.middleware("http")
+async def _no_cache_static_ui(request, call_next):
+    response = await call_next(request)
+    p = request.url.path
+    if p == "/" or p.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    return response
+
+
 @app.get("/")
 def serve_index() -> FileResponse:
     return FileResponse(str(STATIC_DIR / "index.html"))
