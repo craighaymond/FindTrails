@@ -1280,8 +1280,8 @@ window.zoomToTrail = (id) => {
     [t.max_lon, t.max_lat],
   ];
   state.map.fitBounds(bounds, {
-    padding: { top: 88, left: 44, right: 44, bottom: 176 },
-    maxZoom: 16.5,
+    padding: { top: 108, left: 82, right: 82, bottom: 205 },
+    maxZoom: 15.8,
     pitch: state.isTerrain3D ? 58 : 0,
     duration: 850,
   });
