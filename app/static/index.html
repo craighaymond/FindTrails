@@ -712,6 +712,30 @@
     </div>
   </div>
 
+  <!-- DELETE TRAIL CONFIRMATION MODAL -->
+  <div id="delete-trail-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="width:min(440px, 92vw);">
+      <div class="modal-header">
+        <div>
+          <h3>🗑 Delete Trail</h3>
+          <div class="muted small" id="delete-trail-subtitle">Confirm permanent removal</div>
+        </div>
+        <button class="btn btn-sm btn-ghost" id="btn-close-delete-trail" type="button">✕</button>
+      </div>
+      <p class="small" style="margin:0;line-height:1.5;color:var(--text);">
+        Are you sure you want to delete <strong id="delete-trail-name">this trail</strong> from your library?
+      </p>
+      <label class="checkbox-inline small" style="margin-top:4px;">
+        <input type="checkbox" id="delete-trail-from-disk" checked />
+        Also delete the `.gpx` file from disk
+      </label>
+      <div class="snapshot-actions" style="justify-content:flex-end;margin-top:6px;">
+        <button class="btn btn-ghost" id="btn-cancel-delete-trail" type="button">Cancel</button>
+        <button class="btn btn-danger" id="btn-confirm-delete-trail" type="button">🗑 Delete Trail</button>
+      </div>
+    </div>
+  </div>
+
   <!-- MAP SNAPSHOT MODAL -->
   <div id="snapshot-modal" class="modal-backdrop hidden">
     <div class="modal-card snapshot-modal-card">

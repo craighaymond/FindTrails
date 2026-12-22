@@ -1893,3 +1893,12 @@ input:focus, select:focus {
   gap: 8px;
   flex-wrap: wrap;
 }
+
+.btn-danger-ghost {
+  color: #f87171;
+}
+.btn-danger-ghost:hover {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}

@@ -986,6 +986,7 @@ function renderTrailList() {
           <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" onclick="event.stopPropagation()">${STEERING_WHEEL_SVG}</a>
           <a class="btn btn-sm btn-ghost" href="${reviewsUrlFor(t.name, t.state)}" target="_blank" rel="noopener" style="text-decoration:none;" onclick="event.stopPropagation()">Reviews ↗</a>
           <button class="btn btn-sm btn-ghost" type="button" onclick="event.stopPropagation(); window.revealTrail(${t.id})">Folder</button>
+          <button class="btn btn-sm btn-ghost btn-danger-ghost" type="button" title="Delete trail from library" onclick="event.stopPropagation(); window.openDeleteTrailModal(${t.id})">🗑 Delete</button>
         </div>
       </div>
     `;
@@ -4112,6 +4113,56 @@ document.getElementById("btn-dev-import").addEventListener("click", async () => 
   } finally {
     btn.disabled = false;
     renderDeviceTrailsList();
+  }
+});
+
+/* ==================== DELETE TRAIL MODAL ==================== */
+let pendingDeleteTrailId = null;
+
+window.openDeleteTrailModal = (id) => {
+  const t = (state.trails || []).find((x) => x.id === id);
+  if (!t) return;
+  pendingDeleteTrailId = id;
+  document.getElementById("delete-trail-name").textContent = t.name || "this trail";
+  document.getElementById("delete-trail-subtitle").textContent =
+    [t.state, t.country].filter(Boolean).join(", ") || "Saved trail";
+  document.getElementById("delete-trail-from-disk").checked = true;
+  document.getElementById("delete-trail-modal").classList.remove("hidden");
+};
+
+function closeDeleteTrailModal() {
+  pendingDeleteTrailId = null;
+  document.getElementById("delete-trail-modal").classList.add("hidden");
+}
+
+document.getElementById("btn-close-delete-trail").addEventListener("click", closeDeleteTrailModal);
+document.getElementById("btn-cancel-delete-trail").addEventListener("click", closeDeleteTrailModal);
+document.getElementById("delete-trail-modal").addEventListener("click", (e) => {
+  if (e.target.id === "delete-trail-modal") closeDeleteTrailModal();
+});
+
+document.getElementById("btn-confirm-delete-trail").addEventListener("click", async () => {
+  if (pendingDeleteTrailId == null) return;
+  const id = pendingDeleteTrailId;
+  const t = (state.trails || []).find((x) => x.id === id);
+  const name = t ? t.name : "trail";
+  const deleteFile = document.getElementById("delete-trail-from-disk").checked;
+  const btn = document.getElementById("btn-confirm-delete-trail");
+  btn.disabled = true;
+  try {
+    await api(`/api/trails/${id}?delete_file=${deleteFile ? "true" : "false"}`, { method: "DELETE" });
+    closeDeleteTrailModal();
+    if (state.selectedTrailId === id) {
+      state.selectedTrailId = null;
+      document.getElementById("elev-drawer").classList.add("hidden");
+      setMapEndpoints(state.map, state.mapLoaded, "trail-endpoints", null, null);
+    }
+    await refreshLibrary();
+    toast(`Deleted "${name}"`, "ok");
+  } catch (err) {
+    toast(`Delete failed: ${err.message}`, "err");
+  } finally {
+    btn.disabled = false;
   }
 });
 
