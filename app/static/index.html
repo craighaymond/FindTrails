@@ -18,12 +18,12 @@
       <span class="pill server-pill online" id="server-pill" title="Local server connection status">● Server: Online</span>
     </div>
     <nav class="tabs">
-      <button class="tab-btn active" data-tab="discover">
-        Discover &amp; Download
+      <button class="tab-btn active" data-tab="map">My Trails</button>
+      <button class="tab-btn" data-tab="discover">
+        Keyword Search
         <span class="badge hidden" id="queue-badge">0</span>
       </button>
-      <button class="tab-btn" data-tab="map">My Trails &amp; Map</button>
-      <button class="tab-btn" data-tab="explore">Globe Explore</button>
+      <button class="tab-btn" data-tab="explore">Explore</button>
       <button class="tab-btn" data-tab="ideas">Trail Ideas</button>
       <button class="tab-btn" data-tab="settings">Settings</button>
     </nav>
@@ -44,8 +44,8 @@
   </div>
 
   <main class="main-area">
-    <!-- TAB 1: GLOBE & LIBRARY -->
-    <section id="tab-map" class="tab-panel">
+    <!-- TAB 1: MY TRAILS -->
+    <section id="tab-map" class="tab-panel active">
       <aside class="sidebar">
         <div class="dropzone" id="dropzone">
           <input type="file" id="file-input" accept=".gpx,.kml,.kmz,.geojson,.json,.fit,.tcx" multiple hidden />
@@ -90,7 +90,7 @@
 
         <div id="trail-list" class="trail-list">
           <div class="empty-state">
-            No trails yet. Drop a GPX file above or use <b>Discover &amp; Download</b>!
+            No trails yet. Drop a GPX file above or use <b>Keyword Search</b>!
           </div>
         </div>
       </aside>
@@ -153,8 +153,8 @@
       </div>
     </section>
 
-    <!-- TAB 2: DISCOVER & BULK DOWNLOAD -->
-    <section id="tab-discover" class="tab-panel active">
+    <!-- TAB 2: KEYWORD SEARCH -->
+    <section id="tab-discover" class="tab-panel">
       <div class="discover-layout">
         <div class="card search-bar-card">
           <div class="search-form">
@@ -355,7 +355,7 @@
         </div>
 
         <div class="explore-legend">
-          <span><i class="legend-dot" style="background:#38bdf8;"></i> Discovered</span>
+          <span><i class="legend-dot" style="background:linear-gradient(135deg,#06b6d4,#ec4899,#22c55e);"></i> #1, #2… Each trail colored &amp; numbered</span>
           <span><i class="legend-dot" style="background:#facc15;"></i> Selected</span>
           <span><i class="legend-dot" style="background:#ff6b2b;"></i> In Library</span>
         </div>

@@ -9,7 +9,7 @@
 ## What You Can Do
 
 - **Search 9 Open Trail Sources at Once:** Search OpenStreetMap, USGS, U.S. Forest Service (USFS), National Park Service (NPS), BLM Public Lands, RideWithGPS, and Waymarked Trails from one search bar.
-- **Globe Explore:** Zoom into any region on a 3D globe or Topo/Satellite map and discover all public trails in that area—cached locally so revisiting areas is instant.
+- **Explore:** Zoom into any region on a 3D globe or Topo/Satellite map and discover all public trails in that area—each color-coded and numbered, and cached locally so revisiting areas is instant.
 - **Interactive Maps, Weather, Public Lands & Backcountry POIs:** View trails in 2D/3D Topo and 2D/3D Satellite (with live satellite imagery dates), overlay live storm radar + 3-day trailhead weather forecast, U.S. **Public Lands boundaries** (BLM, USFS, NPS, State), and **public/free campsites & water sources** (springs, drinking water, waterfalls), plus real-time elevation & grade, Google Maps driving directions, and 1-click **Map Snapshots** (copy to clipboard, download PNG/JPG, share, or print/PDF).
 - **Auto-Organized Library:** Every trail is automatically filed into `trails/<Country>/<State>/`, deduplicated, and enriched with elevation data so your Garmin gets real elevation charts and ClimbPro.
 - **Non-Destructive GPX Editor:** Move points, draw new segments, trim start/end, reverse direction, convert to out-and-back, or drop waypoints—always saving as a new copy so your original download is never overwritten.

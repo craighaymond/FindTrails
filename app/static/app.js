@@ -1017,7 +1017,7 @@ function renderTrailList() {
   document.getElementById("lib-count").textContent = `${visible.length} trail${visible.length === 1 ? "" : "s"}`;
 
   if (!visible.length) {
-    el.innerHTML = `<div class="empty-state">No trails match the current filter. Drop a <b>.gpx</b> file above or use <b>Discover &amp; Download</b>!</div>`;
+    el.innerHTML = `<div class="empty-state">No trails match the current filter. Drop a <b>.gpx</b> file above or use <b>Keyword Search</b>!</div>`;
     return;
   }
 
@@ -2676,17 +2676,63 @@ function getVisibleExploreFeatures() {
   });
 }
 
+const EXPLORE_PALETTE = [
+  "#06b6d4", // cyan
+  "#ec4899", // pink
+  "#22c55e", // emerald
+  "#a855f7", // purple
+  "#3b82f6", // blue
+  "#f43f5e", // rose
+  "#14b8a6", // teal
+  "#84cc16", // lime
+  "#8b5cf6", // violet
+  "#0ea5e9", // sky
+  "#d946ef", // fuchsia
+  "#10b981", // green
+];
+
+function _exploreFeatureMidpoint(geom) {
+  if (!geom || !geom.coordinates) return null;
+  if (geom.type === "LineString" && geom.coordinates.length) {
+    return geom.coordinates[Math.floor(geom.coordinates.length / 2)];
+  }
+  if (geom.type === "MultiLineString" && geom.coordinates.length) {
+    const first = geom.coordinates[0];
+    if (first && first.length) return first[Math.floor(first.length / 2)];
+  }
+  return null;
+}
+
 function renderExploreLayer() {
   if (!exploreMap || !exploreMapLoaded) return;
   const visible = getVisibleExploreFeatures();
-  const decorated = visible.map((f) => ({
-    ...f,
-    properties: {
+  const badgeFeatures = [];
+  const decorated = visible.map((f, idx) => {
+    const num = idx + 1;
+    const isSel = exploreSelectedKeys.has(f.properties.cache_key);
+    const baseColor = f.properties.already_downloaded
+      ? "#ff6b2b"
+      : EXPLORE_PALETTE[idx % EXPLORE_PALETTE.length];
+    const props = {
       ...f.properties,
-      _selected: exploreSelectedKeys.has(f.properties.cache_key),
-    },
-  }));
+      _selected: isSel,
+      _num: num,
+      _color: baseColor,
+    };
+    const mid = _exploreFeatureMidpoint(f.geometry);
+    if (mid && mid.length >= 2) {
+      badgeFeatures.push({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [mid[0], mid[1]] },
+        properties: props,
+      });
+    }
+    return { ...f, properties: props };
+  });
   exploreMap.getSource("explore-lines").setData({ type: "FeatureCollection", features: decorated });
+  if (exploreMap.getSource("explore-badges")) {
+    exploreMap.getSource("explore-badges").setData({ type: "FeatureCollection", features: badgeFeatures });
+  }
 
   const bar = document.getElementById("explore-bottom-bar");
   if (exploreFeatures.length > 0) {
@@ -2943,23 +2989,64 @@ function ensureExploreMap() {
       id: "explore-lines-main",
       type: "line",
       source: "explore-lines",
-      layout: { "line-join": "round", "line-cap": "round" },
+      layout: {
+        "line-join": "round",
+        "line-cap": "round",
+        "line-sort-key": ["case", ["get", "_selected"], 10, 0],
+      },
       paint: {
         "line-color": [
           "case",
           ["get", "_selected"],
           "#facc15",
-          ["get", "already_downloaded"],
-          "#ff6b2b",
-          "#38bdf8",
+          ["coalesce", ["get", "_color"], "#38bdf8"],
         ],
-        "line-width": ["case", ["get", "_selected"], 5, 3.2],
+        "line-width": ["case", ["get", "_selected"], 5.2, 3.4],
         "line-opacity": 0.95,
       },
     });
 
+    exploreMap.addSource("explore-badges", {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    });
+
+    exploreMap.addLayer({
+      id: "explore-badges-circle",
+      type: "circle",
+      source: "explore-badges",
+      paint: {
+        "circle-radius": ["case", ["get", "_selected"], 11.5, 9.5],
+        "circle-color": [
+          "case",
+          ["get", "_selected"],
+          "#facc15",
+          ["coalesce", ["get", "_color"], "#38bdf8"],
+        ],
+        "circle-stroke-width": 2,
+        "circle-stroke-color": "#0b1116",
+      },
+    });
+
+    exploreMap.addLayer({
+      id: "explore-badges-label",
+      type: "symbol",
+      source: "explore-badges",
+      layout: {
+        "text-field": ["to-string", ["get", "_num"]],
+        "text-size": 10.5,
+        "text-allow-overlap": true,
+        "text-ignore-placement": true,
+      },
+      paint: {
+        "text-color": ["case", ["get", "_selected"], "#0b1116", "#ffffff"],
+        "text-halo-color": ["case", ["get", "_selected"], "#facc15", "#0b1116"],
+        "text-halo-width": 0.8,
+      },
+    });
+
     const hoverPop = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 12, maxWidth: "300px" });
-    exploreMap.on("mousemove", "explore-lines-main", (e) => {
+    const showExploreHover = (e) => {
       exploreMap.getCanvas().style.cursor = "pointer";
       const f = e.features?.[0];
       if (!f) return;
@@ -2968,11 +3055,15 @@ function ensureExploreMap() {
       if (typeof acts === "string") {
         try { acts = JSON.parse(acts); } catch { acts = []; }
       }
+      const badgeColor = p._selected ? "#facc15" : (p._color || "#38bdf8");
+      const badgeHtml = p._num
+        ? `<span style="display:inline-block;background:${badgeColor};color:${p._selected ? "#0b1116" : "#fff"};border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${p._num}</span>`
+        : "";
       hoverPop
         .setLngLat(e.lngLat)
         .setHTML(
           `
-          <div class="popup-title" style="font-size:13px;margin-bottom:2px;">${escapeHtml(p.name)}</div>
+          <div class="popup-title" style="font-size:13px;margin-bottom:2px;">${badgeHtml}${escapeHtml(p.name)}</div>
           <div class="popup-loc" style="margin-bottom:4px;">${escapeHtml(p.source_label)} • ${escapeHtml(p.route_type)}</div>
           <div class="popup-stats" style="margin-bottom:2px;">
             <b>${fmtDist(p.distance_km)}</b>${p.surface ? ` • ${escapeHtml(p.surface)}` : ""}${p.difficulty ? `<br/>${escapeHtml(p.difficulty)}` : ""}<br/>
@@ -2982,24 +3073,32 @@ function ensureExploreMap() {
         `
         )
         .addTo(exploreMap);
-    });
-    exploreMap.on("mouseleave", "explore-lines-main", () => {
+    };
+    const clearExploreHover = () => {
       exploreMap.getCanvas().style.cursor = exploreIsBoxZoom ? "crosshair" : "";
       hoverPop.remove();
-    });
+    };
+    exploreMap.on("mousemove", "explore-lines-main", showExploreHover);
+    exploreMap.on("mousemove", "explore-badges-circle", showExploreHover);
+    exploreMap.on("mouseleave", "explore-lines-main", clearExploreHover);
+    exploreMap.on("mouseleave", "explore-badges-circle", clearExploreHover);
 
-    exploreMap.on("click", "explore-lines-main", (e) => {
+    const openExploreClick = (e) => {
       hoverPop.remove();
       const f = e.features?.[0];
       if (!f) return;
       const p = f.properties;
       const key = p.cache_key;
       const isSel = exploreSelectedKeys.has(key);
+      const badgeColor = isSel ? "#facc15" : (p._color || "#38bdf8");
+      const badgeHtml = p._num
+        ? `<span style="display:inline-block;background:${badgeColor};color:${isSel ? "#0b1116" : "#fff"};border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${p._num}</span>`
+        : "";
       new maplibregl.Popup({ maxWidth: "330px" })
         .setLngLat(e.lngLat)
         .setHTML(
           `
-          <div class="popup-title">${escapeHtml(p.name)}</div>
+          <div class="popup-title">${badgeHtml}${escapeHtml(p.name)}</div>
           <div class="popup-loc">${escapeHtml(p.source_label)} • ${escapeHtml(p.state)}, ${escapeHtml(p.country)}</div>
           <div class="popup-stats">
             Distance: <b>${fmtDist(p.distance_km)}</b> (${escapeHtml(p.route_type)})<br/>
@@ -3014,7 +3113,9 @@ function ensureExploreMap() {
         `
         )
         .addTo(exploreMap);
-    });
+    };
+    exploreMap.on("click", "explore-lines-main", openExploreClick);
+    exploreMap.on("click", "explore-badges-circle", openExploreClick);
 
     exploreMap.on("moveend", () => {
       updateExploreScanButton();
