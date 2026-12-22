@@ -483,6 +483,27 @@ function initMap() {
     });
 
     map.addLayer({
+      id: "trail-lines-labels",
+      type: "symbol",
+      source: "trail-lines",
+      minzoom: 9.5,
+      layout: {
+        "symbol-placement": "line-center",
+        "text-field": ["get", "name"],
+        "text-size": 11.5,
+        "text-max-width": 16,
+        "text-padding": 6,
+        "text-offset": [0, -0.8],
+      },
+      paint: {
+        "text-color": "#f8fafc",
+        "text-halo-color": "#0b1116",
+        "text-halo-width": 2.2,
+        "text-halo-blur": 0.4,
+      },
+    });
+
+    map.addLayer({
       id: "clusters",
       type: "circle",
       source: "trail-points",
@@ -1093,32 +1114,42 @@ function updateSelectedTrailStyle() {
     ]);
     state.map.setPaintProperty("trail-lines-layer", "line-width", ["interpolate", ["linear"], ["zoom"], 6, 2, 13, 4]);
     state.map.setPaintProperty("trail-lines-layer", "line-opacity", 0.95);
+    if (state.map.getLayer("trail-lines-labels")) {
+      state.map.setPaintProperty("trail-lines-labels", "text-color", "#f8fafc");
+    }
     return;
   }
 
-  // A specific trail is selected: keep it bold & bright on top; dim other trails to subtle steel-blue
+  // A specific trail is selected: keep it bold orange on top; show nearby trails in crisp cyan-blue
   const isSel = ["==", ["get", "id"], sid];
   const isDev = ["==", ["slice", ["coalesce", ["get", "source"], ""], 0, 6], "device"];
   state.map.setLayoutProperty("trail-lines-casing", "line-sort-key", ["case", isSel, 10, 0]);
   state.map.setLayoutProperty("trail-lines-layer", "line-sort-key", ["case", isSel, 10, 0]);
   state.map.setPaintProperty("trail-lines-casing", "line-width", [
     "interpolate", ["linear"], ["zoom"],
-    6, ["case", isSel, 4.5, 2.5],
-    13, ["case", isSel, 7.5, 4.0],
+    6, ["case", isSel, 4.5, 3.2],
+    13, ["case", isSel, 8.0, 5.2],
   ]);
-  state.map.setPaintProperty("trail-lines-casing", "line-opacity", ["case", isSel, 0.85, 0.35]);
+  state.map.setPaintProperty("trail-lines-casing", "line-opacity", ["case", isSel, 0.88, 0.62]);
   state.map.setPaintProperty("trail-lines-layer", "line-color", [
     "case",
     isSel, ["case", isDev, "#a855f7", "#ff6b2b"],
-    isDev, "#8b7ab8",
-    "#4f83b8",
+    isDev, "#c084fc",
+    "#38bdf8",
   ]);
   state.map.setPaintProperty("trail-lines-layer", "line-width", [
     "interpolate", ["linear"], ["zoom"],
-    6, ["case", isSel, 2.8, 1.5],
-    13, ["case", isSel, 4.8, 2.6],
+    6, ["case", isSel, 2.8, 2.0],
+    13, ["case", isSel, 5.0, 3.2],
   ]);
-  state.map.setPaintProperty("trail-lines-layer", "line-opacity", ["case", isSel, 1.0, 0.62]);
+  state.map.setPaintProperty("trail-lines-layer", "line-opacity", ["case", isSel, 1.0, 0.88]);
+  if (state.map.getLayer("trail-lines-labels")) {
+    state.map.setPaintProperty("trail-lines-labels", "text-color", [
+      "case",
+      isSel, "#fef08a",
+      "#bae6fd",
+    ]);
+  }
 }
 
 window.zoomToTrail = (id) => {
