@@ -108,6 +108,7 @@
           <button class="map-btn" id="btn-weather" title="Overlay live RainViewer storm radar & Open-Meteo trailhead forecast">🌧 Weather</button>
           <button class="map-btn" id="btn-public-lands" title="Overlay U.S. Public Lands boundaries (BLM, USFS, NPS, State)">🏞 Public Lands</button>
           <button class="map-btn" id="btn-camp-water" title="Show public/free campsites & water sources (springs, drinking water, waterfalls)">⛺ Camp &amp; Water</button>
+          <button class="map-btn" id="btn-map-snapshot" title="Capture a shareable image or printable trail card of this map view">📷 Snapshot</button>
         </div>
         <div class="public-lands-legend hidden" id="public-lands-legend">
           <span><i class="legend-dot" style="background:#facc15;"></i>BLM</span>
@@ -316,6 +317,7 @@
           <button class="map-btn" id="btn-explore-weather" type="button" title="Overlay live storm radar & local forecast">🌧 Weather</button>
           <button class="map-btn" id="btn-explore-public-lands" type="button" title="Overlay U.S. Public Lands boundaries (BLM, USFS, NPS, State)">🏞 Public Lands</button>
           <button class="map-btn" id="btn-explore-camp-water" type="button" title="Show public/free campsites & water sources">⛺ Camp &amp; Water</button>
+          <button class="map-btn" id="btn-explore-snapshot" type="button" title="Capture a shareable image or printable map of this view">📷 Snapshot</button>
         </div>
         <div class="public-lands-legend hidden" id="explore-public-lands-legend" style="top:138px;">
           <span><i class="legend-dot" style="background:#facc15;"></i>BLM</span>
@@ -706,6 +708,44 @@
 
       <div id="device-trails-list" class="device-trails-list">
         <div class="empty-state small">Plug in your Garmin watch via USB (or enter a folder path) and click <b>Scan Device</b>.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAP SNAPSHOT MODAL -->
+  <div id="snapshot-modal" class="modal-backdrop hidden">
+    <div class="modal-card snapshot-modal-card">
+      <div class="modal-header">
+        <div>
+          <h3>📷 Map Snapshot</h3>
+          <div class="muted small" id="snapshot-subtitle">Includes current map mode, trails, and active overlays</div>
+        </div>
+        <button class="btn btn-sm btn-ghost" id="btn-close-snapshot" type="button">✕</button>
+      </div>
+
+      <div class="snapshot-preview-wrap">
+        <img id="snapshot-preview-img" class="snapshot-preview-img" alt="Map snapshot preview" />
+      </div>
+
+      <div class="snapshot-options">
+        <label class="checkbox-inline">
+          <input type="checkbox" id="snapshot-include-footer" checked />
+          Include title, stats &amp; elevation bar
+        </label>
+        <div class="snapshot-format-wrap">
+          <label for="snapshot-format" class="muted small">Format:</label>
+          <select id="snapshot-format">
+            <option value="png" selected>PNG (Sharpest)</option>
+            <option value="jpeg">JPG (Smaller)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="snapshot-actions">
+        <button class="btn btn-primary" id="btn-snapshot-copy" type="button">📋 Copy Image</button>
+        <button class="btn" id="btn-snapshot-download" type="button">⬇ Download</button>
+        <button class="btn hidden" id="btn-snapshot-share" type="button">📤 Share</button>
+        <button class="btn btn-ghost" id="btn-snapshot-print" type="button">🖨 Print / Save PDF</button>
       </div>
     </div>
   </div>

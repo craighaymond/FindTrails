@@ -340,6 +340,7 @@ function initMap() {
     center: [-98.5, 39.5],
     zoom: 2.4,
     attributionControl: true,
+    preserveDrawingBuffer: true,
   });
 
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
@@ -2634,6 +2635,7 @@ function ensureExploreMap() {
   if (exploreMap) return;
   exploreMap = new maplibregl.Map({
     container: "explore-map",
+    preserveDrawingBuffer: true,
     style: {
       version: 8,
       projection: { type: "globe" },
@@ -4111,6 +4113,336 @@ document.getElementById("btn-dev-import").addEventListener("click", async () => 
     btn.disabled = false;
     renderDeviceTrailsList();
   }
+});
+
+/* ==================== MAP SNAPSHOT ==================== */
+const snapshotState = {
+  rawMapDataUrl: null,
+  rawWidth: 0,
+  rawHeight: 0,
+  meta: null,
+  elevSvgDataUrl: null,
+  compositeCanvas: null,
+};
+
+function _getActiveBasemapLabel(switcherId) {
+  const active = document.querySelector(`#${switcherId} .map-btn.active`);
+  return active ? active.textContent.trim() : "Topo";
+}
+
+function _collectSnapshotMeta(mode) {
+  const isExplore = mode === "explore";
+  const targetMap = isExplore ? exploreMap : state.map;
+  const center = targetMap ? targetMap.getCenter() : { lat: 0, lng: 0 };
+  const basemap = _getActiveBasemapLabel(isExplore ? "explore-basemap-switcher" : "basemap-switcher");
+
+  const activeOverlays = [basemap];
+  const checkActive = (id, label) => {
+    const el = document.getElementById(id);
+    if (el && el.classList.contains("active")) activeOverlays.push(label);
+  };
+  if (isExplore) {
+    checkActive("btn-explore-projection", "3D Globe");
+    checkActive("btn-explore-terrain", "3D Terrain");
+    checkActive("btn-explore-weather", "Weather");
+    checkActive("btn-explore-public-lands", "Public Lands");
+    checkActive("btn-explore-camp-water", "Camp & Water");
+  } else {
+    checkActive("btn-projection", "3D Globe");
+    checkActive("btn-terrain", "3D Terrain");
+    checkActive("btn-weather", "Weather");
+    checkActive("btn-public-lands", "Public Lands");
+    checkActive("btn-camp-water", "Camp & Water");
+  }
+
+  let title = isExplore ? "OpenTrails — Globe Explore" : "OpenTrails — Map Snapshot";
+  let locationLine = `${center.lat.toFixed(5)}, ${center.lng.toFixed(5)}`;
+  let statsLine = "";
+  let fileBase = isExplore ? "opentrails-explore" : "opentrails-map";
+  let coordLat = center.lat;
+  let coordLon = center.lng;
+
+  if (!isExplore && state.selectedTrailId) {
+    const trail = (state.trails || []).find((t) => t.id === state.selectedTrailId);
+    if (trail) {
+      title = trail.name || title;
+      fileBase = (trail.name || "trail").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "trail";
+      const locParts = [trail.state, trail.country].filter(Boolean);
+      if (locParts.length) locationLine = locParts.join(", ");
+      const statParts = [];
+      if (trail.distance_km) statParts.push(fmtDist(trail.distance_km));
+      if (trail.elevation_gain_m) statParts.push(`↗ ${fmtElev(trail.elevation_gain_m)}`);
+      if (trail.route_type) statParts.push(trail.route_type);
+      const elevStatsEl = document.getElementById("elev-stats");
+      if (elevStatsEl && elevStatsEl.textContent.trim()) {
+        const estMatch = elevStatsEl.textContent.match(/~[^\u00b7]+/);
+        if (estMatch) statParts.push(estMatch[0].trim());
+      }
+      statsLine = statParts.join("  •  ");
+      if (trail.start_lat && trail.start_lon) {
+        coordLat = trail.start_lat;
+        coordLon = trail.start_lon;
+      }
+    }
+  }
+
+  const satBadge = document.getElementById(isExplore ? "explore-sat-date-badge" : "sat-date-badge");
+  const satNote = satBadge && !satBadge.classList.contains("hidden") ? satBadge.textContent.trim() : "";
+
+  return {
+    mode,
+    title,
+    locationLine,
+    statsLine,
+    overlaysText: activeOverlays.join(" • "),
+    satNote,
+    dateStr: new Date().toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }),
+    fileBase,
+    coordLat,
+    coordLon,
+  };
+}
+
+function _loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = src;
+  });
+}
+
+function _captureElevSvgDataUrl() {
+  const drawer = document.getElementById("elev-drawer");
+  if (!drawer || drawer.classList.contains("hidden")) return null;
+  const svg = drawer.querySelector("#elev-chart-container svg");
+  if (!svg) return null;
+  const clone = svg.cloneNode(true);
+  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  const xml = new XMLSerializer().serializeToString(clone);
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
+}
+
+async function _renderSnapshotComposite() {
+  if (!snapshotState.rawMapDataUrl) return;
+  const includeFooter = document.getElementById("snapshot-include-footer").checked;
+  const fmt = document.getElementById("snapshot-format").value || "png";
+  const meta = snapshotState.meta;
+
+  const mapImg = await _loadImage(snapshotState.rawMapDataUrl);
+  const w = mapImg.width;
+  const h = mapImg.height;
+  const scale = Math.max(1, Math.min(2, w / 1200));
+
+  let elevImg = null;
+  if (includeFooter && snapshotState.elevSvgDataUrl) {
+    try {
+      elevImg = await _loadImage(snapshotState.elevSvgDataUrl);
+    } catch {}
+  }
+
+  const footerH = includeFooter ? Math.round((elevImg ? 156 : 74) * scale) : 0;
+  const out = document.createElement("canvas");
+  out.width = w;
+  out.height = h + footerH;
+  const ctx = out.getContext("2d");
+
+  ctx.fillStyle = "#0f1419";
+  ctx.fillRect(0, 0, out.width, out.height);
+  ctx.drawImage(mapImg, 0, 0, w, h);
+
+  if (includeFooter && meta) {
+    const padX = Math.round(20 * scale);
+    const topY = h;
+    ctx.fillStyle = "#121820";
+    ctx.fillRect(0, topY, w, footerH);
+    ctx.fillStyle = "#2a3642";
+    ctx.fillRect(0, topY, w, Math.max(1, Math.round(scale)));
+
+    // Left: Title & stats
+    ctx.fillStyle = "#f1f5f9";
+    ctx.font = `700 ${Math.round(18 * scale)}px system-ui, -apple-system, Segoe UI, sans-serif`;
+    ctx.fillText(meta.title, padX, topY + Math.round(28 * scale));
+
+    const subText = [meta.locationLine, meta.statsLine].filter(Boolean).join("   |   ");
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = `500 ${Math.round(12.5 * scale)}px system-ui, -apple-system, Segoe UI, sans-serif`;
+    ctx.fillText(subText, padX, topY + Math.round(50 * scale));
+
+    // Right: Active overlays & date
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#cbd5e1";
+    ctx.font = `600 ${Math.round(12 * scale)}px system-ui, -apple-system, Segoe UI, sans-serif`;
+    ctx.fillText(meta.overlaysText, w - padX, topY + Math.round(26 * scale));
+
+    const rightSub = [meta.satNote, meta.dateStr, "OpenTrails"].filter(Boolean).join("  •  ");
+    ctx.fillStyle = "#64748b";
+    ctx.font = `500 ${Math.round(11 * scale)}px system-ui, -apple-system, Segoe UI, sans-serif`;
+    ctx.fillText(rightSub, w - padX, topY + Math.round(46 * scale));
+    ctx.textAlign = "left";
+
+    // Optional elevation chart strip
+    if (elevImg) {
+      const chartY = topY + Math.round(62 * scale);
+      const chartH = Math.round(82 * scale);
+      const chartW = w - padX * 2;
+      ctx.fillStyle = "#0b1016";
+      ctx.fillRect(padX, chartY, chartW, chartH);
+      ctx.drawImage(elevImg, padX, chartY, chartW, chartH);
+    }
+  }
+
+  snapshotState.compositeCanvas = out;
+  const mime = fmt === "jpeg" ? "image/jpeg" : "image/png";
+  const previewUrl = out.toDataURL(mime, 0.92);
+  document.getElementById("snapshot-preview-img").src = previewUrl;
+}
+
+async function openMapSnapshot(mode) {
+  const isExplore = mode === "explore";
+  const targetMap = isExplore ? exploreMap : state.map;
+  if (!targetMap) {
+    toast("Map is still loading — try again in a second.", "warn");
+    return;
+  }
+
+  try {
+    // Wait for a fresh WebGL frame so all active overlays & 3D terrain are rendered
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      targetMap.once("render", finish);
+      targetMap.triggerRepaint();
+      setTimeout(finish, 400);
+    });
+
+    const canvas = targetMap.getCanvas();
+    snapshotState.rawMapDataUrl = canvas.toDataURL("image/png");
+    snapshotState.rawWidth = canvas.width;
+    snapshotState.rawHeight = canvas.height;
+    snapshotState.meta = _collectSnapshotMeta(mode);
+    snapshotState.elevSvgDataUrl = isExplore ? null : _captureElevSvgDataUrl();
+
+    document.getElementById("snapshot-subtitle").textContent =
+      `${snapshotState.meta.title} — ${snapshotState.meta.overlaysText}`;
+
+    await _renderSnapshotComposite();
+
+    // Show Web Share button only if browser supports sharing image files
+    const shareBtn = document.getElementById("btn-snapshot-share");
+    const canShareFiles = !!(navigator.canShare && typeof File !== "undefined");
+    shareBtn.classList.toggle("hidden", !canShareFiles);
+
+    document.getElementById("snapshot-modal").classList.remove("hidden");
+  } catch (err) {
+    toast(`Could not capture map snapshot: ${err.message}`, "err");
+  }
+}
+
+function _canvasToBlob(canvas, mime, quality = 0.92) {
+  return new Promise((resolve) => canvas.toBlob(resolve, mime, quality));
+}
+
+document.getElementById("btn-map-snapshot").addEventListener("click", () => openMapSnapshot("map"));
+document.getElementById("btn-explore-snapshot").addEventListener("click", () => openMapSnapshot("explore"));
+document.getElementById("btn-close-snapshot").addEventListener("click", () => {
+  document.getElementById("snapshot-modal").classList.add("hidden");
+});
+document.getElementById("snapshot-modal").addEventListener("click", (e) => {
+  if (e.target.id === "snapshot-modal") document.getElementById("snapshot-modal").classList.add("hidden");
+});
+document.getElementById("snapshot-include-footer").addEventListener("change", _renderSnapshotComposite);
+document.getElementById("snapshot-format").addEventListener("change", _renderSnapshotComposite);
+
+document.getElementById("btn-snapshot-copy").addEventListener("click", async () => {
+  if (!snapshotState.compositeCanvas) return;
+  const btn = document.getElementById("btn-snapshot-copy");
+  try {
+    const blob = await _canvasToBlob(snapshotState.compositeCanvas, "image/png");
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    const orig = btn.textContent;
+    btn.textContent = "✓ Copied!";
+    toast("Snapshot copied to clipboard — paste into email, chat, or docs!", "ok");
+    setTimeout(() => { btn.textContent = orig; }, 1800);
+  } catch (err) {
+    toast(`Clipboard copy blocked by browser (${err.message}). Use Download instead.`, "warn");
+  }
+});
+
+document.getElementById("btn-snapshot-download").addEventListener("click", async () => {
+  if (!snapshotState.compositeCanvas) return;
+  const fmt = document.getElementById("snapshot-format").value || "png";
+  const mime = fmt === "jpeg" ? "image/jpeg" : "image/png";
+  const ext = fmt === "jpeg" ? "jpg" : "png";
+  const blob = await _canvasToBlob(snapshotState.compositeCanvas, mime, 0.92);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${snapshotState.meta?.fileBase || "opentrails-map"}-snapshot.${ext}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast(`Saved ${a.download}`, "ok");
+});
+
+document.getElementById("btn-snapshot-share").addEventListener("click", async () => {
+  if (!snapshotState.compositeCanvas) return;
+  try {
+    const fmt = document.getElementById("snapshot-format").value || "png";
+    const mime = fmt === "jpeg" ? "image/jpeg" : "image/png";
+    const ext = fmt === "jpeg" ? "jpg" : "png";
+    const blob = await _canvasToBlob(snapshotState.compositeCanvas, mime, 0.92);
+    const filename = `${snapshotState.meta?.fileBase || "opentrails-map"}-snapshot.${ext}`;
+    const file = new File([blob], filename, { type: mime });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({
+        title: snapshotState.meta?.title || "OpenTrails Map Snapshot",
+        text: snapshotState.meta?.statsLine || "Trail map from OpenTrails",
+        files: [file],
+      });
+    } else {
+      toast("Native file sharing is not supported in this browser — use Copy or Download.", "warn");
+    }
+  } catch (err) {
+    if (err.name !== "AbortError") toast(`Share failed: ${err.message}`, "warn");
+  }
+});
+
+document.getElementById("btn-snapshot-print").addEventListener("click", () => {
+  if (!snapshotState.compositeCanvas) return;
+  const dataUrl = snapshotState.compositeCanvas.toDataURL("image/png");
+  const m = snapshotState.meta || {};
+  const gmapsUrl = `https://www.google.com/maps/search/?api=1&query=${m.coordLat?.toFixed(5) || 0},${m.coordLon?.toFixed(5) || 0}`;
+  const win = window.open("", "_blank");
+  if (!win) {
+    toast("Pop-up blocked — allow pop-ups to print or save PDF.", "warn");
+    return;
+  }
+  win.document.write(`<!DOCTYPE html>
+<html><head><title>${esc(m.title || "OpenTrails Map")}</title>
+<style>
+  body { font-family: system-ui, -apple-system, Segoe UI, sans-serif; margin: 18px; color: #111827; }
+  h1 { margin: 0 0 4px; font-size: 20px; }
+  .meta { color: #4b5563; font-size: 13px; margin-bottom: 12px; }
+  img { width: 100%; height: auto; border: 1px solid #d1d5db; border-radius: 6px; }
+  .foot { margin-top: 10px; font-size: 11.5px; color: #6b7280; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+  @media print { body { margin: 8mm; } }
+</style></head><body>
+  <h1>${esc(m.title || "OpenTrails Map Snapshot")}</h1>
+  <div class="meta">${esc([m.locationLine, m.statsLine, m.overlaysText].filter(Boolean).join("  •  "))}</div>
+  <img src="${dataUrl}" />
+  <div class="foot">
+    <span>Coordinates: ${m.coordLat?.toFixed(5) || ""}, ${m.coordLon?.toFixed(5) || ""} • Directions: ${gmapsUrl}</span>
+    <span>Generated by OpenTrails on ${esc(m.dateStr || "")} — Verify conditions &amp; carry backup navigation.</span>
+  </div>
+  <script>window.onload = () => { setTimeout(() => window.print(), 250); };<\/script>
+</body></html>`);
+  win.document.close();
 });
 
 /* ==================== BOOT ==================== */

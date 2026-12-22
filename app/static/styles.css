@@ -1837,3 +1837,59 @@ input:focus, select:focus {
   .results-split { flex-direction: column; }
   .discover-map-pane { width: 100%; height: 280px; border-left: none; border-top: 1px solid var(--border); }
 }
+
+/* ==================== MAP SNAPSHOT MODAL ==================== */
+.snapshot-modal-card {
+  width: min(860px, 94vw);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.snapshot-preview-wrap {
+  background: #0a0e13;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-height: 58vh;
+  overflow: hidden;
+}
+
+.snapshot-preview-img {
+  max-width: 100%;
+  max-height: 55vh;
+  object-fit: contain;
+  border-radius: 4px;
+  display: block;
+}
+
+.snapshot-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.snapshot-format-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.snapshot-format-wrap select {
+  width: auto;
+  padding: 4px 8px;
+  font-size: 12.5px;
+}
+
+.snapshot-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
