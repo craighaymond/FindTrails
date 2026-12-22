@@ -14,9 +14,10 @@ from app.database import (
 )
 from app.geocoder import reverse_geocode_offline
 from app.gpx_utils import _downsample_coords, chain_segments, haversine_m
-from app.http_client import get_async_client
+from app.http_client import fetch_osm_bbox_elements, get_async_client
 from app.sources import SOURCES
 from app.sources.base import USER_AGENT
+from app.threading_pool import get_worker_pool
 from app.sources.federal_trails import (
     _BLM_QUERY_URL,
     _NPS_QUERY_URL,
@@ -107,32 +108,9 @@ def _build_cache_record(
     }
 
 
-async def _scan_osm_bbox(
-    client: httpx.AsyncClient,
-    south: float,
-    north: float,
-    west: float,
-    east: float,
-    country: str,
-    state: str,
+def _parse_osm_trail_elements(
+    elements: list[dict[str, Any]], country: str, state: str
 ) -> list[dict[str, Any]]:
-    # OSM v0.6 map API limit is 0.25 sq deg; clamp slightly if needed
-    lat_span = north - south
-    lon_span = east - west
-    if lat_span * lon_span > 0.22:
-        mid_lat = (south + north) / 2.0
-        mid_lon = (west + east) / 2.0
-        half = 0.21
-        south, north = mid_lat - half, mid_lat + half
-        west, east = mid_lon - half, mid_lon + half
-
-    resp = await client.get(
-        "https://api.openstreetmap.org/api/0.6/map.json",
-        params={"bbox": f"{west:.5f},{south:.5f},{east:.5f},{north:.5f}"},
-    )
-    resp.raise_for_status()
-    elements = resp.json().get("elements") or []
-
     nodes = {
         int(el["id"]): (float(el["lat"]), float(el["lon"]))
         for el in elements
@@ -219,6 +197,22 @@ async def _scan_osm_bbox(
         if rec:
             records.append(rec)
     return records
+
+
+async def _scan_osm_bbox(
+    client: httpx.AsyncClient,
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    country: str,
+    state: str,
+) -> list[dict[str, Any]]:
+    elements = await fetch_osm_bbox_elements(south, north, west, east)
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        get_worker_pool(), _parse_osm_trail_elements, elements, country, state
+    )
 
 
 async def _scan_arcgis_bbox(

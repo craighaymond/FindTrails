@@ -210,19 +210,29 @@ _WMO_WEATHER = {
 }
 
 
+_RADAR_CACHE: tuple[float, dict[str, Any] | None] = (0.0, None)
+_FORECAST_CACHE: dict[tuple[float, float], tuple[float, dict[str, Any] | None]] = {}
+
+
 @app.get("/api/weather")
 async def api_weather(lat: float = Query(...), lon: float = Query(...)) -> dict[str, Any]:
+    global _RADAR_CACHE
     import asyncio
+    import time
     from datetime import datetime, timezone
     from app.http_client import get_async_client
 
     client = get_async_client()
+    now = time.monotonic()
 
     async def _fetch_radar():
+        global _RADAR_CACHE
+        if _RADAR_CACHE[1] is not None and (now - _RADAR_CACHE[0]) < 300.0:
+            return _RADAR_CACHE[1]
         try:
             r = await client.get("https://api.rainviewer.com/public/weather-maps.json", timeout=8.0)
             if r.status_code != 200:
-                return None
+                return _RADAR_CACHE[1]
             j = r.json()
             host = j.get("host") or "https://tilecache.rainviewer.com"
             past = (j.get("radar") or {}).get("past") or []
@@ -233,11 +243,17 @@ async def api_weather(lat: float = Query(...), lon: float = Query(...)) -> dict[
             path = latest.get("path") or ""
             tile_url = f"{host}{path}/256/{{z}}/{{x}}/{{y}}/2/1_1.png"
             ts_str = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%H:%M UTC") if ts else ""
-            return {"tile_url": tile_url, "time_utc": ts_str, "timestamp": ts}
+            val = {"tile_url": tile_url, "time_utc": ts_str, "timestamp": ts}
+            _RADAR_CACHE = (now, val)
+            return val
         except Exception:
-            return None
+            return _RADAR_CACHE[1]
 
     async def _fetch_forecast():
+        grid_key = (round(lat, 2), round(lon, 2))
+        cached = _FORECAST_CACHE.get(grid_key)
+        if cached and (now - cached[0]) < 600.0:
+            return cached[1]
         try:
             r = await client.get(
                 "https://api.open-meteo.com/v1/forecast",
@@ -255,7 +271,11 @@ async def api_weather(lat: float = Query(...), lon: float = Query(...)) -> dict[
             )
             if r.status_code != 200:
                 return None
-            return r.json()
+            val = r.json()
+            if len(_FORECAST_CACHE) > 64:
+                _FORECAST_CACHE.clear()
+            _FORECAST_CACHE[grid_key] = (now, val)
+            return val
         except Exception:
             return None
 
@@ -979,13 +999,15 @@ async def api_discover_search(
         outcomes = all_done[:-1]
         web_results = all_done[-1]
 
+        from app.database import get_all_existing_source_keys
+
+        saved_keys = get_all_existing_source_keys()
         payload: list[dict[str, Any]] = []
         source_summary: list[dict[str, Any]] = []
 
         for sid, label, items, err in outcomes:
-            existing_ids = get_existing_source_ids(sid)
             for item in items:
-                item.already_downloaded = item.source_id in existing_ids
+                item.already_downloaded = f"{sid}::{item.source_id}" in saved_keys
                 row = item.to_dict()
                 row["source_label"] = label
                 payload.append(row)

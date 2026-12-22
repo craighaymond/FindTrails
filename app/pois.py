@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from app.http_client import get_async_client
+from app.http_client import fetch_osm_bbox_elements, get_async_client
+from app.threading_pool import get_worker_pool
 
 _BLM_CAMP_URL = (
     "https://gis.blm.gov/arcgis/rest/services/recreation/"
@@ -13,27 +14,7 @@ _BLM_CAMP_URL = (
 MAX_POI_SPAN_DEG = 0.25
 
 
-async def _scan_osm_pois(
-    south: float, north: float, west: float, east: float
-) -> list[dict[str, Any]]:
-    client = get_async_client()
-    lat_span = abs(north - south)
-    lon_span = abs(east - west)
-    if lat_span * lon_span > 0.22:
-        mid_lat = (south + north) / 2.0
-        mid_lon = (west + east) / 2.0
-        half = 0.21
-        south, north = mid_lat - half, mid_lat + half
-        west, east = mid_lon - half, mid_lon + half
-
-    resp = await client.get(
-        "https://api.openstreetmap.org/api/0.6/map.json",
-        params={"bbox": f"{west:.5f},{south:.5f},{east:.5f},{north:.5f}"},
-        timeout=20.0,
-    )
-    resp.raise_for_status()
-    elements = resp.json().get("elements") or []
-
+def _parse_osm_poi_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
     nodes = {
         int(el["id"]): (float(el["lat"]), float(el["lon"]))
         for el in elements
@@ -93,7 +74,6 @@ async def _scan_osm_pois(
         if not kind:
             continue
 
-        # Resolve coordinates (node directly, or centroid of way)
         lat = lon = None
         if el.get("type") == "node" and "lat" in el and "lon" in el:
             lat, lon = float(el["lat"]), float(el["lon"])
@@ -134,6 +114,14 @@ async def _scan_osm_pois(
         )
 
     return features
+
+
+async def _scan_osm_pois(
+    south: float, north: float, west: float, east: float
+) -> list[dict[str, Any]]:
+    elements = await fetch_osm_bbox_elements(south, north, west, east)
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(get_worker_pool(), _parse_osm_poi_elements, elements)
 
 
 async def _scan_blm_campgrounds(
