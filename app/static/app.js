@@ -518,7 +518,7 @@ function initMap() {
       layout: { "line-join": "round", "line-cap": "round" },
       paint: {
         "line-color": "#0b1116",
-        "line-width": ["interpolate", ["linear"], ["zoom"], 6, 3.5, 13, 6.5],
+        "line-width": ["interpolate", ["linear"], ["zoom"], 6, 2.8, 13, 4.8],
         "line-opacity": 0.75,
       },
     });
@@ -536,7 +536,7 @@ function initMap() {
           "#a855f7",
           "#ff6b2b",
         ],
-        "line-width": ["interpolate", ["linear"], ["zoom"], 6, 2, 13, 4],
+        "line-width": ["interpolate", ["linear"], ["zoom"], 6, 1.6, 13, 2.8],
         "line-opacity": 0.95,
       },
     });
@@ -1193,7 +1193,7 @@ function updateSelectedTrailStyle() {
     // Overview mode (no trail selected): all trails normal visibility
     state.map.setLayoutProperty("trail-lines-casing", "line-sort-key", 0);
     state.map.setLayoutProperty("trail-lines-layer", "line-sort-key", 0);
-    state.map.setPaintProperty("trail-lines-casing", "line-width", ["interpolate", ["linear"], ["zoom"], 6, 3.5, 13, 6.5]);
+    state.map.setPaintProperty("trail-lines-casing", "line-width", ["interpolate", ["linear"], ["zoom"], 6, 2.8, 13, 4.8]);
     state.map.setPaintProperty("trail-lines-casing", "line-opacity", 0.75);
     state.map.setPaintProperty("trail-lines-layer", "line-color", [
       "case",
@@ -1201,7 +1201,7 @@ function updateSelectedTrailStyle() {
       "#a855f7",
       "#ff6b2b",
     ]);
-    state.map.setPaintProperty("trail-lines-layer", "line-width", ["interpolate", ["linear"], ["zoom"], 6, 2, 13, 4]);
+    state.map.setPaintProperty("trail-lines-layer", "line-width", ["interpolate", ["linear"], ["zoom"], 6, 1.6, 13, 2.8]);
     state.map.setPaintProperty("trail-lines-layer", "line-opacity", 0.95);
     if (state.map.getLayer("trail-lines-labels")) {
       state.map.setPaintProperty("trail-lines-labels", "text-color", "#f8fafc");
@@ -1209,17 +1209,17 @@ function updateSelectedTrailStyle() {
     return;
   }
 
-  // A specific trail is selected: keep it bold orange on top; show nearby trails in crisp cyan-blue
+  // A specific trail is selected: keep it crisp orange on top; show nearby trails in crisp cyan-blue
   const isSel = ["==", ["get", "id"], sid];
   const isDev = ["==", ["slice", ["coalesce", ["get", "source"], ""], 0, 6], "device"];
   state.map.setLayoutProperty("trail-lines-casing", "line-sort-key", ["case", isSel, 10, 0]);
   state.map.setLayoutProperty("trail-lines-layer", "line-sort-key", ["case", isSel, 10, 0]);
   state.map.setPaintProperty("trail-lines-casing", "line-width", [
     "interpolate", ["linear"], ["zoom"],
-    6, ["case", isSel, 4.5, 3.2],
-    13, ["case", isSel, 8.0, 5.2],
+    6, ["case", isSel, 3.2, 2.4],
+    13, ["case", isSel, 5.2, 3.8],
   ]);
-  state.map.setPaintProperty("trail-lines-casing", "line-opacity", ["case", isSel, 0.88, 0.62]);
+  state.map.setPaintProperty("trail-lines-casing", "line-opacity", ["case", isSel, 0.85, 0.60]);
   state.map.setPaintProperty("trail-lines-layer", "line-color", [
     "case",
     isSel, ["case", isDev, "#a855f7", "#ff6b2b"],
@@ -1228,8 +1228,8 @@ function updateSelectedTrailStyle() {
   ]);
   state.map.setPaintProperty("trail-lines-layer", "line-width", [
     "interpolate", ["linear"], ["zoom"],
-    6, ["case", isSel, 2.8, 2.0],
-    13, ["case", isSel, 5.0, 3.2],
+    6, ["case", isSel, 2.0, 1.4],
+    13, ["case", isSel, 3.2, 2.2],
   ]);
   state.map.setPaintProperty("trail-lines-layer", "line-opacity", ["case", isSel, 1.0, 0.88]);
   if (state.map.getLayer("trail-lines-labels")) {
@@ -3270,8 +3270,8 @@ function ensureExploreMap() {
       layout: { "line-join": "round", "line-cap": "round" },
       paint: {
         "line-color": "#0b1116",
-        "line-width": ["case", ["get", "_selected"], 8, 5.5],
-        "line-opacity": 0.75,
+        "line-width": ["case", ["get", "_selected"], 6.0, 4.2],
+        "line-opacity": 0.72,
       },
     });
 
@@ -3291,7 +3291,7 @@ function ensureExploreMap() {
           "#facc15",
           ["coalesce", ["get", "_color"], "#38bdf8"],
         ],
-        "line-width": ["case", ["get", "_selected"], 5.2, 3.4],
+        "line-width": ["case", ["get", "_selected"], 3.8, 2.4],
         "line-opacity": 0.95,
       },
     });
