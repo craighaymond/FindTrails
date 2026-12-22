@@ -50,38 +50,58 @@ function escapeHtml(s) {
 const PUBLIC_LANDS_TILE_URL =
   "https://gis.blm.gov/arcgis/rest/services/lands/BLM_Natl_SMA_Cached_with_PriUnk/MapServer/tile/{z}/{y}/{x}";
 
-function syncPublicLandsOverlay(targetMap, loaded, enabled, legendId, beforeLayerId, sourceId, layerId) {
+function syncPublicLandsOverlay(targetMap, loaded, enabled, legendId, beforeLayerId, sourceId, layerId, fromUserClick = false) {
   const legend = document.getElementById(legendId);
   if (legend) legend.classList.toggle("hidden", !enabled);
-  if (!targetMap || !loaded) return;
+  if (!targetMap || !loaded) {
+    if (enabled && fromUserClick) toast("Public Lands: map is still loading — try again in a second.", "warn");
+    return;
+  }
   if (!enabled) {
     if (targetMap.getLayer(layerId)) targetMap.setLayoutProperty(layerId, "visibility", "none");
     return;
   }
-  if (!targetMap.getSource(sourceId)) {
-    targetMap.addSource(sourceId, {
-      type: "raster",
-      tiles: [PUBLIC_LANDS_TILE_URL],
-      tileSize: 256,
-      maxzoom: 15,
-      attribution: "Public Lands © BLM SMA",
-    });
-    targetMap.addLayer(
-      {
-        id: layerId,
+  try {
+    if (!targetMap.getSource(sourceId)) {
+      targetMap.addSource(sourceId, {
         type: "raster",
-        source: sourceId,
-        paint: { "raster-opacity": 0.42 },
-      },
-      beforeLayerId
-    );
-  } else {
-    targetMap.setLayoutProperty(layerId, "visibility", "visible");
+        tiles: [PUBLIC_LANDS_TILE_URL],
+        tileSize: 256,
+        maxzoom: 15,
+        attribution: "Public Lands © BLM SMA",
+      });
+      const beforeId = beforeLayerId && targetMap.getLayer(beforeLayerId) ? beforeLayerId : undefined;
+      targetMap.addLayer(
+        {
+          id: layerId,
+          type: "raster",
+          source: sourceId,
+          paint: { "raster-opacity": 0.42 },
+        },
+        beforeId
+      );
+    } else {
+      targetMap.setLayoutProperty(layerId, "visibility", "visible");
+    }
+    if (fromUserClick) {
+      const z = targetMap.getZoom();
+      if (z < 5) {
+        toast("Public Lands active — zoom into the U.S. to see BLM, USFS, NPS & State boundaries.", "ok");
+      } else {
+        toast("Public Lands active — shaded for BLM, USFS, NPS & State land (private/city land is unshaded).", "ok");
+      }
+    }
+  } catch (err) {
+    toast(`Public Lands overlay error: ${err.message}`, "err");
   }
 }
 
-async function syncCampWaterOverlay(targetMap, loaded, enabled, sourceId, circleLayerId, labelLayerId) {
-  if (!targetMap || !loaded) return;
+async function syncCampWaterOverlay(targetMap, loaded, enabled, sourceId, circleLayerId, labelLayerId, btnId = null, fromUserClick = false) {
+  const btn = btnId ? document.getElementById(btnId) : null;
+  if (!targetMap || !loaded) {
+    if (enabled && fromUserClick) toast("Camp & Water: map is still loading — try again in a second.", "warn");
+    return;
+  }
   if (!enabled) {
     if (targetMap.getLayer(circleLayerId)) targetMap.setLayoutProperty(circleLayerId, "visibility", "none");
     if (targetMap.getLayer(labelLayerId)) targetMap.setLayoutProperty(labelLayerId, "visibility", "none");
@@ -145,14 +165,29 @@ async function syncCampWaterOverlay(targetMap, loaded, enabled, sourceId, circle
     toast("Camp & Water: zoom in closer (~15 km window) to load campsites & water sources.", "warn");
     return;
   }
+  const origLabel = btn ? btn.textContent : null;
+  if (btn) btn.textContent = "⏳ Camp & Water";
   try {
     const res = await api(
       `/api/pois/bbox?south=${s.toFixed(5)}&north=${n.toFixed(5)}&west=${w.toFixed(5)}&east=${e.toFixed(5)}`
     );
-    if (!res.too_wide && targetMap.getSource(sourceId)) {
+    if (res.too_wide) {
+      toast("Camp & Water: zoom in closer (~15 km window) to load campsites & water sources.", "warn");
+    } else if (targetMap.getSource(sourceId)) {
       targetMap.getSource(sourceId).setData(res.geojson);
+      if (fromUserClick) {
+        if ((res.count || 0) === 0) {
+          toast("Camp & Water: no public campsites or water sources mapped in this view.", "warn");
+        } else {
+          toast(`Camp & Water: ${res.camp_count || 0} campsite(s) & ${res.water_count || 0} water source(s) in view.`, "ok");
+        }
+      }
     }
-  } catch {}
+  } catch (err) {
+    toast(`Camp & Water unavailable: ${err.message || "network error"}`, "err");
+  } finally {
+    if (btn && origLabel) btn.textContent = origLabel;
+  }
 }
 
 async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLayerId, sourceId, layerId) {
@@ -882,14 +917,15 @@ document.getElementById("btn-public-lands").addEventListener("click", (e) => {
     "public-lands-legend",
     "trail-lines-casing",
     "public-lands-src",
-    "public-lands-layer"
+    "public-lands-layer",
+    true
   );
 });
 
 document.getElementById("btn-camp-water").addEventListener("click", (e) => {
   state.isCampWaterOn = !state.isCampWaterOn;
   e.target.classList.toggle("active", state.isCampWaterOn);
-  syncCampWaterOverlay(state.map, state.mapLoaded, state.isCampWaterOn, "pois-source", "pois-circle", "pois-label");
+  syncCampWaterOverlay(state.map, state.mapLoaded, state.isCampWaterOn, "pois-source", "pois-circle", "pois-label", "btn-camp-water", true);
 });
 
 /* ==================== LIBRARY & FILTERS ==================== */
@@ -2975,14 +3011,15 @@ document.getElementById("btn-explore-public-lands").addEventListener("click", (e
     "explore-public-lands-legend",
     "explore-lines-casing",
     "explore-public-lands-src",
-    "explore-public-lands-layer"
+    "explore-public-lands-layer",
+    true
   );
 });
 
 document.getElementById("btn-explore-camp-water").addEventListener("click", (e) => {
   exploreIsCampWater = !exploreIsCampWater;
   e.target.classList.toggle("active", exploreIsCampWater);
-  syncCampWaterOverlay(exploreMap, exploreMapLoaded, exploreIsCampWater, "explore-pois-source", "explore-pois-circle", "explore-pois-label");
+  syncCampWaterOverlay(exploreMap, exploreMapLoaded, exploreIsCampWater, "explore-pois-source", "explore-pois-circle", "explore-pois-label", "btn-explore-camp-water", true);
 });
 
 document.getElementById("btn-explore-select-all").addEventListener("click", () => {
