@@ -63,9 +63,9 @@ FindTrails works out of the box with **zero API keys**. If you want to expand **
 
 ---
 
-## Support FindTrails
+## Support
 
-If FindTrails helped you plan a hike, bike ride, or backcountry trip, consider supporting the project on **[GitHub Sponsors](https://github.com/sponsors/craighaymond)** or starring the repository!
+FindTrails is an open-source side project built for fun and shared freely—zero expectation of sponsorship. If it saved you some time or made planning a trip a little easier, feel free to star the repo or leave a note in the optional **[digital tip jar on GitHub Sponsors](https://github.com/sponsors/craighaymond)**. Thanks for checking it out!
 
 ---
 
