@@ -1219,7 +1219,7 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
     return null;
   }
 
-  const W = 720;
+  const W = Math.max(480, Math.round(containerEl.clientWidth || 720));
   const H = 114;
   const padL = 52;
   const padR = 14;
@@ -1299,7 +1299,7 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
   }
 
   containerEl.innerHTML = `
-    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+    <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" style="display:block;">
       <defs>
         <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="#ff6b2b" stop-opacity="0.48"/>
