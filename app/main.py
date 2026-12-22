@@ -123,6 +123,11 @@ def serve_index() -> FileResponse:
     return FileResponse(str(STATIC_DIR / "index.html"))
 
 
+@app.get("/favicon.ico")
+def serve_favicon() -> FileResponse:
+    return FileResponse(str(STATIC_DIR / "favicon.svg"), media_type="image/svg+xml")
+
+
 @app.get("/api/health")
 def api_health() -> dict[str, str]:
     return {"app": "findtrails", "status": "ok", "version": APP_VERSION}
