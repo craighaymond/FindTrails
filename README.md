@@ -4,6 +4,8 @@
 
 > *Human-conceived, 100% AI-coded — built for the outdoor community.*
 
+![OpenTrails — Fat Man's Pass, Arizona](docs/screenshot.png)
+
 ## What You Can Do
 
 - **Search 9 Open Trail Sources at Once:** Search OpenStreetMap, USGS, U.S. Forest Service (USFS), National Park Service (NPS), BLM Public Lands, RideWithGPS, and Waymarked Trails from one search bar.
@@ -11,7 +13,7 @@
 - **Interactive Maps, Weather, Public Lands & Backcountry POIs:** View trails in 2D/3D Topo and 2D/3D Satellite (with live satellite imagery dates), overlay live storm radar + 3-day trailhead weather forecast, U.S. **Public Lands boundaries** (BLM, USFS, NPS, State), and **public/free campsites & water sources** (springs, drinking water, waterfalls), plus real-time elevation & grade and Google Maps driving directions.
 - **Auto-Organized Library:** Every trail is automatically filed into `trails/<Country>/<State>/`, deduplicated, and enriched with elevation data so your Garmin gets real elevation charts and ClimbPro.
 - **Non-Destructive GPX Editor:** Move points, draw new segments, trim start/end, reverse direction, convert to out-and-back, or drop waypoints—always saving as a new copy so your original download is never overwritten.
-- **Multi-Format Import & Export:** Import `.gpx`, `.kml`, `.kmz`, `.geojson`, `.fit`, and `.tcx` files (via drag-and-drop, URL, Garmin Device Sync, or Downloads Auto-Import), and export in your preferred sticky format (`.gpx`, `.kml`, or `.geojson`).
+- **Multi-Format Import & Export:** Import `.gpx`, `.kml`, `.kmz`, `.geojson`, `.fit`, and `.tcx` files, and export in your preferred format (`.gpx`, `.kml`, or `.geojson`).
 - **Garmin Watch Sync:** Send GPX trails straight to a plugged-in Garmin USB watch (`GARMIN/NewFiles`), import existing `.gpx`/`.fit` courses off your watch, or use Garmin Connect / Explore wireless sync.
 - **Downloads Auto-Import:** Turn on Auto-Import to automatically organize GPX files you export in your browser from any other trail site.
 
