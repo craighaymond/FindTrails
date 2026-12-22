@@ -1219,11 +1219,11 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
   }
 
   const W = 720;
-  const H = 104;
-  const padL = 44;
-  const padR = 12;
-  const padT = 10;
-  const padB = 20;
+  const H = 114;
+  const padL = 52;
+  const padR = 14;
+  const padT = 14;
+  const padB = 22;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
@@ -1239,26 +1239,79 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
   const areaCoords = `${padL},${padT + plotH} ${lineCoords} ${xOf(maxD).toFixed(1)},${padT + plotH}`;
   const gradId = `elevGrad_${Math.random().toString(36).slice(2, 7)}`;
 
-  const maxFt = Math.round(maxE * 3.28084);
-  const minFt = Math.round(minE * 3.28084);
-  const totalMi = (maxD * 0.621371).toFixed(1);
+  // Find peak point for summit marker
+  let peakPt = pts[0];
+  for (const p of pts) {
+    if (p.ele_m > peakPt.ele_m) peakPt = p;
+  }
+  const peakX = xOf(peakPt.d_km);
+  const peakY = yOf(peakPt.ele_m);
+  const peakFt = Math.round(peakPt.ele_m * 3.28084);
+  const peakAnchor = peakX > W - 95 ? "end" : peakX < padL + 75 ? "start" : "middle";
+  const peakLabelX = peakAnchor === "end" ? peakX - 6 : peakAnchor === "start" ? peakX + 6 : peakX;
+
+  // Y-axis ticks (5 evenly spaced elevation hash marks + horizontal gridlines)
+  const ySteps = 4;
+  let yAxisSvg = "";
+  for (let i = 0; i <= ySteps; i++) {
+    const frac = i / ySteps;
+    const eleM = minE + spanE * frac;
+    const eleFt = Math.round(eleM * 3.28084);
+    const y = yOf(eleM);
+    const isTop = i === ySteps;
+    const isBot = i === 0;
+    const txtColor = isTop ? "#fbbf24" : isBot ? "#38bdf8" : "#94a3b8";
+    const fontWeight = isTop || isBot ? "700" : "500";
+    yAxisSvg += `
+      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="${isBot ? "#3b4b5c" : "#22303d"}" stroke-width="1" ${isBot ? "" : 'stroke-dasharray="3,3"'}/>
+      <line x1="${padL - 5}" y1="${y.toFixed(1)}" x2="${padL}" y2="${y.toFixed(1)}" stroke="${txtColor}" stroke-width="1.3"/>
+      <text x="${padL - 8}" y="${(y + 3.5).toFixed(1)}" fill="${txtColor}" font-size="9.5" font-weight="${fontWeight}" text-anchor="end">${eleFt.toLocaleString()}ft</text>
+    `;
+  }
+
+  // X-axis ticks (6 evenly spaced distance hash marks + subtle vertical gridlines)
+  const xSteps = 5;
+  const totalMi = maxD * 0.621371;
+  let xAxisSvg = "";
+  for (let i = 0; i <= xSteps; i++) {
+    const frac = i / xSteps;
+    const dKm = maxD * frac;
+    const dMi = totalMi * frac;
+    const x = xOf(dKm);
+    const isStart = i === 0;
+    const isEnd = i === xSteps;
+    const anchor = isStart ? "start" : isEnd ? "end" : "middle";
+    const lbl = isStart
+      ? "0"
+      : isEnd
+        ? `${maxD.toFixed(1)} km / ${totalMi.toFixed(1)} mi`
+        : `${dMi.toFixed(1)} mi`;
+    const txtColor = isEnd ? "#7dd3fc" : "#94a3b8";
+    const fontWeight = isEnd ? "700" : "500";
+    if (!isStart && !isEnd) {
+      xAxisSvg += `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="#1d2935" stroke-width="1" stroke-dasharray="2,3"/>`;
+    }
+    xAxisSvg += `
+      <line x1="${x.toFixed(1)}" y1="${padT + plotH}" x2="${x.toFixed(1)}" y2="${padT + plotH + 5}" stroke="${isEnd ? "#7dd3fc" : "#56687a"}" stroke-width="1.3"/>
+      <text x="${x.toFixed(1)}" y="${H - 4}" fill="${txtColor}" font-size="9.5" font-weight="${fontWeight}" text-anchor="${anchor}">${lbl}</text>
+    `;
+  }
 
   containerEl.innerHTML = `
     <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
       <defs>
         <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#ff6b2b" stop-opacity="0.45"/>
+          <stop offset="0%" stop-color="#ff6b2b" stop-opacity="0.48"/>
           <stop offset="100%" stop-color="#ff6b2b" stop-opacity="0.04"/>
         </linearGradient>
       </defs>
-      <line x1="${padL}" y1="${padT}" x2="${W - padR}" y2="${padT}" stroke="#2a3642" stroke-dasharray="3,3"/>
-      <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="#2a3642"/>
+      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="#3b4b5c" stroke-width="1"/>
+      ${yAxisSvg}
+      ${xAxisSvg}
       <polygon points="${areaCoords}" fill="url(#${gradId})"/>
       <polyline points="${lineCoords}" fill="none" stroke="#ff6b2b" stroke-width="2.2" stroke-linejoin="round"/>
-      <text x="${padL - 5}" y="${padT + 8}" fill="#8fa1b3" font-size="10" text-anchor="end">${maxFt}ft</text>
-      <text x="${padL - 5}" y="${padT + plotH}" fill="#8fa1b3" font-size="10" text-anchor="end">${minFt}ft</text>
-      <text x="${padL}" y="${H - 4}" fill="#8fa1b3" font-size="10">0</text>
-      <text x="${W - padR}" y="${H - 4}" fill="#8fa1b3" font-size="10" text-anchor="end">${maxD.toFixed(1)} km / ${totalMi} mi</text>
+      <circle cx="${peakX.toFixed(1)}" cy="${peakY.toFixed(1)}" r="3.2" fill="#fbbf24" stroke="#0f1419" stroke-width="1.2"/>
+      <text x="${peakLabelX.toFixed(1)}" y="${Math.max(10, peakY - 5).toFixed(1)}" fill="#fbbf24" font-size="9.5" font-weight="700" text-anchor="${peakAnchor}">▲ ${peakFt.toLocaleString()} ft</text>
       <line class="elev-crosshair" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="#38bdf8" stroke-width="1.5" visibility="hidden"/>
       <circle class="elev-dot" cx="0" cy="0" r="4.5" fill="#38bdf8" stroke="#fff" stroke-width="1.5" visibility="hidden"/>
     </svg>
@@ -1283,8 +1336,10 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
 
     const mi = (best.d_km * 0.621371).toFixed(2);
     const ft = Math.round(best.ele_m * 3.28084);
-    const gSign = best.grade_pct > 0 ? "+" : "";
-    tip.textContent = `${best.d_km.toFixed(2)} km / ${mi} mi • ${Math.round(best.ele_m)} m / ${ft} ft • Grade ${gSign}${best.grade_pct}%`;
+    const g = Number(best.grade_pct || 0);
+    const gSign = g > 0 ? "+" : "";
+    const gColor = g >= 10 ? "#f87171" : g > 3 ? "#fbbf24" : g < -3 ? "#38bdf8" : "#4ade80";
+    tip.innerHTML = `<span style="color:#7dd3fc;font-weight:600;">${best.d_km.toFixed(2)} km / ${mi} mi</span> • <span style="color:#fbbf24;font-weight:600;">${Math.round(best.ele_m)} m / ${ft.toLocaleString()} ft</span> • <span style="color:${gColor};font-weight:700;">Grade ${gSign}${g}%</span>`;
     tip.classList.remove("hidden");
 
     const rect = svg.getBoundingClientRect();
@@ -1338,14 +1393,25 @@ async function openMainElevationDrawer(trail) {
   try {
     const prof = await api(`/api/trails/${trail.id}/profile`);
     const parts = [];
-    if (prof.est_hike_min) parts.push(fmtDuration(prof.est_hike_min));
+    if (prof.est_hike_min) {
+      parts.push(`<span style="color:#7dd3fc;font-weight:600;">⏱ ${escapeHtml(fmtDuration(prof.est_hike_min))}</span>`);
+    }
+    if (trail.elevation_gain_m > 0) {
+      parts.push(`<span style="color:#fb923c;font-weight:600;">↗ ${escapeHtml(fmtElev(trail.elevation_gain_m))} gain</span>`);
+    }
     if (prof.min_ele_m != null && prof.max_ele_m != null) {
-      parts.push(`Range: ${fmtElev(prof.min_ele_m)} → ${fmtElev(prof.max_ele_m)}`);
+      parts.push(
+        `Range: <span style="color:#38bdf8;font-weight:600;">${escapeHtml(fmtElev(prof.min_ele_m))}</span> → <span style="color:#fbbf24;font-weight:600;">${escapeHtml(fmtElev(prof.max_ele_m))}</span>`
+      );
     }
     if (prof.avg_grade_pct != null) {
-      parts.push(`Grade: ${prof.avg_grade_pct}% avg / ${prof.max_grade_pct}% max`);
+      const maxG = Number(prof.max_grade_pct || 0);
+      const maxColor = maxG >= 15 ? "#f87171" : maxG >= 8 ? "#fbbf24" : "#4ade80";
+      parts.push(
+        `Grade: <span style="color:#cbd5e1;font-weight:600;">${prof.avg_grade_pct}% avg</span> / <span style="color:${maxColor};font-weight:700;">${prof.max_grade_pct}% max</span>`
+      );
     }
-    document.getElementById("elev-stats").textContent = parts.join(" • ");
+    document.getElementById("elev-stats").innerHTML = parts.join(` <span class="muted">•</span> `);
 
     setMapEndpoints(state.map, state.mapLoaded, "selected-endpoints", prof.start, prof.end);
     activeMainProfile = prof;
