@@ -950,7 +950,7 @@ function renderTrailList() {
   document.getElementById("lib-count").textContent = `${visible.length} trail${visible.length === 1 ? "" : "s"}`;
 
   if (!visible.length) {
-    el.innerHTML = `<div class="empty-state">No trails match the current filter. Drop a <b>.gpx</b> file above or use <b>Discover &amp; Bulk Download</b>!</div>`;
+    el.innerHTML = `<div class="empty-state">No trails match the current filter. Drop a <b>.gpx</b> file above or use <b>Discover &amp; Download</b>!</div>`;
     return;
   }
 
