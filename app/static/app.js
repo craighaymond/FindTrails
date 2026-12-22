@@ -157,7 +157,13 @@ async function syncCampWaterOverlay(targetMap, loaded, enabled, sourceId, circle
 
 async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLayerId, sourceId, layerId) {
   const card = document.getElementById(cardId);
-  if (!targetMap || !loaded) return;
+  if (!targetMap || !loaded) {
+    if (enabled && card) {
+      card.innerHTML = `<div class="muted small">⏳ Map is still loading — weather will appear in a moment...</div>`;
+      card.classList.remove("hidden");
+    }
+    return;
+  }
 
   if (!enabled) {
     if (card) card.classList.add("hidden");
@@ -165,31 +171,43 @@ async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLaye
     return;
   }
 
+  if (card && card.classList.contains("hidden")) {
+    card.innerHTML = `<div class="muted small">⏳ Loading live radar &amp; forecast...</div>`;
+    card.classList.remove("hidden");
+  }
+
   const c = targetMap.getCenter();
   try {
     const data = await api(`/api/weather?lat=${c.lat.toFixed(4)}&lon=${c.lng.toFixed(4)}`);
 
     // Update or add RainViewer radar tile layer below trail lines
+    let radarActive = false;
     if (data.radar?.tile_url) {
-      if (!targetMap.getSource(sourceId)) {
-        targetMap.addSource(sourceId, {
-          type: "raster",
-          tiles: [data.radar.tile_url],
-          tileSize: 256,
-          maxzoom: 12,
-          attribution: "Radar © RainViewer",
-        });
-        targetMap.addLayer(
-          {
-            id: layerId,
+      try {
+        if (!targetMap.getSource(sourceId)) {
+          targetMap.addSource(sourceId, {
             type: "raster",
-            source: sourceId,
-            paint: { "raster-opacity": 0.62 },
-          },
-          beforeLayerId
-        );
-      } else {
-        targetMap.setLayoutProperty(layerId, "visibility", "visible");
+            tiles: [data.radar.tile_url],
+            tileSize: 256,
+            maxzoom: 12,
+            attribution: "Radar © RainViewer",
+          });
+          const beforeId = beforeLayerId && targetMap.getLayer(beforeLayerId) ? beforeLayerId : undefined;
+          targetMap.addLayer(
+            {
+              id: layerId,
+              type: "raster",
+              source: sourceId,
+              paint: { "raster-opacity": 0.62 },
+            },
+            beforeId
+          );
+        } else {
+          targetMap.setLayoutProperty(layerId, "visibility", "visible");
+        }
+        radarActive = true;
+      } catch (radarErr) {
+        console.warn("Weather radar layer error:", radarErr);
       }
     }
 
@@ -208,17 +226,29 @@ async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLaye
         })
         .join("");
 
+      const radarNote = radarActive && data.radar?.time_utc
+        ? `Live Radar active (${escapeHtml(data.radar.time_utc)}) • clear skies show no echo`
+        : `Forecast loaded • live radar feed unavailable`;
+
       card.innerHTML = `
         <div class="weather-now">
           <span>${cur.icon} ${cur.temp_f}°F / ${cur.temp_c}°C • ${escapeHtml(cur.label)}</span>
           <span class="muted small">💨 ${cur.wind_mph} mph</span>
         </div>
         <div class="weather-days">${daysHtml}</div>
-        ${data.radar?.time_utc ? `<div class="muted" style="font-size:10px;margin-top:4px;">Live Radar • ${escapeHtml(data.radar.time_utc)}</div>` : ""}
+        <div class="muted" style="font-size:10px;margin-top:4px;">${radarNote}</div>
       `;
       card.classList.remove("hidden");
+    } else if (card) {
+      card.innerHTML = `<div class="muted small">⚠ No weather data returned for this area.</div>`;
+      card.classList.remove("hidden");
     }
-  } catch {}
+  } catch (err) {
+    if (card) {
+      card.innerHTML = `<div class="muted small">⚠ Weather unavailable (${escapeHtml(err.message || "network error")}).</div>`;
+      card.classList.remove("hidden");
+    }
+  }
 }
 
 function updateSatelliteDateBadge(targetMap, badgeId, isSatelliteActive) {
