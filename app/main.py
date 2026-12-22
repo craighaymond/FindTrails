@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app.config import AppSettings, load_settings, save_settings
+from app.config import AppSettings, BUNDLE_ROOT, IS_FROZEN, load_settings, save_settings
 from app.database import (
     get_existing_source_ids,
     get_library_summary,
@@ -36,7 +36,7 @@ from app.sources import get_source, list_sources
 from app.threading_pool import MAX_WORKERS, get_worker_pool, shutdown_worker_pool
 from app.watcher import downloads_watcher
 
-STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_DIR = (BUNDLE_ROOT / "app" / "static") if IS_FROZEN else (Path(__file__).resolve().parent / "static")
 
 
 @asynccontextmanager

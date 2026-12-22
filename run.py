@@ -113,7 +113,9 @@ def main() -> None:
     if not args.no_browser:
         threading.Thread(target=_open_browser_later, args=(url,), daemon=True).start()
 
-    uvicorn.run("app.main:app", host=args.host, port=port, reload=False)
+    from app.main import app as fastapi_app
+
+    uvicorn.run(fastapi_app, host=args.host, port=port, reload=False)
 
 
 if __name__ == "__main__":

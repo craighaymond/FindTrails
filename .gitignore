@@ -8,6 +8,8 @@ __pycache__/
 # Local runtime data, SQLite DB, settings (may contain API keys), and downloaded trails
 data/
 trails/
+build/
+dist/
 
 # OS / IDE files
 .DS_Store

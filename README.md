@@ -16,6 +16,11 @@
 
 ## Quick Start (Windows)
 
+### Option 1: Standalone Windows App (No Python Required)
+Download **`OpenTrails-Setup.exe`** (or **`OpenTrails-Windows-Portable.zip`**) from the GitHub **Releases** page and run it.
+*(Because open-source releases aren't commercially code-signed, Windows SmartScreen may ask you to click **More info → Run anyway** on first launch. Your trails and settings are saved in `Documents\OpenTrails\`.)*
+
+### Option 2: Run from Source (Windows)
 **Requirements:** Python 3.10+
 
 1. **Clone the repository:**

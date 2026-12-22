@@ -1,14 +1,24 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+BUNDLE_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = PROJECT_ROOT / "data"
-DEFAULT_TRAILS_DIR = PROJECT_ROOT / "trails"
+
+if IS_FROZEN:
+    # Store user trails and DB in writable Documents\OpenTrails when installed in Program Files
+    USER_APP_ROOT = Path.home() / "Documents" / "OpenTrails"
+else:
+    USER_APP_ROOT = PROJECT_ROOT
+
+DATA_DIR = USER_APP_ROOT / "data"
+DEFAULT_TRAILS_DIR = USER_APP_ROOT / "trails"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 DB_PATH = DATA_DIR / "library.db"
 
