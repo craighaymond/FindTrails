@@ -8,7 +8,7 @@
 
 - **Search 9 Open Trail Sources at Once:** Search OpenStreetMap, USGS, U.S. Forest Service (USFS), National Park Service (NPS), BLM Public Lands, RideWithGPS, and Waymarked Trails from one search bar.
 - **Globe Explore:** Zoom into any region on a 3D globe or Topo/Satellite map and discover all public trails in that area—cached locally so revisiting areas is instant.
-- **Interactive Maps & Elevation:** View trails in 2D/3D Topo and 2D/3D Satellite (with live satellite imagery dates), hover along a trail to see real-time elevation & grade, and get Google Maps driving directions to any trailhead.
+- **Interactive Maps, Weather & Elevation:** View trails in 2D/3D Topo and 2D/3D Satellite (with live satellite imagery dates), overlay live storm radar and a 3-day trailhead weather forecast, hover along a trail to see real-time elevation & grade, and get Google Maps driving directions to any trailhead.
 - **Auto-Organized Library:** Every trail is automatically filed into `trails/<Country>/<State>/`, deduplicated, and enriched with elevation data so your Garmin gets real elevation charts and ClimbPro.
 - **Non-Destructive GPX Editor:** Move points, draw new segments, trim start/end, reverse direction, convert to out-and-back, or drop waypoints—always saving as a new copy so your original download is never overwritten.
 - **Garmin Watch Sync:** Send GPX trails straight to a plugged-in Garmin USB watch (`GARMIN/NewFiles`), import existing `.gpx`/`.fit` courses off your watch, or use Garmin Connect / Explore wireless sync.
@@ -18,9 +18,9 @@
 
 ## Quick Start (Windows)
 
-### Option 1: Standalone Windows App (No Python Required)
-Download **`OpenTrails-Setup.exe`** (or **`OpenTrails-Windows-Portable.zip`**) from the GitHub **Releases** page and run it.
-*(Because open-source releases aren't commercially code-signed, Windows SmartScreen may ask you to click **More info → Run anyway** on first launch. Your trails and settings are saved in `Documents\OpenTrails\`.)*
+### Option 1: Standalone App Installer (Windows & macOS — No Python Required)
+Download **`OpenTrails-Setup.exe`** (Windows installer), **`OpenTrails-Windows-Portable.zip`** (Windows portable), or **`OpenTrails-macOS.dmg`** (macOS) from the GitHub **Releases** page and run it.
+*(Because open-source releases aren't commercially code-signed, Windows SmartScreen may ask you to click **More info → Run anyway**, or on macOS Right-Click → Open on first launch. Your trails and settings are saved in `Documents/OpenTrails/`.)*
 
 ### Option 2: Run from Source (Windows)
 **Requirements:** Python 3.10+
