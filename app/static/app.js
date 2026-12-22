@@ -1334,32 +1334,51 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
     `;
   }
 
-  // X-axis ticks (6 evenly spaced distance hash marks + subtle vertical gridlines)
-  const xSteps = 5;
+  // X-axis ticks: 0, whole-number mile hash marks (1 mi, 2 mi, 3 mi...), and total km/mi
   const totalMi = maxD * 0.621371;
   let xAxisSvg = "";
-  for (let i = 0; i <= xSteps; i++) {
-    const frac = i / xSteps;
-    const dKm = maxD * frac;
-    const dMi = totalMi * frac;
-    const x = xOf(dKm);
-    const isStart = i === 0;
-    const isEnd = i === xSteps;
-    const anchor = isStart ? "start" : isEnd ? "end" : "middle";
-    const lbl = isStart
-      ? "0"
-      : isEnd
-        ? `${maxD.toFixed(1)} km / ${totalMi.toFixed(1)} mi`
-        : `${dMi.toFixed(1)} mi`;
-    const txtColor = isEnd ? "#7dd3fc" : "#94a3b8";
-    const fontWeight = isEnd ? "700" : "500";
-    if (!isStart && !isEnd) {
-      xAxisSvg += `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="#1d2935" stroke-width="1" stroke-dasharray="2,3"/>`;
+
+  // Start (0) & End (total km / mi)
+  const endX = xOf(maxD);
+  xAxisSvg += `
+    <line x1="${padL}" y1="${padT + plotH}" x2="${padL}" y2="${padT + plotH + 5}" stroke="#56687a" stroke-width="1.3"/>
+    <text x="${padL}" y="${H - 4}" fill="#94a3b8" font-size="10" font-weight="500" text-anchor="start">0</text>
+    <line x1="${endX.toFixed(1)}" y1="${padT + plotH}" x2="${endX.toFixed(1)}" y2="${padT + plotH + 5}" stroke="#7dd3fc" stroke-width="1.4"/>
+    <text x="${endX.toFixed(1)}" y="${H - 4}" fill="#7dd3fc" font-size="10" font-weight="700" text-anchor="end">${maxD.toFixed(1)} km / ${totalMi.toFixed(1)} mi</text>
+  `;
+
+  if (totalMi >= 1.0) {
+    const maxWholeMi = Math.floor(totalMi);
+    const labelStep = totalMi <= 12 ? 1 : totalMi <= 25 ? 2 : totalMi <= 60 ? 5 : 10;
+    for (let mi = 1; mi <= maxWholeMi; mi++) {
+      const dKm = mi / 0.621371;
+      if (dKm >= maxD) break;
+      const x = xOf(dKm);
+      const isLabeled = mi % labelStep === 0 && x > padL + 22 && x < endX - 78;
+      // Draw subtle vertical gridline & tick hash mark for every whole mile (or labeled miles on very long routes)
+      if (totalMi <= 30 || isLabeled) {
+        xAxisSvg += `
+          <line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="#1d2935" stroke-width="1" stroke-dasharray="2,3"/>
+          <line x1="${x.toFixed(1)}" y1="${padT + plotH}" x2="${x.toFixed(1)}" y2="${padT + plotH + (isLabeled ? 5 : 3)}" stroke="${isLabeled ? "#38bdf8" : "#475569"}" stroke-width="1.3"/>
+        `;
+      }
+      if (isLabeled) {
+        xAxisSvg += `<text x="${x.toFixed(1)}" y="${H - 4}" fill="#cbd5e1" font-size="10" font-weight="600" text-anchor="middle">${mi} mi</text>`;
+      }
     }
-    xAxisSvg += `
-      <line x1="${x.toFixed(1)}" y1="${padT + plotH}" x2="${x.toFixed(1)}" y2="${padT + plotH + 5}" stroke="${isEnd ? "#7dd3fc" : "#56687a"}" stroke-width="1.3"/>
-      <text x="${x.toFixed(1)}" y="${H - 4}" fill="${txtColor}" font-size="9.5" font-weight="${fontWeight}" text-anchor="${anchor}">${lbl}</text>
-    `;
+  } else {
+    // Very short trails (< 1 mi): show clean quarter-mile ticks
+    for (let frac = 0.25; frac < 1.0; frac += 0.25) {
+      const dKm = maxD * frac;
+      const x = xOf(dKm);
+      if (x > padL + 22 && x < endX - 78) {
+        xAxisSvg += `
+          <line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="#1d2935" stroke-width="1" stroke-dasharray="2,3"/>
+          <line x1="${x.toFixed(1)}" y1="${padT + plotH}" x2="${x.toFixed(1)}" y2="${padT + plotH + 5}" stroke="#38bdf8" stroke-width="1.3"/>
+          <text x="${x.toFixed(1)}" y="${H - 4}" fill="#cbd5e1" font-size="10" font-weight="500" text-anchor="middle">${(totalMi * frac).toFixed(2)} mi</text>
+        `;
+      }
+    }
   }
 
   containerEl.innerHTML = `
