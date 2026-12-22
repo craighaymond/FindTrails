@@ -742,6 +742,7 @@ function initMap() {
     });
 
     refreshLibrary();
+    syncMainBasemapLayers();
   });
 
   attachBoxZoomHandlers(map);
@@ -828,6 +829,18 @@ function showTrailPopup(props, lngLat) {
   new maplibregl.Popup({ maxWidth: "360px" }).setLngLat(lngLat).setHTML(html).addTo(state.map);
 }
 
+function syncMainBasemapLayers() {
+  if (!state.map || !state.mapLoaded) return;
+  const chosen = state.currentBasemap || "topo";
+  ["topo", "satellite", "osm"].forEach((name) => {
+    const lid = `layer-${name}`;
+    if (state.map.getLayer(lid)) {
+      state.map.setLayoutProperty(lid, "visibility", name === chosen ? "visible" : "none");
+    }
+  });
+  updateSatelliteDateBadge(state.map, "sat-date-badge", chosen);
+}
+
 // Basemap switcher
 document.querySelectorAll("#basemap-switcher .map-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -835,12 +848,7 @@ document.querySelectorAll("#basemap-switcher .map-btn").forEach((btn) => {
     btn.classList.add("active");
     const chosen = btn.dataset.layer;
     state.currentBasemap = chosen;
-    ["topo", "satellite", "osm"].forEach((name) => {
-      if (state.map && state.mapLoaded) {
-        state.map.setLayoutProperty(`layer-${name}`, "visibility", name === chosen ? "visible" : "none");
-      }
-    });
-    updateSatelliteDateBadge(state.map, "sat-date-badge", chosen);
+    syncMainBasemapLayers();
     saveStickyPreference({ default_basemap: chosen });
   });
 });
