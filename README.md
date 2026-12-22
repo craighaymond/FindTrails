@@ -1,36 +1,58 @@
 # OpenTrails
 
-A free, open-source local web application for discovering, bulk-downloading, deduplicating, organizing, editing, visualizing, and transferring GPX trails for Garmin Fenix and other GPS devices.
+**OpenTrails** is a free, open-source local web app for finding, organizing, editing, and loading GPS hiking, biking, and backcountry trails (`.gpx`) onto your Garmin watch or phone—no subscriptions or paywalls required.
 
-## Key Features
+## What You Can Do
 
-- **Search All Sources (9 Built-In Open Trail Sources):**
-  - OpenStreetMap — Park & Area Trails
-  - USGS — National Digital Trails (Federal, State, and Local US trails)
-  - U.S. Forest Service — National Forest Trails (US)
-  - National Park Service — Official Trails (US)
-  - BLM — Bureau of Land Management Public Lands (US)
-  - RideWithGPS — Public Routes
-  - Waymarked Trails — Hiking, MTB, and Cycling (OpenStreetMap)
-- **Optional Web Trail Search API:** Add a free **Brave Search API** or **Google Custom Search API** key in Settings to get direct clickable links to HikeArizona, AllTrails, Peakbagger, CalTopo, and local hiking blogs right inside Discover (with one-click Import for `.gpx`, CalTopo, and RideWithGPS links).
-- **Rich Discover & Bulk Download UI:**
-  - Collapsible grouped results (**Group by Source / Location / Flat**), clickable source chips, **Search within results**, **Quick-Filter chips** (`Loop`, `< 5 mi`, `Hard`, `Bike`, `Dogs OK`, etc.), **Select All / Unselect All**, and **Download Selected** with automatic pacing delays.
-  - **Pre-download `🗺 Map` Preview** with interactive **Elevation Profile Chart** + **Start/End pins** + **Est. Hike Time** + **Driving Directions** to the trailhead.
-  - **Split-Screen Results Map** showing clickable pins for every search result.
-- **Hybrid Browser Support:**
-  - **Downloads Folder Watcher** (one-click toggle in header) automatically ingests `.gpx` files exported from AllTrails, CalTopo, Peakbagger, Wikiloc, Mapy.cz, HikeArizona, or gpx.studio.
-  - **Import from URL** for direct `.gpx`, CalTopo shared maps (`caltopo.com/m/...`), and RideWithGPS URLs.
-- **Automatic Organization, Hybrid Elevation & Deduplication:**
-  - Offline reverse geocoding files every trail into `trails/<Country>/<State>/<Trail Name>.gpx`.
-  - Automatic **Open-Meteo Copernicus DEM elevation enrichment** injects real `<ele>` data into 2D GPX files so Garmin Fenix gets accurate elevation charts and ClimbPro.
-  - Exact SHA-256 + spatial route deduplication, and bounded multi-threaded batch scanning/enrichment.
-- **My Trails & Interactive 3D Map:**
-  - Spin/zoom **3D Globe** → **Topo / Satellite / Streets** with **3D Mountain Terrain**, **Box Zoom** (`⬚ Box Zoom` or `Shift+Drag`), hover tooltips, interactive elevation chart with live map dot, personal star ratings, and **Send to Device** (Garmin Fenix USB auto-detect + Garmin Connect / Explore / Phone / Apple Watch).
+- **Search 9 Open Trail Sources at Once:** Search OpenStreetMap, USGS, U.S. Forest Service (USFS), National Park Service (NPS), BLM Public Lands, RideWithGPS, and Waymarked Trails from one search bar.
+- **Globe Explore:** Zoom into any region on a 3D globe or Topo/Satellite map and discover all public trails in that area—cached locally so revisiting areas is instant.
+- **Interactive Maps & Elevation:** View trails in 2D/3D Topo and 2D/3D Satellite (with live satellite imagery dates), hover along a trail to see real-time elevation & grade, and get Google Maps driving directions to any trailhead.
+- **Auto-Organized Library:** Every trail is automatically filed into `trails/<Country>/<State>/`, deduplicated, and enriched with elevation data so your Garmin gets real elevation charts and ClimbPro.
+- **Non-Destructive GPX Editor:** Move points, draw new segments, trim start/end, reverse direction, convert to out-and-back, or drop waypoints—always saving as a new copy so your original download is never overwritten.
+- **Garmin Watch Sync:** Send GPX trails straight to a plugged-in Garmin USB watch (`GARMIN/NewFiles`), import existing `.gpx`/`.fit` courses off your watch, or use Garmin Connect / Explore wireless sync.
+- **Downloads Watcher:** Turn on the folder watcher to automatically organize GPX files you export in your browser from any other trail site.
 
-## Quick Start
+---
 
-Double-click **`start_opentrails.bat`** (automatically picks a free port and never collides with other apps), or run:
+## Quick Start (Windows)
 
-```powershell
-.\.venv\Scripts\python.exe run.py
+**Requirements:** Python 3.10+
+
+1. **Clone the repository:**
+   ```powershell
+   git clone https://github.com/craighaymond/OpenTrails.git
+   cd OpenTrails
+   ```
+2. **Create a virtual environment and install dependencies:**
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\pip install -r requirements.txt
+   ```
+3. **Launch OpenTrails:**
+   Double-click **`start_opentrails.bat`**, or run:
+   ```powershell
+   .\.venv\Scripts\python.exe run.py
+   ```
+   OpenTrails will automatically pick a free local port and open in your web browser.
+
+### macOS / Linux
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python run.py
 ```
+
+---
+
+## Optional API Keys (Not Required)
+
+OpenTrails works out of the box with **zero API keys**. If you want to expand **Trail Ideas** or web trail links, you can optionally add free API keys in **Settings & Watcher**:
+- **Brave Search API** (free tier: 2,000 searches/month) or **Google Custom Search API**
+- **YouTube Data API v3** (free tier for recent hike/MTB condition videos)
+
+---
+
+## Disclaimer
+
+Trail routes, distances, elevations, and access information come from third-party public sources and are **not guaranteed** to be accurate, current, or safe. Always verify official park/forest conditions, carry backup navigation, and recreate at your own risk.
