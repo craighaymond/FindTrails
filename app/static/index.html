@@ -30,7 +30,7 @@
     <div class="topbar-right">
       <button class="pill pill-btn support-pill" id="btn-open-support" type="button" title="Support OpenTrails">♥ Support</button>
       <button class="pill pill-btn" id="watcher-pill" type="button" title="Click to toggle automatic import of .gpx files from your Downloads folder">Auto-Import: Off</button>
-      <button class="btn btn-sm btn-danger" id="btn-shutdown" type="button" title="Shut down the local OpenTrails server">Exit Server</button>
+      <button class="btn btn-sm btn-danger" id="btn-shutdown" type="button" title="Stop the local OpenTrails server and exit">Exit App</button>
     </div>
   </header>
 
@@ -710,6 +710,22 @@
           <span class="muted small">Help others discover OpenTrails</span>
         </a>
       </div>
+    </div>
+  </div>
+
+  <!-- SERVER OFFLINE OVERLAY -->
+  <div id="offline-overlay" class="offline-overlay hidden">
+    <div class="offline-card">
+      <div class="offline-dot">●</div>
+      <h2>OpenTrails Server Is Not Running</h2>
+      <p class="muted">
+        The local OpenTrails background server has stopped or is unreachable.
+      </p>
+      <p class="small" style="color:var(--text);line-height:1.5;">
+        You can safely <b>close this browser tab</b>, or <b>re-launch OpenTrails</b>
+        (<code>start_opentrails.bat</code> or <code>OpenTrails.exe</code>) and this page will reconnect automatically.
+      </p>
+      <button class="btn btn-primary" id="btn-retry-server" type="button">Retry Connection</button>
     </div>
   </div>
 

@@ -2012,19 +2012,33 @@ document.getElementById("btn-queue-clear").addEventListener("click", async () =>
 function setServerStatus(online) {
   const pill = document.getElementById("server-pill");
   const exitBtn = document.getElementById("btn-shutdown");
+  const overlay = document.getElementById("offline-overlay");
   if (!pill) return;
   if (online) {
     pill.textContent = "● Server: Online";
     pill.classList.add("online");
     pill.classList.remove("offline");
     if (exitBtn) exitBtn.disabled = false;
+    if (overlay) overlay.classList.add("hidden");
   } else {
     pill.textContent = "● Server: Offline";
     pill.classList.remove("online");
     pill.classList.add("offline");
     if (exitBtn) exitBtn.disabled = true;
+    if (overlay) overlay.classList.remove("hidden");
   }
 }
+
+document.getElementById("btn-retry-server").addEventListener("click", async () => {
+  try {
+    await api("/api/health");
+    setServerStatus(true);
+    refreshLibrary();
+    toast("Reconnected to OpenTrails server!");
+  } catch {
+    toast("Server is still offline — launch OpenTrails to reconnect.", "warn");
+  }
+});
 
 document.getElementById("btn-shutdown").addEventListener("click", async () => {
   try {
