@@ -788,8 +788,9 @@ input:focus, select:focus {
 .offline-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(11, 16, 21, 0.96);
-  backdrop-filter: blur(8px);
+  background: rgba(15, 18, 22, 0.88);
+  backdrop-filter: grayscale(100%) blur(6px);
+  -webkit-backdrop-filter: grayscale(100%) blur(6px);
   z-index: 9999;
   display: flex;
   align-items: center;

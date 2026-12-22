@@ -16,7 +16,6 @@ from app.geocoder import reverse_geocode_offline
 from app.gpx_utils import _downsample_coords, chain_segments, haversine_m
 from app.http_client import fetch_osm_bbox_elements, get_async_client
 from app.sources import SOURCES
-from app.sources.base import USER_AGENT
 from app.threading_pool import get_worker_pool
 from app.sources.federal_trails import (
     _BLM_QUERY_URL,
