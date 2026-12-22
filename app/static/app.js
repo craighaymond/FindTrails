@@ -1196,10 +1196,10 @@ window.zoomToTrail = (id) => {
     [t.max_lon, t.max_lat],
   ];
   state.map.fitBounds(bounds, {
-    padding: { top: 60, left: 60, right: 60, bottom: 185 },
-    maxZoom: 14,
+    padding: { top: 56, left: 44, right: 44, bottom: 176 },
+    maxZoom: 16.5,
     pitch: state.isTerrain3D ? 58 : 0,
-    duration: 900,
+    duration: 850,
   });
   openMainElevationDrawer(t);
 };
@@ -4279,7 +4279,7 @@ function fitEditorBounds() {
     }
   }
   if (minLon < maxLon || minLat < maxLat) {
-    editorMap.fitBounds([[minLon, minLat], [maxLon, maxLat]], { padding: 60, maxZoom: 15, duration: 500 });
+    editorMap.fitBounds([[minLon, minLat], [maxLon, maxLat]], { padding: 48, maxZoom: 16.5, duration: 500 });
   }
 }
 
