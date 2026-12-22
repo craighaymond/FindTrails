@@ -133,6 +133,17 @@ body {
   color: var(--accent);
 }
 
+.support-pill {
+  border-color: rgba(244, 114, 182, 0.5);
+  color: #f9a8d4;
+}
+
+.support-pill:hover {
+  border-color: #f472b6;
+  color: #fbcfe8;
+  background: rgba(244, 114, 182, 0.14);
+}
+
 .topbar-right {
   display: flex;
   align-items: center;

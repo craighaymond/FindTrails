@@ -28,6 +28,7 @@
       <button class="tab-btn" data-tab="settings">Settings &amp; Watcher</button>
     </nav>
     <div class="topbar-right">
+      <button class="pill pill-btn support-pill" id="btn-open-support" type="button" title="Support OpenTrails">♥ Support</button>
       <button class="pill pill-btn" id="watcher-pill" type="button" title="Click to toggle Downloads Folder Auto-Organizer">Watcher: Off</button>
       <button class="btn btn-sm btn-danger" id="btn-shutdown" type="button" title="Shut down the local OpenTrails server">Exit Server</button>
     </div>
@@ -677,6 +678,33 @@
 
       <div id="device-trails-list" class="device-trails-list">
         <div class="empty-state small">Plug in your Garmin watch via USB (or enter a folder path) and click <b>Scan Device</b>.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SUPPORT / DONATE MODAL -->
+  <div id="support-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3>♥ Support OpenTrails</h3>
+          <div class="muted small">100% free, open-source, and built for the outdoor community</div>
+        </div>
+        <button class="btn btn-sm btn-ghost" id="btn-close-support" type="button">✕</button>
+      </div>
+      <p class="small" style="margin:0;line-height:1.5;color:var(--text);">
+        OpenTrails has no subscriptions, no paywalls, and no tracking—your trails stay on your own computer.
+        If it helped you plan a hike, bike ride, or backcountry trip, you can help support ongoing development:
+      </p>
+      <div class="device-grid">
+        <a class="device-btn device-btn-primary" href="https://github.com/sponsors/craighaymond" target="_blank" rel="noopener" style="text-decoration:none;">
+          <strong>♥ GitHub Sponsors</strong>
+          <span class="muted small">Support OpenTrails directly on GitHub</span>
+        </a>
+        <a class="device-btn" href="https://github.com/craighaymond/OpenTrails" target="_blank" rel="noopener" style="text-decoration:none;">
+          <strong>★ Star on GitHub</strong>
+          <span class="muted small">Help others discover OpenTrails</span>
+        </a>
       </div>
     </div>
   </div>

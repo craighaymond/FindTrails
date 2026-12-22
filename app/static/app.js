@@ -3799,6 +3799,16 @@ document.getElementById("btn-dev-import").addEventListener("click", async () => 
 });
 
 /* ==================== BOOT ==================== */
+document.getElementById("btn-open-support").addEventListener("click", () => {
+  document.getElementById("support-modal").classList.remove("hidden");
+});
+document.getElementById("btn-close-support").addEventListener("click", () => {
+  document.getElementById("support-modal").classList.add("hidden");
+});
+document.getElementById("support-modal").addEventListener("click", (e) => {
+  if (e.target.id === "support-modal") document.getElementById("support-modal").classList.add("hidden");
+});
+
 document.getElementById("btn-close-disclaimer").addEventListener("click", () => {
   document.getElementById("disclaimer-bar").classList.add("hidden");
   if (state.map) setTimeout(() => state.map.resize(), 40);
