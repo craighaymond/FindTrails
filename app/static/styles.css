@@ -1923,6 +1923,20 @@ input:focus, select:focus {
   color: #bbf7d0;
 }
 
+.icon-only-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 8px;
+  text-decoration: none;
+  color: var(--muted);
+}
+.icon-only-pill:hover {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.5);
+  background: rgba(251, 191, 36, 0.12);
+}
+
 .update-notes {
   background: #0b1016;
   border: 1px solid var(--border);
