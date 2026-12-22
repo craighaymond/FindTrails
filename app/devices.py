@@ -151,7 +151,7 @@ def fit_bytes_to_gpx(fit_bytes: bytes, fallback_name: str = "Garmin Course") -> 
     else:
         final_name = Path(fallback_name).stem
     gpx = gpxpy.gpx.GPX()
-    gpx.creator = "OpenTrails (Garmin Device Import)"
+    gpx.creator = "FindTrails (Garmin Device Import)"
     gpx.name = final_name
     if points[0][3] is not None:
         gpx.time = points[0][3]

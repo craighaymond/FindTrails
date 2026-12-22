@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ============================================
-echo   Building Self-Contained OpenTrails App
+echo   Building Self-Contained FindTrails App
 echo ============================================
 echo.
 
@@ -15,7 +15,7 @@ if %ERRORLEVEL% NEQ 0 (
 
 echo.
 echo [1/3] Running PyInstaller...
-"%~dp0.venv\Scripts\pyinstaller.exe" --clean --noconfirm packaging\opentrails.spec
+"%~dp0.venv\Scripts\pyinstaller.exe" --clean --noconfirm packaging\findtrails.spec
 if %ERRORLEVEL% NEQ 0 (
     echo PyInstaller build failed!
     pause
@@ -23,11 +23,11 @@ if %ERRORLEVEL% NEQ 0 (
 )
 
 echo.
-echo [2/3] Creating Portable ZIP (dist\OpenTrails-Windows-Portable.zip)...
-powershell -NoProfile -Command "if (Test-Path 'dist\OpenTrails-Windows-Portable.zip') { Remove-Item 'dist\OpenTrails-Windows-Portable.zip' -Force }; Compress-Archive -Path 'dist\OpenTrails\*' -DestinationPath 'dist\OpenTrails-Windows-Portable.zip'"
+echo [2/3] Creating Portable ZIP (dist\FindTrails-Windows-Portable.zip)...
+powershell -NoProfile -Command "if (Test-Path 'dist\FindTrails-Windows-Portable.zip') { Remove-Item 'dist\FindTrails-Windows-Portable.zip' -Force }; Compress-Archive -Path 'dist\FindTrails\*' -DestinationPath 'dist\FindTrails-Windows-Portable.zip'"
 
 echo.
-echo [3/3] Checking for Inno Setup (ISCC.exe) to build OpenTrails-Setup.exe...
+echo [3/3] Checking for Inno Setup (ISCC.exe) to build FindTrails-Setup.exe...
 set "ISCC="
 if exist "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" set "ISCC=C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 if exist "C:\Program Files\Inno Setup 6\ISCC.exe" set "ISCC=C:\Program Files\Inno Setup 6\ISCC.exe"
@@ -35,9 +35,9 @@ if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA
 
 if defined ISCC (
     echo Found Inno Setup at "%ISCC%". Compiling installer...
-    "%ISCC%" packaging\opentrails.iss
+    "%ISCC%" packaging\findtrails.iss
     echo.
-    echo Installer built in dist\OpenTrails-Setup-1.0.0.exe !
+    echo Installer built in dist\FindTrails-Setup-1.0.0.exe !
 ) else (
     echo Inno Setup 6 not found.
     echo To build the .exe installer, install it once with:
@@ -45,8 +45,8 @@ if defined ISCC (
     echo Then re-run this script.
     echo.
     echo Meanwhile, your standalone portable app is ready at:
-    echo   dist\OpenTrails\OpenTrails.exe
-    echo   dist\OpenTrails-Windows-Portable.zip
+    echo   dist\FindTrails\FindTrails.exe
+    echo   dist\FindTrails-Windows-Portable.zip
 )
 
 echo.

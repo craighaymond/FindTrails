@@ -6,7 +6,7 @@ from typing import Any
 
 import re
 
-USER_AGENT = "OpenTrails/1.0 (+open-source-local-gpx)"
+USER_AGENT = "FindTrails/1.0 (+open-source-local-gpx)"
 
 _STOPWORDS = {
     "the",

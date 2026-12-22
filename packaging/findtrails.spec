@@ -21,7 +21,7 @@ hiddenimports = [
     "uvicorn.lifespan.on",
     "scipy.spatial._ckdtree",
     "fitdecode",
-    "watchdog.observers.fsevents",
+    "watchdog.observers.winapi",
 ]
 hiddenimports += collect_submodules("uvicorn")
 
@@ -45,12 +45,13 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="OpenTrails",
+    name="FindTrails",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    console=False,
+    console=True,
+    disable_windowed_traceback=False,
 )
 
 coll = COLLECT(
@@ -59,11 +60,5 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name="OpenTrails",
-)
-
-app = BUNDLE(
-    coll,
-    name="OpenTrails.app",
-    bundle_identifier="org.opentrails.app",
+    name="FindTrails",
 )

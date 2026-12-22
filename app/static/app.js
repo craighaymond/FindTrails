@@ -2380,11 +2380,11 @@ function setServerStatus(online, shuttingDown = false) {
     if (exitBtn) exitBtn.disabled = true;
     if (titleEl && subEl) {
       if (shuttingDown || userInitiatedShutdown) {
-        titleEl.textContent = "OpenTrails App Is Closed";
-        subEl.textContent = "The local OpenTrails server has shut down. You can safely close this browser tab.";
+        titleEl.textContent = "FindTrails App Is Closed";
+        subEl.textContent = "The local FindTrails server has shut down. You can safely close this browser tab.";
       } else {
-        titleEl.textContent = "OpenTrails App Is Closed";
-        subEl.textContent = "The local OpenTrails server is no longer running.";
+        titleEl.textContent = "FindTrails App Is Closed";
+        subEl.textContent = "The local FindTrails server is no longer running.";
       }
     }
     if (overlay) overlay.classList.remove("hidden");
@@ -2418,9 +2418,9 @@ document.getElementById("btn-retry-server").addEventListener("click", async () =
     await api("/api/health");
     setServerStatus(true);
     refreshLibrary();
-    toast("Reconnected to OpenTrails server!");
+    toast("Reconnected to FindTrails server!");
   } catch {
-    toast("Server is still offline — launch OpenTrails to reconnect.", "warn");
+    toast("Server is still offline — launch FindTrails to reconnect.", "warn");
   }
 });
 
@@ -4437,10 +4437,10 @@ function _collectSnapshotMeta(mode) {
     checkActive("btn-camp-water", "Camp & Water");
   }
 
-  let title = isExplore ? "OpenTrails — Globe Explore" : "OpenTrails — Map Snapshot";
+  let title = isExplore ? "FindTrails — Globe Explore" : "FindTrails — Map Snapshot";
   let locationLine = `${center.lat.toFixed(5)}, ${center.lng.toFixed(5)}`;
   let statsLine = "";
-  let fileBase = isExplore ? "opentrails-explore" : "opentrails-map";
+  let fileBase = isExplore ? "findtrails-explore" : "findtrails-map";
   let coordLat = center.lat;
   let coordLon = center.lng;
 
@@ -4557,7 +4557,7 @@ async function _renderSnapshotComposite() {
     ctx.font = `600 ${Math.round(12 * scale)}px system-ui, -apple-system, Segoe UI, sans-serif`;
     ctx.fillText(meta.overlaysText, w - padX, topY + Math.round(26 * scale));
 
-    const rightSub = [meta.satNote, meta.dateStr, "OpenTrails"].filter(Boolean).join("  •  ");
+    const rightSub = [meta.satNote, meta.dateStr, "FindTrails"].filter(Boolean).join("  •  ");
     ctx.fillStyle = "#64748b";
     ctx.font = `500 ${Math.round(11 * scale)}px system-ui, -apple-system, Segoe UI, sans-serif`;
     ctx.fillText(rightSub, w - padX, topY + Math.round(46 * scale));
@@ -4664,7 +4664,7 @@ document.getElementById("btn-snapshot-download").addEventListener("click", async
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `${snapshotState.meta?.fileBase || "opentrails-map"}-snapshot.${ext}`;
+  a.download = `${snapshotState.meta?.fileBase || "findtrails-map"}-snapshot.${ext}`;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -4679,12 +4679,12 @@ document.getElementById("btn-snapshot-share").addEventListener("click", async ()
     const mime = fmt === "jpeg" ? "image/jpeg" : "image/png";
     const ext = fmt === "jpeg" ? "jpg" : "png";
     const blob = await _canvasToBlob(snapshotState.compositeCanvas, mime, 0.92);
-    const filename = `${snapshotState.meta?.fileBase || "opentrails-map"}-snapshot.${ext}`;
+    const filename = `${snapshotState.meta?.fileBase || "findtrails-map"}-snapshot.${ext}`;
     const file = new File([blob], filename, { type: mime });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       await navigator.share({
-        title: snapshotState.meta?.title || "OpenTrails Map Snapshot",
-        text: snapshotState.meta?.statsLine || "Trail map from OpenTrails",
+        title: snapshotState.meta?.title || "FindTrails Map Snapshot",
+        text: snapshotState.meta?.statsLine || "Trail map from FindTrails",
         files: [file],
       });
     } else {
@@ -4706,7 +4706,7 @@ document.getElementById("btn-snapshot-print").addEventListener("click", () => {
     return;
   }
   win.document.write(`<!DOCTYPE html>
-<html><head><title>${escapeHtml(m.title || "OpenTrails Map")}</title>
+<html><head><title>${escapeHtml(m.title || "FindTrails Map")}</title>
 <style>
   body { font-family: system-ui, -apple-system, Segoe UI, sans-serif; margin: 18px; color: #111827; }
   h1 { margin: 0 0 4px; font-size: 20px; }
@@ -4715,12 +4715,12 @@ document.getElementById("btn-snapshot-print").addEventListener("click", () => {
   .foot { margin-top: 10px; font-size: 11.5px; color: #6b7280; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
   @media print { body { margin: 8mm; } }
 </style></head><body>
-  <h1>${escapeHtml(m.title || "OpenTrails Map Snapshot")}</h1>
+  <h1>${escapeHtml(m.title || "FindTrails Map Snapshot")}</h1>
   <div class="meta">${escapeHtml([m.locationLine, m.statsLine, m.overlaysText].filter(Boolean).join("  •  "))}</div>
   <img src="${dataUrl}" />
   <div class="foot">
     <span>Coordinates: ${m.coordLat?.toFixed(5) || ""}, ${m.coordLon?.toFixed(5) || ""} • Directions: ${gmapsUrl}</span>
-    <span>Generated by OpenTrails on ${escapeHtml(m.dateStr || "")} — Verify conditions &amp; carry backup navigation.</span>
+    <span>Generated by FindTrails on ${escapeHtml(m.dateStr || "")} — Verify conditions &amp; carry backup navigation.</span>
   </div>
   <script>window.onload = () => { setTimeout(() => window.print(), 250); };<\/script>
 </body></html>`);

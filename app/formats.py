@@ -68,7 +68,7 @@ def _kml_bytes_to_gpx(data: bytes, fallback_name: str) -> tuple[bytes, str]:
 
     final_name = name or Path(fallback_name).stem
     gpx = gpxpy.gpx.GPX()
-    gpx.creator = "OpenTrails (KML Import)"
+    gpx.creator = "FindTrails (KML Import)"
     gpx.name = final_name
     if segments:
         trk = gpxpy.gpx.GPXTrack(name=final_name)
@@ -149,7 +149,7 @@ def _geojson_bytes_to_gpx(data: bytes, fallback_name: str) -> tuple[bytes, str]:
 
     final_name = name or Path(fallback_name).stem
     gpx = gpxpy.gpx.GPX()
-    gpx.creator = "OpenTrails (GeoJSON Import)"
+    gpx.creator = "FindTrails (GeoJSON Import)"
     gpx.name = final_name
     if segments:
         trk = gpxpy.gpx.GPXTrack(name=final_name)
@@ -192,7 +192,7 @@ def _tcx_bytes_to_gpx(data: bytes, fallback_name: str) -> tuple[bytes, str]:
 
     final_name = name or Path(fallback_name).stem
     gpx = gpxpy.gpx.GPX()
-    gpx.creator = "OpenTrails (TCX Import)"
+    gpx.creator = "FindTrails (TCX Import)"
     gpx.name = final_name
     trk = gpxpy.gpx.GPXTrack(name=final_name)
     gpx.tracks.append(trk)

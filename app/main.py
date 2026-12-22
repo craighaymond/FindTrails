@@ -52,7 +52,7 @@ async def lifespan(_app: FastAPI):
     shutdown_worker_pool()
 
 
-app = FastAPI(title="OpenTrails", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="FindTrails", version="1.0.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -114,7 +114,7 @@ def serve_index() -> FileResponse:
 
 @app.get("/api/health")
 def api_health() -> dict[str, str]:
-    return {"app": "opentrails", "status": "ok"}
+    return {"app": "findtrails", "status": "ok"}
 
 
 @app.get("/api/satellite-date")
@@ -571,7 +571,7 @@ async def api_save_edited_trail(trail_id: int, req: SaveEditedTrailRequest) -> d
 
     counts_origin = {"original": 0, "modified": 0, "added": 0}
     gpx = gpxpy.gpx.GPX()
-    gpx.creator = "OpenTrails (GPX Editor)"
+    gpx.creator = "FindTrails (GPX Editor)"
     gpx.name = clean_new
 
     track = gpxpy.gpx.GPXTrack(name=clean_new)

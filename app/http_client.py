@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 
-USER_AGENT = "OpenTrails/1.0 (+open-source-local-gpx)"
+USER_AGENT = "FindTrails/1.0 (+open-source-local-gpx)"
 
 _ASYNC_CLIENT: httpx.AsyncClient | None = None
 _SYNC_CLIENT: httpx.Client | None = None

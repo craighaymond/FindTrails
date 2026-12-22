@@ -1,10 +1,10 @@
-# OpenTrails
+# FindTrails
 
-**OpenTrails** is a free, open-source local web app for finding, organizing, editing, and loading GPS hiking, biking, and backcountry trails (`.gpx`) onto your Garmin watch or phone—no subscriptions or paywalls required.
+**FindTrails** is a free, open-source local web app for finding, organizing, editing, and loading GPS hiking, biking, and backcountry trails (`.gpx`) onto your Garmin watch or phone—no subscriptions or paywalls required.
 
 > *Human-conceived, AI-coded — built for the outdoor community.*
 
-![OpenTrails — Fat Man's Pass, Arizona](docs/screenshot.png)
+![FindTrails — Fat Man's Pass, Arizona](docs/screenshot.png)
 
 ## What You Can Do
 
@@ -22,28 +22,28 @@
 ## Quick Start (Windows)
 
 ### Option 1: Standalone App Installer (Windows & macOS — No Python Required)
-Download **`OpenTrails-Setup.exe`** (Windows installer), **`OpenTrails-Windows-Portable.zip`** (Windows portable), or **`OpenTrails-macOS.dmg`** (macOS) from the GitHub **Releases** page and run it.
-*(Because open-source releases aren't commercially code-signed, Windows SmartScreen may ask you to click **More info → Run anyway**, or on macOS Right-Click → Open on first launch. Your trails and settings are saved in `Documents/OpenTrails/`.)*
+Download **`FindTrails-Setup.exe`** (Windows installer), **`FindTrails-Windows-Portable.zip`** (Windows portable), or **`FindTrails-macOS.dmg`** (macOS) from the GitHub **Releases** page and run it.
+*(Because open-source releases aren't commercially code-signed, Windows SmartScreen may ask you to click **More info → Run anyway**, or on macOS Right-Click → Open on first launch. Your trails and settings are saved in `Documents/FindTrails/`.)*
 
 ### Option 2: Run from Source (Windows)
 **Requirements:** Python 3.10+
 
 1. **Clone the repository:**
    ```powershell
-   git clone https://github.com/craighaymond/OpenTrails.git
-   cd OpenTrails
+   git clone https://github.com/craighaymond/FindTrails.git
+   cd FindTrails
    ```
 2. **Create a virtual environment and install dependencies:**
    ```powershell
    python -m venv .venv
    .\.venv\Scripts\pip install -r requirements.txt
    ```
-3. **Launch OpenTrails:**
-   Double-click **`start_opentrails.bat`**, or run:
+3. **Launch FindTrails:**
+   Double-click **`start_findtrails.bat`**, or run:
    ```powershell
    .\.venv\Scripts\python.exe run.py
    ```
-   OpenTrails will automatically pick a free local port and open in your web browser.
+   FindTrails will automatically pick a free local port and open in your web browser.
 
 ### macOS / Linux
 ```bash
@@ -57,15 +57,15 @@ python run.py
 
 ## Optional API Keys (Not Required)
 
-OpenTrails works out of the box with **zero API keys**. If you want to expand **Trail Ideas** or web trail links, you can optionally add free API keys in **Settings**:
+FindTrails works out of the box with **zero API keys**. If you want to expand **Trail Ideas** or web trail links, you can optionally add free API keys in **Settings**:
 - **Brave Search API** (free tier: 2,000 searches/month) or **Google Custom Search API**
 - **YouTube Data API v3** (free tier for recent hike/MTB condition videos)
 
 ---
 
-## Support OpenTrails
+## Support FindTrails
 
-If OpenTrails helped you plan a hike, bike ride, or backcountry trip, consider supporting the project on **[GitHub Sponsors](https://github.com/sponsors/craighaymond)** or starring the repository!
+If FindTrails helped you plan a hike, bike ride, or backcountry trip, consider supporting the project on **[GitHub Sponsors](https://github.com/sponsors/craighaymond)** or starring the repository!
 
 ---
 

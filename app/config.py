@@ -12,8 +12,8 @@ BUNDLE_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.pare
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 if IS_FROZEN:
-    # Store user trails and DB in writable Documents\OpenTrails when installed in Program Files
-    USER_APP_ROOT = Path.home() / "Documents" / "OpenTrails"
+    # Store user trails and DB in writable Documents\FindTrails when installed in Program Files
+    USER_APP_ROOT = Path.home() / "Documents" / "FindTrails"
 else:
     USER_APP_ROOT = PROJECT_ROOT
 

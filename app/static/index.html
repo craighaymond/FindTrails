@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OpenTrails</title>
+  <title>FindTrails</title>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.css" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
@@ -12,7 +12,7 @@
     <div class="brand">
       <span class="brand-icon">⛰</span>
       <div>
-        <h1>OpenTrails</h1>
+        <h1>FindTrails</h1>
         <span class="subtitle" id="header-stats">Loading library...</span>
       </div>
       <span class="pill server-pill online" id="server-pill" title="Local server connection status">● Server: Online</span>
@@ -28,9 +28,9 @@
       <button class="tab-btn" data-tab="settings">Settings</button>
     </nav>
     <div class="topbar-right">
-      <button class="pill pill-btn support-pill" id="btn-open-support" type="button" title="Support OpenTrails">♥ Support</button>
+      <button class="pill pill-btn support-pill" id="btn-open-support" type="button" title="Support FindTrails">♥ Support</button>
       <button class="pill pill-btn" id="watcher-pill" type="button" title="Click to toggle automatic import of .gpx files from your Downloads folder">Auto-Import: Off</button>
-      <button class="btn btn-sm btn-danger" id="btn-shutdown" type="button" title="Stop the local OpenTrails server and exit">Exit App</button>
+      <button class="btn btn-sm btn-danger" id="btn-shutdown" type="button" title="Stop the local FindTrails server and exit">Exit App</button>
     </div>
   </header>
 
@@ -780,23 +780,23 @@
     <div class="modal-card">
       <div class="modal-header">
         <div>
-          <h3>♥ Support OpenTrails</h3>
+          <h3>♥ Support FindTrails</h3>
           <div class="muted small">100% free, open-source, and built for the outdoor community</div>
         </div>
         <button class="btn btn-sm btn-ghost" id="btn-close-support" type="button">✕</button>
       </div>
       <p class="small" style="margin:0;line-height:1.5;color:var(--text);">
-        OpenTrails has no subscriptions, no paywalls, and no tracking—your trails stay on your own computer.
+        FindTrails has no subscriptions, no paywalls, and no tracking—your trails stay on your own computer.
         If it helped you plan a hike, bike ride, or backcountry trip, you can help support ongoing development:
       </p>
       <div class="device-grid">
         <a class="device-btn device-btn-primary" href="https://github.com/sponsors/craighaymond" target="_blank" rel="noopener" style="text-decoration:none;">
           <strong>♥ GitHub Sponsors</strong>
-          <span class="muted small">Support OpenTrails directly on GitHub</span>
+          <span class="muted small">Support FindTrails directly on GitHub</span>
         </a>
-        <a class="device-btn" href="https://github.com/craighaymond/OpenTrails" target="_blank" rel="noopener" style="text-decoration:none;">
+        <a class="device-btn" href="https://github.com/craighaymond/FindTrails" target="_blank" rel="noopener" style="text-decoration:none;">
           <strong>★ Star on GitHub</strong>
-          <span class="muted small">Help others discover OpenTrails</span>
+          <span class="muted small">Help others discover FindTrails</span>
         </a>
       </div>
     </div>
@@ -806,13 +806,13 @@
   <div id="offline-overlay" class="offline-overlay hidden">
     <div class="offline-card">
       <div class="offline-dot">●</div>
-      <h2 id="offline-title">OpenTrails App Is Closed</h2>
+      <h2 id="offline-title">FindTrails App Is Closed</h2>
       <p class="muted" id="offline-subtitle">
-        The local OpenTrails server is no longer running.
+        The local FindTrails server is no longer running.
       </p>
       <p class="small" style="color:var(--text);line-height:1.5;">
-        You can safely <b>close this browser tab</b>, or <b>re-launch OpenTrails</b>
-        (<code>start_opentrails.bat</code> or <code>OpenTrails.exe</code>) and this page will reconnect automatically.
+        You can safely <b>close this browser tab</b>, or <b>re-launch FindTrails</b>
+        (<code>start_findtrails.bat</code> or <code>FindTrails.exe</code>) and this page will reconnect automatically.
       </p>
       <button class="btn btn-primary" id="btn-retry-server" type="button">Retry Connection</button>
     </div>

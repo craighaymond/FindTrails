@@ -281,7 +281,7 @@ class NPSTrailsAdapter(SourceAdapter):
         entry = self._cache.get(item_id)
         if entry is not None:
             name = entry["name"] or fallback_name
-            return _paths_to_gpx(name, entry["paths"], "OpenTrails (NPS Official Trails)"), f"{name}.gpx"
+            return _paths_to_gpx(name, entry["paths"], "FindTrails (NPS Official Trails)"), f"{name}.gpx"
 
         oid = item_id.replace("nps_", "").strip()
         params = {
@@ -300,7 +300,7 @@ class NPSTrailsAdapter(SourceAdapter):
         attrs = feats[0].get("attributes") or {}
         paths = (feats[0].get("geometry") or {}).get("paths") or []
         name = (attrs.get("TRLNAME") or fallback_name).strip()
-        return _paths_to_gpx(name, paths, "OpenTrails (NPS Official Trails)"), f"{name}.gpx"
+        return _paths_to_gpx(name, paths, "FindTrails (NPS Official Trails)"), f"{name}.gpx"
 
 
 class USFSTrailsAdapter(SourceAdapter):
@@ -488,7 +488,7 @@ class USFSTrailsAdapter(SourceAdapter):
         entry = self._cache.get(item_id)
         if entry is not None:
             name = entry["name"] or fallback_name
-            return _paths_to_gpx(name, entry["paths"], "OpenTrails (USFS Official Trails)"), f"{name}.gpx"
+            return _paths_to_gpx(name, entry["paths"], "FindTrails (USFS Official Trails)"), f"{name}.gpx"
 
         oid = item_id.replace("usfs_", "").strip()
         params = {
@@ -507,7 +507,7 @@ class USFSTrailsAdapter(SourceAdapter):
         attrs = feats[0].get("attributes") or {}
         paths = (feats[0].get("geometry") or {}).get("paths") or []
         name = (attrs.get("trail_name") or fallback_name).strip()
-        return _paths_to_gpx(name, paths, "OpenTrails (USFS Official Trails)"), f"{name}.gpx"
+        return _paths_to_gpx(name, paths, "FindTrails (USFS Official Trails)"), f"{name}.gpx"
 
 
 class USGSTrailsAdapter(SourceAdapter):
@@ -666,7 +666,7 @@ class USGSTrailsAdapter(SourceAdapter):
         entry = self._cache.get(item_id)
         if entry is not None:
             name = entry["name"] or fallback_name
-            return _paths_to_gpx(name, entry["paths"], "OpenTrails (USGS National Digital Trails)"), f"{name}.gpx"
+            return _paths_to_gpx(name, entry["paths"], "FindTrails (USGS National Digital Trails)"), f"{name}.gpx"
 
         oid = item_id.replace("usgs_", "").strip()
         params = {
@@ -685,7 +685,7 @@ class USGSTrailsAdapter(SourceAdapter):
         attrs = feats[0].get("attributes") or {}
         paths = (feats[0].get("geometry") or {}).get("paths") or []
         name = str(attrs.get("name") or fallback_name).strip()
-        return _paths_to_gpx(name, paths, "OpenTrails (USGS National Digital Trails)"), f"{name}.gpx"
+        return _paths_to_gpx(name, paths, "FindTrails (USGS National Digital Trails)"), f"{name}.gpx"
 
 
 class BLMTrailsAdapter(SourceAdapter):
@@ -820,7 +820,7 @@ class BLMTrailsAdapter(SourceAdapter):
         entry = self._cache.get(item_id)
         if entry is not None:
             name = entry["name"] or fallback_name
-            return _paths_to_gpx(name, entry["paths"], "OpenTrails (BLM Public Lands)"), f"{name}.gpx"
+            return _paths_to_gpx(name, entry["paths"], "FindTrails (BLM Public Lands)"), f"{name}.gpx"
 
         oid = item_id.replace("blm_", "").strip()
         params = {
@@ -839,4 +839,4 @@ class BLMTrailsAdapter(SourceAdapter):
         attrs = feats[0].get("attributes") or {}
         paths = (feats[0].get("geometry") or {}).get("paths") or []
         name = str(attrs.get("ROUTE_PRMRY_NM") or fallback_name).strip()
-        return _paths_to_gpx(name, paths, "OpenTrails (BLM Public Lands)"), f"{name}.gpx"
+        return _paths_to_gpx(name, paths, "FindTrails (BLM Public Lands)"), f"{name}.gpx"

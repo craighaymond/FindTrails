@@ -310,7 +310,7 @@ class OSMParkTrailsAdapter(SourceAdapter):
             segments = entry["segments"]
 
         gpx = gpxpy.gpx.GPX()
-        gpx.creator = "OpenTrails (OpenStreetMap Park Trails)"
+        gpx.creator = "FindTrails (OpenStreetMap Park Trails)"
         gpx.name = name
 
         track = gpxpy.gpx.GPXTrack(name=name)

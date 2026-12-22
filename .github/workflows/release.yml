@@ -1,4 +1,4 @@
-name: Build & Release OpenTrails
+name: Build & Release FindTrails
 
 on:
   push:
@@ -27,11 +27,11 @@ jobs:
           pip install -r requirements.txt pyinstaller
 
       - name: Build standalone Windows app
-        run: pyinstaller --clean --noconfirm packaging/opentrails.spec
+        run: pyinstaller --clean --noconfirm packaging/findtrails.spec
 
       - name: Create Portable ZIP
         shell: pwsh
-        run: Compress-Archive -Path "dist/OpenTrails/*" -DestinationPath "dist/OpenTrails-Windows-Portable.zip"
+        run: Compress-Archive -Path "dist/FindTrails/*" -DestinationPath "dist/FindTrails-Windows-Portable.zip"
 
       - name: Build Windows Installer (Inno Setup)
         shell: pwsh
@@ -40,15 +40,15 @@ jobs:
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y
           }
-          & $iscc packaging\opentrails.iss
+          & $iscc packaging\findtrails.iss
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: windows-installers
           path: |
-            dist/OpenTrails-Setup-*.exe
-            dist/OpenTrails-Windows-Portable.zip
+            dist/FindTrails-Setup-*.exe
+            dist/FindTrails-Windows-Portable.zip
 
   build-macos:
     runs-on: macos-latest
@@ -66,21 +66,21 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
-      - name: Build OpenTrails.app
-        run: pyinstaller --clean --noconfirm packaging/opentrails_macos.spec
+      - name: Build FindTrails.app
+        run: pyinstaller --clean --noconfirm packaging/findtrails_macos.spec
 
       - name: Create macOS DMG
         run: |
           mkdir -p dist/dmg_root
-          cp -R dist/OpenTrails.app dist/dmg_root/
+          cp -R dist/FindTrails.app dist/dmg_root/
           ln -s /Applications dist/dmg_root/Applications
-          hdiutil create -volname "OpenTrails" -srcfolder dist/dmg_root -ov -format UDZO dist/OpenTrails-macOS.dmg
+          hdiutil create -volname "FindTrails" -srcfolder dist/dmg_root -ov -format UDZO dist/FindTrails-macOS.dmg
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
           name: macos-installer
-          path: dist/OpenTrails-macOS.dmg
+          path: dist/FindTrails-macOS.dmg
 
   publish-release:
     needs: [build-windows, build-macos]
