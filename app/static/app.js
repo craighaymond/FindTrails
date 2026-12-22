@@ -983,6 +983,21 @@ async function refreshLibrary() {
     state.trails = listRes.trails;
     renderTrailList();
 
+    state.trailCoordsById = new Map();
+    for (const f of geoRes.lines?.features || []) {
+      const fid = Number(f.properties?.id);
+      if (!fid || !f.geometry) continue;
+      const pts = [];
+      if (f.geometry.type === "LineString") {
+        for (const c of f.geometry.coordinates) pts.push(c);
+      } else if (f.geometry.type === "MultiLineString") {
+        for (const seg of f.geometry.coordinates) {
+          for (const c of seg) pts.push(c);
+        }
+      }
+      if (pts.length) state.trailCoordsById.set(fid, pts);
+    }
+
     if (state.map && state.mapLoaded) {
       state.map.getSource("trail-points").setData(geoRes.points);
       state.map.getSource("trail-lines").setData(geoRes.lines);
@@ -1161,22 +1176,55 @@ function clearSelectedTrailCallout() {
   }
 }
 
+function _pickNonOverlappingCalloutAnchor(trail) {
+  const pts = state.trailCoordsById?.get(trail.id);
+  if (!pts || !pts.length) {
+    // Fallback to northernmost edge of bounding box with upward anchor
+    const lon = trail.start_lon ?? ((trail.min_lon + trail.max_lon) / 2);
+    const lat = trail.max_lat ?? trail.start_lat;
+    return { lngLat: [lon, lat], anchor: "bottom" };
+  }
+
+  // Find extreme points of the actual route geometry
+  let north = pts[0], east = pts[0], west = pts[0];
+  for (const p of pts) {
+    if (p[1] > north[1]) north = p;
+    if (p[0] > east[0]) east = p;
+    if (p[0] < west[0]) west = p;
+  }
+
+  // Placing the popup ABOVE the northernmost point (anchor: "bottom") is mathematically
+  // guaranteed not to overlap any trail segment below it. If too close to the top toolbar,
+  // place it to the right of the easternmost point (anchor: "left") or left of westernmost.
+  const canvas = state.map.getCanvas();
+  const cW = canvas ? canvas.clientWidth : 1000;
+  const nPx = state.map.project([north[0], north[1]]);
+  if (nPx.y >= 115 && nPx.x >= 120 && nPx.x <= cW - 120) {
+    return { lngLat: [north[0], north[1]], anchor: "bottom" };
+  }
+  const ePx = state.map.project([east[0], east[1]]);
+  if (ePx.x <= cW - 220) {
+    return { lngLat: [east[0], east[1]], anchor: "left" };
+  }
+  return { lngLat: [west[0], west[1]], anchor: "right" };
+}
+
 function showSelectedTrailCallout(trail) {
   clearSelectedTrailCallout();
   if (!trail || !state.map || !state.mapLoaded) return;
-  const lat = trail.start_lat ?? ((trail.min_lat + trail.max_lat) / 2);
-  const lon = trail.start_lon ?? ((trail.min_lon + trail.max_lon) / 2);
-  if (lat == null || lon == null) return;
+  const placement = _pickNonOverlappingCalloutAnchor(trail);
+  if (!placement || placement.lngLat[0] == null || placement.lngLat[1] == null) return;
   const distTxt = trail.distance_km ? fmtDist(trail.distance_km) : "";
   const elevTxt = trail.elevation_gain_m > 0 ? ` • ↗ ${fmtElev(trail.elevation_gain_m)}` : "";
   selectedTrailCallout = new maplibregl.Popup({
     closeButton: true,
     closeOnClick: false,
     className: "trail-name-callout",
-    offset: 16,
+    anchor: placement.anchor,
+    offset: 14,
     maxWidth: "300px",
   })
-    .setLngLat([lon, lat])
+    .setLngLat(placement.lngLat)
     .setHTML(
       `<div class="trail-name-callout-title">${escapeHtml(trail.name)}</div>` +
       (distTxt ? `<div class="trail-name-callout-sub">${escapeHtml(distTxt)}${escapeHtml(elevTxt)}</div>` : "")
@@ -1190,16 +1238,19 @@ window.zoomToTrail = (id) => {
   state.selectedTrailId = id;
   renderTrailList();
   updateSelectedTrailStyle();
-  showSelectedTrailCallout(t);
+  clearSelectedTrailCallout();
   const bounds = [
     [t.min_lon, t.min_lat],
     [t.max_lon, t.max_lat],
   ];
   state.map.fitBounds(bounds, {
-    padding: { top: 56, left: 44, right: 44, bottom: 176 },
+    padding: { top: 88, left: 44, right: 44, bottom: 176 },
     maxZoom: 16.5,
     pitch: state.isTerrain3D ? 58 : 0,
     duration: 850,
+  });
+  state.map.once("moveend", () => {
+    if (state.selectedTrailId === id) showSelectedTrailCallout(t);
   });
   openMainElevationDrawer(t);
 };
