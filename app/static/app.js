@@ -1473,22 +1473,37 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
   `;
 
   if (totalMi >= 1.0) {
-    const maxWholeMi = Math.floor(totalMi);
+    const maxHalfSteps = Math.floor(totalMi * 2);
     const labelStep = totalMi <= 12 ? 1 : totalMi <= 25 ? 2 : totalMi <= 60 ? 5 : 10;
-    for (let mi = 1; mi <= maxWholeMi; mi++) {
+    const showHalfLabels = totalMi <= 6.5;
+    for (let h = 1; h <= maxHalfSteps; h++) {
+      const mi = h * 0.5;
+      const isWhole = h % 2 === 0;
+      if (!isWhole && totalMi > 20) continue;
       const dKm = mi / 0.621371;
       if (dKm >= maxD) break;
       const x = xOf(dKm);
-      const isLabeled = mi % labelStep === 0 && x > padL + 22 && x < endX - 78;
-      // Draw subtle vertical gridline & tick hash mark for every whole mile (or labeled miles on very long routes)
-      if (totalMi <= 30 || isLabeled) {
+      const clearOfEdges = x > padL + 20 && x < endX - 78;
+      if (isWhole) {
+        const isLabeled = mi % labelStep === 0 && clearOfEdges;
+        if (totalMi <= 30 || isLabeled) {
+          xAxisSvg += `
+            <line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="#1d2935" stroke-width="1" stroke-dasharray="2,3"/>
+            <line x1="${x.toFixed(1)}" y1="${padT + plotH}" x2="${x.toFixed(1)}" y2="${padT + plotH + (isLabeled ? 5.5 : 3.5)}" stroke="${isLabeled ? "#38bdf8" : "#475569"}" stroke-width="1.4"/>
+          `;
+        }
+        if (isLabeled) {
+          xAxisSvg += `<text x="${x.toFixed(1)}" y="${H - 4}" fill="#cbd5e1" font-size="10" font-weight="600" text-anchor="middle">${mi} mi</text>`;
+        }
+      } else {
+        // Half-mile minor tick mark (with subtle label on trails <= 6.5 mi)
         xAxisSvg += `
-          <line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="#1d2935" stroke-width="1" stroke-dasharray="2,3"/>
-          <line x1="${x.toFixed(1)}" y1="${padT + plotH}" x2="${x.toFixed(1)}" y2="${padT + plotH + (isLabeled ? 5 : 3)}" stroke="${isLabeled ? "#38bdf8" : "#475569"}" stroke-width="1.3"/>
+          <line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="#16202a" stroke-width="1" stroke-dasharray="1,4"/>
+          <line x1="${x.toFixed(1)}" y1="${padT + plotH}" x2="${x.toFixed(1)}" y2="${padT + plotH + 3.5}" stroke="#64748b" stroke-width="1.1"/>
         `;
-      }
-      if (isLabeled) {
-        xAxisSvg += `<text x="${x.toFixed(1)}" y="${H - 4}" fill="#cbd5e1" font-size="10" font-weight="600" text-anchor="middle">${mi} mi</text>`;
+        if (showHalfLabels && clearOfEdges) {
+          xAxisSvg += `<text x="${x.toFixed(1)}" y="${H - 4}" fill="#64748b" font-size="8.5" font-weight="500" text-anchor="middle">${mi.toFixed(1)}</text>`;
+        }
       }
     }
   } else {
