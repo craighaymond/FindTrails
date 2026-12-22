@@ -1658,7 +1658,7 @@ async function openMainElevationDrawer(trail) {
     }
     if (prof.min_ele_m != null && prof.max_ele_m != null) {
       parts.push(
-        `Range: <span style="color:#38bdf8;font-weight:600;">${escapeHtml(fmtElev(prof.min_ele_m))}</span> → <span style="color:#fbbf24;font-weight:600;">${escapeHtml(fmtElev(prof.max_ele_m))}</span>`
+        `Elev: <span style="color:#38bdf8;font-weight:600;">${escapeHtml(fmtElev(prof.min_ele_m))}</span> → <span style="color:#fbbf24;font-weight:600;">${escapeHtml(fmtElev(prof.max_ele_m))}</span>`
       );
     }
     if (prof.avg_grade_pct != null) {
