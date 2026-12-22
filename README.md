@@ -60,6 +60,12 @@ OpenTrails works out of the box with **zero API keys**. If you want to expand **
 
 ---
 
+## Support OpenTrails
+
+If OpenTrails helped you plan a hike, bike ride, or backcountry trip, consider supporting the project on **[GitHub Sponsors](https://github.com/sponsors/craighaymond)** or starring the repository!
+
+---
+
 ## Disclaimer
 
 Trail routes, distances, elevations, and access information come from third-party public sources and are **not guaranteed** to be accurate, current, or safe. Always verify official park/forest conditions, carry backup navigation, and recreate at your own risk.
