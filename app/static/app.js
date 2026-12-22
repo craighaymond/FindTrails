@@ -2177,6 +2177,7 @@ document.querySelectorAll(".quick-open-btn").forEach((btn) => {
       wikiloc: q ? `https://www.wikiloc.com/wikiloc/map.do?q=${enc}` : "https://www.wikiloc.com/",
       mapycz: q ? `https://en.mapy.cz/turisticka?q=${enc}` : "https://en.mapy.cz/turisticka",
       hikearizona: q ? `https://hikearizona.com/dex2/search.php?q=${enc}` : "https://hikearizona.com/",
+      trailfinder: q ? `https://www.trailfinder.info/trails?search=${enc}` : "https://www.trailfinder.info/trails",
       gpxstudio: "https://gpx.studio/app",
       webgpx: q ? `https://www.google.com/search?q=${encodeURIComponent(`"${q}" gpx trail download`)}` : "https://www.google.com/search?q=hiking+trail+gpx+download",
     };
