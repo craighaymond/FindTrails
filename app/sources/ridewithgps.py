@@ -128,8 +128,15 @@ class RideWithGPSAdapter(SourceAdapter):
             raise ValueError(f"RideWithGPS route {item_id} has no public track points.")
 
         gpx = gpxpy.gpx.GPX()
-        gpx.creator = "GPS Trail Manager (RideWithGPS)"
+        gpx.creator = "OpenTrails (RideWithGPS)"
         gpx.name = name
+        raw_dt = data.get("updated_at") or data.get("created_at")
+        if isinstance(raw_dt, str) and len(raw_dt) >= 10:
+            try:
+                from datetime import datetime
+                gpx.time = datetime.fromisoformat(raw_dt.replace("Z", "+00:00"))
+            except Exception:
+                pass
 
         track = gpxpy.gpx.GPXTrack(name=name)
         gpx.tracks.append(track)

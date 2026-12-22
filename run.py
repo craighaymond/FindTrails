@@ -23,7 +23,7 @@ def _is_our_server(url: str) -> bool:
         with urllib.request.urlopen(f"{url}/api/health", timeout=0.8) as resp:
             if resp.status == 200:
                 payload = json.loads(resp.read().decode("utf-8"))
-                return payload.get("app") == "gps-trail-manager"
+                return payload.get("app") in ("opentrails", "gps-trail-manager")
     except Exception:
         return False
     return False
@@ -86,7 +86,7 @@ def _open_browser_later(url: str) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="GPS Trail Manager local web server")
+    parser = argparse.ArgumentParser(description="OpenTrails local web server")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Preferred starting port (default: 8765)")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
@@ -95,7 +95,7 @@ def main() -> None:
     # 1. If our own GPS Trail Manager is already running, reuse it instead of spawning a duplicate
     existing_url = _get_existing_instance_url()
     if existing_url:
-        print(f"GPS Trail Manager is already running at {existing_url}")
+        print(f"OpenTrails is already running at {existing_url}")
         if not args.no_browser:
             webbrowser.open(existing_url)
         return
@@ -109,7 +109,7 @@ def main() -> None:
     _write_runtime(args.host, port, url)
     atexit.register(_cleanup_runtime, os.getpid())
 
-    print(f"Starting GPS Trail Manager at {url}")
+    print(f"Starting OpenTrails at {url}")
     if not args.no_browser:
         threading.Thread(target=_open_browser_later, args=(url,), daemon=True).start()
 

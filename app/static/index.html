@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>GPS Trail Manager</title>
+  <title>OpenTrails</title>
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.css" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
@@ -12,7 +12,7 @@
     <div class="brand">
       <span class="brand-icon">⛰</span>
       <div>
-        <h1>GPS Trail Manager</h1>
+        <h1>OpenTrails</h1>
         <span class="subtitle" id="header-stats">Loading library...</span>
       </div>
       <span class="pill server-pill online" id="server-pill" title="Local server connection status">● Server: Online</span>
@@ -22,14 +22,24 @@
         Discover &amp; Bulk Download
         <span class="badge hidden" id="queue-badge">0</span>
       </button>
+      <button class="tab-btn" data-tab="explore">Globe Explore</button>
+      <button class="tab-btn" data-tab="ideas">Trail Ideas</button>
       <button class="tab-btn" data-tab="map">My Trails &amp; Map</button>
       <button class="tab-btn" data-tab="settings">Settings &amp; Watcher</button>
     </nav>
     <div class="topbar-right">
       <button class="pill pill-btn" id="watcher-pill" type="button" title="Click to toggle Downloads Folder Auto-Organizer">Watcher: Off</button>
-      <button class="btn btn-sm btn-danger" id="btn-shutdown" type="button" title="Shut down the local GPS Trail Manager server">Exit Server</button>
+      <button class="btn btn-sm btn-danger" id="btn-shutdown" type="button" title="Shut down the local OpenTrails server">Exit Server</button>
     </div>
   </header>
+
+  <div class="disclaimer-bar" id="disclaimer-bar">
+    <span>
+      <strong>Disclaimer:</strong> Trail routes, distances, elevations, and access info come from third-party public sources and are
+      <strong>not guaranteed</strong> to be accurate, complete, or safe. Always verify official trail conditions, carry backup navigation, and recreate at your own risk.
+    </span>
+    <button class="btn btn-sm btn-ghost disclaimer-close" id="btn-close-disclaimer" type="button" title="Dismiss for this session">✕</button>
+  </div>
 
   <main class="main-area">
     <!-- TAB 1: GLOBE & LIBRARY -->
@@ -58,6 +68,7 @@
           </div>
           <div class="chip-bar" id="lib-chips">
             <button type="button" class="filter-chip active" data-chip="all">All</button>
+            <button type="button" class="filter-chip" data-chip="device" style="border-color:rgba(168,85,247,0.55);color:#d8b4fe;">⌚ Device</button>
             <button type="button" class="filter-chip" data-chip="loop">Loop</button>
             <button type="button" class="filter-chip" data-chip="oneway">One-Way</button>
             <button type="button" class="filter-chip" data-chip="short">&lt; 5 mi</button>
@@ -69,6 +80,7 @@
         <div class="list-header">
           <span id="lib-count">0 trails</span>
           <div class="queue-actions">
+            <button class="btn btn-sm btn-purple" id="btn-open-device-sync" type="button" title="Scan & import trails already on your Garmin USB device">⌚ Device</button>
             <button class="btn btn-sm btn-ghost" id="btn-enrich-all" type="button" title="Fetch missing DEM elevation gain & route type for all saved trails">Enrich Elev</button>
             <button class="btn btn-sm btn-ghost" id="btn-fit-all" type="button">Fit All</button>
           </div>
@@ -95,6 +107,23 @@
         </div>
         <div class="map-hint" id="map-hint">
           Spin &amp; zoom the globe (Shift+Drag or Box Zoom to zoom a region) — routes appear as you zoom in.
+        </div>
+        <div class="sat-date-badge hidden" id="sat-date-badge"></div>
+
+        <!-- 3D TERRAIN NAVIGATION HELP CARD -->
+        <div id="terrain-help-card" class="terrain-help-card hidden">
+          <div class="terrain-help-header">
+            <strong>3D Map Controls</strong>
+            <button class="btn btn-sm btn-ghost" id="btn-close-terrain-help" type="button" style="padding:1px 6px;">✕</button>
+          </div>
+          <div class="terrain-help-grid">
+            <span class="kbd">Right-drag</span><span>Rotate 360° &amp; tilt</span>
+            <span class="kbd">Ctrl + Drag</span><span>Rotate &amp; tilt (alt)</span>
+            <span class="kbd">Left-drag</span><span>Pan map</span>
+            <span class="kbd">Scroll</span><span>Zoom in / out</span>
+            <span class="kbd">Shift + Drag</span><span>Box zoom region</span>
+            <span class="kbd">Compass ↗</span><span>Reset to North</span>
+          </div>
         </div>
 
         <!-- INTERACTIVE ELEVATION PROFILE DRAWER -->
@@ -159,8 +188,8 @@
                   disabled
                 />
                 <select id="results-group-by" class="group-select" title="Group results by">
-                  <option value="source" selected>Group by: Source</option>
-                  <option value="location">Group by: Location</option>
+                  <option value="location" selected>Group by: Location</option>
+                  <option value="source">Group by: Source</option>
                   <option value="none">Group by: None (Flat)</option>
                 </select>
                 <label class="checkbox-inline">
@@ -259,6 +288,123 @@
       </div>
     </section>
 
+    <!-- TAB: GLOBE EXPLORE -->
+    <section id="tab-explore" class="tab-panel">
+      <div class="explore-wrap">
+        <div id="explore-map"></div>
+
+        <div class="map-controls">
+          <div class="btn-group" id="explore-basemap-switcher">
+            <button class="map-btn active" data-layer="topo" type="button">Topo</button>
+            <button class="map-btn" data-layer="satellite" type="button">Satellite</button>
+            <button class="map-btn" data-layer="osm" type="button">Streets</button>
+          </div>
+          <button class="map-btn" id="btn-explore-projection" type="button">3D Globe</button>
+          <button class="map-btn" id="btn-explore-terrain" type="button">3D Terrain</button>
+          <button class="map-btn" id="btn-explore-box-zoom" type="button" title="Drag a box to zoom into an area">⬚ Box Zoom</button>
+        </div>
+
+        <div class="explore-top-bar">
+          <div class="explore-action-row">
+            <button class="btn btn-primary btn-sm" id="btn-explore-scan" type="button" disabled>
+              Zoom in closer to explore
+            </button>
+            <button class="btn btn-sm" id="btn-explore-refresh" type="button" disabled title="Force fresh scan from GIS servers">
+              ↻ Refresh
+            </button>
+            <span class="muted small" id="explore-status-badge">Pan/zoom to any region (zoom ≥ 11)</span>
+          </div>
+          <div class="chip-bar" id="explore-chips">
+            <button type="button" class="filter-chip active" data-chip="all">All</button>
+            <button type="button" class="filter-chip" data-chip="hiking">Hiking</button>
+            <button type="button" class="filter-chip" data-chip="bike">Bike / MTB</button>
+            <button type="button" class="filter-chip" data-chip="horse">Horse</button>
+            <button type="button" class="filter-chip" data-chip="dogs">Dogs OK</button>
+            <button type="button" class="filter-chip" data-chip="loop">Loop</button>
+            <button type="button" class="filter-chip" data-chip="short">&lt; 5 mi</button>
+            <button type="button" class="filter-chip" data-chip="long">5+ mi</button>
+            <label class="checkbox-inline" style="margin-left:4px;font-size:11.5px;">
+              <input type="checkbox" id="explore-hide-saved" />
+              Hide saved
+            </label>
+          </div>
+        </div>
+
+        <div class="explore-legend">
+          <span><i class="legend-dot" style="background:#38bdf8;"></i> Discovered</span>
+          <span><i class="legend-dot" style="background:#facc15;"></i> Selected</span>
+          <span><i class="legend-dot" style="background:#ff6b2b;"></i> In Library</span>
+        </div>
+        <div class="sat-date-badge hidden" id="explore-sat-date-badge"></div>
+
+        <div class="explore-bottom-bar hidden" id="explore-bottom-bar">
+          <span class="small" id="explore-counts">0 trails in view • 0 selected</span>
+          <div class="queue-actions">
+            <button class="btn btn-sm" id="btn-explore-select-all" type="button">Select All Visible</button>
+            <button class="btn btn-sm btn-ghost" id="btn-explore-clear-sel" type="button">Clear</button>
+            <button class="btn btn-sm btn-primary" id="btn-explore-download" type="button" disabled>
+              Download Selected (0)
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: TRAIL IDEAS -->
+    <section id="tab-ideas" class="tab-panel">
+      <div class="discover-layout">
+        <div class="card">
+          <div class="search-form">
+            <div class="field field-grow">
+              <label for="ideas-query">What kind of trail are you looking for?</label>
+              <input type="text" id="ideas-query" placeholder="e.g. Arizona hike, Phoenix mountain bike trail, Sedona waterfall..." />
+            </div>
+            <div class="field field-sm" style="width:140px;">
+              <label for="ideas-recency">Recency</label>
+              <select id="ideas-recency">
+                <option value="month">Past Month</option>
+                <option value="year" selected>Past Year</option>
+                <option value="any">Any Time</option>
+              </select>
+            </div>
+            <div class="field field-btn">
+              <button class="btn btn-primary" id="btn-ideas-search" type="button">Find Trail Ideas</button>
+            </div>
+          </div>
+          <div class="source-note muted small" id="ideas-status">
+            Finds recent trail videos, trip reports, and articles—then extracts trail names so you can jump straight to GPX search in 1 click.
+          </div>
+          <div class="quick-open-bar">
+            <span class="muted small">Quick browse recent posts:</span>
+            <button class="btn btn-sm btn-ghost ideas-quick-btn" data-site="youtube" type="button">YouTube ↗</button>
+            <button class="btn btn-sm btn-ghost ideas-quick-btn" data-site="reddit" type="button">Reddit ↗</button>
+            <button class="btn btn-sm btn-ghost ideas-quick-btn" data-site="strava" type="button">Strava Routes ↗</button>
+            <button class="btn btn-sm btn-ghost ideas-quick-btn" data-site="trailforks" type="button">Trailforks ↗</button>
+            <button class="btn btn-sm btn-ghost ideas-quick-btn" data-site="instagram" type="button">Instagram ↗</button>
+          </div>
+          <div class="ideas-toolbar">
+            <input type="search" id="ideas-filter" class="results-filter-input" placeholder="🔍 Filter trail ideas..." disabled />
+            <select id="ideas-group-by" class="group-select" title="Group trail ideas by">
+              <option value="platform" selected>Group by: Source / Platform</option>
+              <option value="date">Group by: Month / Year</option>
+              <option value="none">Group by: None (Grid)</option>
+            </select>
+            <button class="btn btn-sm btn-ghost" id="btn-ideas-expand-all" type="button" disabled>Expand All</button>
+            <button class="btn btn-sm btn-ghost" id="btn-ideas-collapse-all" type="button" disabled>Collapse All</button>
+          </div>
+        </div>
+
+        <div id="ideas-grid" class="ideas-container">
+          <div class="empty-state" style="grid-column:1/-1;">
+            Enter a broad idea like <b>Arizona hike</b> or <b>Phoenix mountain bike trail</b> and click <b>Find Trail Ideas</b>.
+            <div class="muted small" style="margin-top:6px;">
+              Works immediately with Wikipedia; add a free <b>YouTube Data API</b> or <b>Brave Search API</b> key in <b>Settings &amp; Watcher</b> to pull recent YouTube, Reddit, Strava, Trailforks, and Instagram posts!
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- TAB 3: SETTINGS & WATCHER -->
     <section id="tab-settings" class="tab-panel">
       <div class="settings-grid">
@@ -321,6 +467,7 @@
             <div class="settings-actions">
               <button class="btn btn-primary" id="btn-save-settings" type="button">Save Settings</button>
               <button class="btn" id="btn-rescan" type="button">Rescan Library Folder</button>
+              <button class="btn btn-danger" id="btn-clear-cache" type="button" title="Clear local SQLite discovery cache (does not delete saved GPX files)">Clear Discovery Cache (<span id="cache-count">0</span>)</button>
             </div>
           </div>
         </div>
@@ -343,6 +490,10 @@
             <div class="field">
               <label for="set-google-cx">Google Search Engine ID (cx)</label>
               <input type="text" id="set-google-cx" placeholder="e.g. 0123456789abcdef" />
+            </div>
+            <div class="field">
+              <label for="set-youtube-key">YouTube Data API v3 Key (for Trail Ideas)</label>
+              <input type="text" id="set-youtube-key" placeholder="AIza..." />
             </div>
           </div>
         </div>
@@ -425,6 +576,107 @@
           <span class="muted small" id="preview-elev-stats"></span>
         </div>
         <div id="preview-elev-chart" class="elev-chart-container"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- GPX EDITOR MODAL (NON-DESTRUCTIVE SAVE AS NEW COPY) -->
+  <div id="editor-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-editor">
+      <div class="modal-header">
+        <div>
+          <h3>GPX Trail Editor</h3>
+          <div class="muted small" id="editor-subtitle">Editing copy of trail (original file is never overwritten)</div>
+        </div>
+        <div class="queue-actions">
+          <div class="btn-group" id="editor-view-switcher">
+            <button class="map-btn active" data-view="2d-topo" type="button">2D Topo</button>
+            <button class="map-btn" data-view="3d-topo" type="button">3D Topo</button>
+            <button class="map-btn" data-view="2d-sat" type="button">2D Satellite</button>
+            <button class="map-btn" data-view="3d-sat" type="button">3D Satellite</button>
+          </div>
+          <button class="btn btn-sm btn-ghost" id="btn-close-editor-modal" type="button">✕</button>
+        </div>
+      </div>
+
+      <div class="editor-toolbar">
+        <div class="editor-tool-group">
+          <button class="btn btn-sm btn-primary editor-mode-btn" data-mode="move" type="button" title="Drag individual vertices along the trail">✋ Move Points</button>
+          <button class="btn btn-sm editor-mode-btn" data-mode="shift" type="button" title="Drag anywhere on the trail to shift the entire GPX">↔ Move Entire GPX</button>
+          <button class="btn btn-sm editor-mode-btn" data-mode="add-seg" type="button" title="Click points on the map to draw a new trail segment">➕ Add Segment</button>
+          <button class="btn btn-sm editor-mode-btn" data-mode="waypoint" type="button" title="Click map to drop a named GPX waypoint">📍 Add Waypoint</button>
+        </div>
+        <div class="editor-tool-group">
+          <button class="btn btn-sm" id="btn-ed-finish-seg" type="button" style="display:none;">✓ Finish Seg</button>
+          <button class="btn btn-sm" id="btn-ed-undo-pt" type="button" style="display:none;">↶ Undo Pt</button>
+          <button class="btn btn-sm" id="btn-ed-reverse" type="button" title="Flip trail direction">⇄ Reverse</button>
+          <button class="btn btn-sm" id="btn-ed-outback" type="button" title="Mirror route back to trailhead">↺ Out &amp; Back</button>
+          <button class="btn btn-sm" id="btn-ed-del-seg" type="button" title="Remove last segment">🗑 Del Last Seg</button>
+          <button class="btn btn-sm btn-ghost" id="btn-ed-reset" type="button" title="Revert all edits">Reset</button>
+        </div>
+      </div>
+
+      <div class="editor-trim-row">
+        <label class="small muted">Trim Start: <input type="range" id="ed-trim-start" min="0" max="0" value="0" /></label>
+        <label class="small muted">Trim End: <input type="range" id="ed-trim-end" min="0" max="0" value="0" /></label>
+        <span class="small muted" style="display:inline-flex;gap:10px;align-items:center;">
+          <span><i class="legend-dot" style="background:#ff6b2b;"></i>Original</span>
+          <span><i class="legend-dot" style="background:#facc15;"></i>Modified</span>
+          <span><i class="legend-dot" style="background:#22c55e;"></i>Added</span>
+        </span>
+        <span class="small muted" id="editor-live-stats" style="margin-left:auto;">0 segs • 0 pts • 0 km / 0 mi</span>
+      </div>
+
+      <div style="position:relative;flex:1;display:flex;min-height:360px;">
+        <div id="editor-map" class="editor-map"></div>
+        <div class="sat-date-badge hidden" id="editor-sat-date-badge"></div>
+      </div>
+
+      <div class="editor-save-bar">
+        <div class="field field-grow" style="min-width:240px;">
+          <label for="editor-new-name">New Trail Name (must differ from original filename)</label>
+          <input type="text" id="editor-new-name" placeholder="Enter a new trail name..." />
+          <div class="small" id="editor-name-warn" style="color:#fca5a5; display:none;">
+            Cannot use the same filename as the original downloaded trail.
+          </div>
+        </div>
+        <button class="btn btn-primary" id="btn-ed-save" type="button">💾 Save as New GPX</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- DEVICE TRAILS SYNC MODAL -->
+  <div id="device-sync-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <div>
+          <h3 style="color:#d8b4fe;">⌚ Trails on Connected Device</h3>
+          <div class="muted small" id="device-sync-subtitle">Scan a plugged-in Garmin USB device (or custom Garmin/GPX folder) to import courses &amp; tracks (.gpx / .fit)</div>
+        </div>
+        <button class="btn btn-sm btn-ghost" id="btn-close-device-sync" type="button">✕</button>
+      </div>
+
+      <div class="search-form" style="gap:8px;">
+        <div class="field field-grow">
+          <label for="device-custom-dir">Optional Custom Folder (leave blank to auto-scan Garmin USB drives)</label>
+          <input type="text" id="device-custom-dir" placeholder="e.g. E:\GARMIN or C:\Users\You\GarminExports" />
+        </div>
+        <div class="field field-btn">
+          <button class="btn btn-purple" id="btn-scan-device" type="button">Scan Device</button>
+        </div>
+      </div>
+
+      <div class="results-toolbar" style="padding:8px 0;border-bottom:1px solid var(--border);">
+        <span class="muted small" id="device-trails-counter">Click Scan Device to list trails</span>
+        <div class="toolbar-right">
+          <button class="btn btn-sm" id="btn-dev-select-all" type="button" disabled>Select All</button>
+          <button class="btn btn-sm btn-ghost" id="btn-dev-clear" type="button" disabled>Clear</button>
+          <button class="btn btn-sm btn-purple" id="btn-dev-import" type="button" disabled>↓ Import Selected (0)</button>
+        </div>
+      </div>
+
+      <div id="device-trails-list" class="device-trails-list">
+        <div class="empty-state small">Plug in your Garmin watch via USB (or enter a folder path) and click <b>Scan Device</b>.</div>
       </div>
     </div>
   </div>

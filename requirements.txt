@@ -7,3 +7,4 @@ pycountry>=24.6.1
 watchdog>=5.0.0
 httpx>=0.27.0
 pydantic>=2.9.0
+fitdecode>=0.10.0

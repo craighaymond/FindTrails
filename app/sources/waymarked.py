@@ -167,7 +167,7 @@ class WaymarkedAdapter(SourceAdapter):
             raise ValueError(f"No route geometry available for Waymarked relation {item_id}.")
 
         gpx = gpxpy.gpx.GPX()
-        gpx.creator = "GPS Trail Manager (Waymarked Trails / OpenStreetMap)"
+        gpx.creator = "OpenTrails (Waymarked Trails / OpenStreetMap)"
         gpx.name = name
 
         track = gpxpy.gpx.GPXTrack(name=name)

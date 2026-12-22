@@ -1,6 +1,6 @@
-# GPS Trail Manager
+# OpenTrails
 
-A local web application for discovering, bulk-downloading, deduplicating, organizing, visualizing, and transferring GPX trails for Garmin Fenix (and other GPS devices).
+A free, open-source local web application for discovering, bulk-downloading, deduplicating, organizing, editing, visualizing, and transferring GPX trails for Garmin Fenix and other GPS devices.
 
 ## Key Features
 
@@ -29,7 +29,7 @@ A local web application for discovering, bulk-downloading, deduplicating, organi
 
 ## Quick Start
 
-Double-click **`start_gps_trail_manager.bat`** (automatically picks a free port and never collides with other apps), or run:
+Double-click **`start_opentrails.bat`** (automatically picks a free port and never collides with other apps), or run:
 
 ```powershell
 .\.venv\Scripts\python.exe run.py

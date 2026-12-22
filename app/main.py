@@ -22,8 +22,15 @@ from app.database import (
     list_trails,
     update_trail_meta,
 )
-from app.devices import copy_gpx_to_device, detect_usb_gps_devices
+from app.devices import (
+    copy_gpx_to_device,
+    detect_usb_gps_devices,
+    fit_bytes_to_gpx,
+    scan_device_trails,
+)
 from app.downloader import download_manager
+from app.geocoder import warm_up_geocoder
+from app.http_client import close_http_clients
 from app.organizer import delete_trail, enrich_library_trails, ingest_gpx_bytes, scan_library_folder
 from app.sources import get_source, list_sources
 from app.threading_pool import MAX_WORKERS, get_worker_pool, shutdown_worker_pool
@@ -37,12 +44,15 @@ async def lifespan(_app: FastAPI):
     init_db()
     settings = load_settings()
     downloads_watcher.sync_with_settings(settings)
+    # Warm up the offline reverse-geocoder KD-Tree in background so first user search is instant
+    get_worker_pool().submit(warm_up_geocoder)
     yield
     downloads_watcher.stop()
+    await close_http_clients()
     shutdown_worker_pool()
 
 
-app = FastAPI(title="GPS Trail Manager", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="OpenTrails", version="1.0.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -61,6 +71,11 @@ class SendToDeviceRequest(BaseModel):
     target_dir: str | None = None
 
 
+class DeviceImportRequest(BaseModel):
+    file_paths: list[str]
+    device_name: str = "Garmin Device"
+
+
 class ImportUrlRequest(BaseModel):
     url: str
     allow_spatial_duplicate: bool = False
@@ -71,6 +86,27 @@ class TrailMetaRequest(BaseModel):
     notes: str | None = None
 
 
+class EditPoint(BaseModel):
+    lat: float
+    lon: float
+    ele: float | None = None
+
+
+class EditWaypoint(BaseModel):
+    lat: float
+    lon: float
+    name: str = "Waypoint"
+    sym: str = ""
+
+
+class SaveEditedTrailRequest(BaseModel):
+    new_name: str
+    segments: list[list[EditPoint]]
+    segment_origins: list[str] = []
+    waypoints: list[EditWaypoint] = []
+    enrich_elevation: bool = True
+
+
 @app.get("/")
 def serve_index() -> FileResponse:
     return FileResponse(str(STATIC_DIR / "index.html"))
@@ -78,7 +114,72 @@ def serve_index() -> FileResponse:
 
 @app.get("/api/health")
 def api_health() -> dict[str, str]:
-    return {"app": "gps-trail-manager", "status": "ok"}
+    return {"app": "opentrails", "status": "ok"}
+
+
+@app.get("/api/satellite-date")
+async def api_satellite_date(
+    lat: float = Query(...),
+    lon: float = Query(...),
+    zoom: float = Query(default=13.0),
+) -> dict[str, Any]:
+    from app.http_client import get_async_client
+
+    span = max(0.005, 0.25 / (2 ** max(0.0, zoom - 10.0)))
+    extent = f"{lon - span:.5f},{lat - span:.5f},{lon + span:.5f},{lat + span:.5f}"
+    try:
+        client = get_async_client()
+        resp = await client.get(
+            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/identify",
+            params={
+                "geometry": f"{lon:.5f},{lat:.5f}",
+                "geometryType": "esriGeometryPoint",
+                "sr": "4326",
+                "layers": "all",
+                "tolerance": "1",
+                "mapExtent": extent,
+                "imageDisplay": "800,600,96",
+                "returnGeometry": "false",
+                "f": "json",
+            },
+            timeout=8.0,
+        )
+        if resp.status_code != 200:
+            return {"date": None}
+        results = resp.json().get("results") or []
+    except Exception:
+        return {"date": None}
+
+    best_attrs = None
+    z_int = round(zoom)
+    for r in results:
+        attrs = r.get("attributes") or {}
+        d_raw = str(attrs.get("DATE (YYYYMMDD)") or "").strip()
+        if not d_raw or len(d_raw) < 8:
+            continue
+        try:
+            min_z = int(attrs.get("MinMapLevel") or 0)
+            max_z = int(attrs.get("MaxMapLevel") or 24)
+        except Exception:
+            min_z, max_z = 0, 24
+        if min_z <= z_int <= max_z:
+            best_attrs = attrs
+            break
+        if best_attrs is None:
+            best_attrs = attrs
+
+    if not best_attrs:
+        return {"date": None}
+
+    d_raw = str(best_attrs.get("DATE (YYYYMMDD)") or "").strip()
+    fmt_date = f"{d_raw[:4]}-{d_raw[4:6]}-{d_raw[6:8]}" if len(d_raw) >= 8 else str(best_attrs.get("SRC_DATE2") or "")
+    res_m = str(best_attrs.get("RESOLUTION (M)") or "").strip()
+    src_info = str(best_attrs.get("SOURCE_INFO") or best_attrs.get("SOURCE") or "").strip()
+    return {
+        "date": fmt_date or None,
+        "resolution_m": res_m or None,
+        "source": src_info or None,
+    }
 
 
 @app.post("/api/shutdown")
@@ -143,6 +244,7 @@ def api_trails_geojson(
             "distance_km": t["distance_km"],
             "elevation_gain_m": t["elevation_gain_m"],
             "route_type": t.get("route_type") or "One-Way",
+            "gpx_date": t.get("gpx_date") or "",
             "user_rating": t.get("user_rating"),
             "filename": t["filename"],
             "file_path": t["file_path"],
@@ -201,6 +303,185 @@ def api_get_trail_profile(trail_id: int) -> dict[str, Any]:
     return {"trail_id": trail_id, "name": trail["name"], **prof}
 
 
+@app.get("/api/trails/{trail_id}/editable")
+def api_get_editable_trail(trail_id: int) -> dict[str, Any]:
+    import gpxpy
+
+    trail = get_trail_by_id(trail_id, include_geojson=False)
+    if not trail:
+        raise HTTPException(status_code=404, detail="Trail not found")
+    path = Path(trail["file_path"])
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="GPX file missing on disk")
+
+    raw = path.read_bytes()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1")
+    gpx = gpxpy.parse(text)
+
+    segments: list[list[dict[str, Any]]] = []
+    segment_origins: list[str] = []
+    for trk in gpx.tracks:
+        for seg in trk.segments:
+            if len(seg.points) < 2:
+                continue
+            pts = seg.points
+            # Keep editable vertex count responsive (max ~120 vertices per segment)
+            if len(pts) > 120:
+                step = (len(pts) - 1) / 119.0
+                pts = [pts[round(i * step)] for i in range(119)] + [pts[-1]]
+            segments.append(
+                [
+                    {
+                        "lat": round(p.latitude, 6),
+                        "lon": round(p.longitude, 6),
+                        "ele": round(p.elevation, 1) if p.elevation is not None else None,
+                    }
+                    for p in pts
+                ]
+            )
+            origin = "original"
+            for ext in seg.extensions or []:
+                tag = ext.tag.split("}")[-1] if isinstance(ext.tag, str) else ""
+                if tag == "trail_origin" and ext.text:
+                    val = ext.text.strip().lower()
+                    if val in ("original", "modified", "added"):
+                        origin = val
+            segment_origins.append(origin)
+    if not segments:
+        for rte in gpx.routes:
+            if len(rte.points) >= 2:
+                segments.append(
+                    [
+                        {
+                            "lat": round(p.latitude, 6),
+                            "lon": round(p.longitude, 6),
+                            "ele": round(p.elevation, 1) if p.elevation is not None else None,
+                        }
+                        for p in rte.points
+                    ]
+                )
+                segment_origins.append("original")
+
+    waypoints = [
+        {
+            "lat": round(w.latitude, 6),
+            "lon": round(w.longitude, 6),
+            "name": w.name or "Waypoint",
+            "sym": w.symbol or "",
+        }
+        for w in gpx.waypoints
+    ]
+
+    return {
+        "trail_id": trail_id,
+        "name": trail["name"],
+        "original_filename": trail["filename"],
+        "country": trail["country"],
+        "state": trail["state"],
+        "gpx_date": trail.get("gpx_date") or "",
+        "segments": segments,
+        "segment_origins": segment_origins,
+        "waypoints": waypoints,
+    }
+
+
+@app.post("/api/trails/{trail_id}/save-edit")
+async def api_save_edited_trail(trail_id: int, req: SaveEditedTrailRequest) -> dict[str, Any]:
+    import asyncio
+    import xml.etree.ElementTree as ET
+    import gpxpy.gpx
+    from app.geocoder import sanitize_fs_name
+
+    orig = get_trail_by_id(trail_id, include_geojson=False)
+    if not orig:
+        raise HTTPException(status_code=404, detail="Original trail not found")
+
+    clean_new = sanitize_fs_name(req.new_name, "").strip()
+    if not clean_new:
+        raise HTTPException(status_code=400, detail="Please provide a valid new trail name.")
+
+    orig_stem = Path(orig["filename"]).stem.strip().lower()
+    if clean_new.lower() == orig_stem or f"{clean_new.lower()}.gpx" == orig["filename"].lower():
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot save under the same filename as the original downloaded trail. Please choose a different name.",
+        )
+
+    valid_pairs = [
+        (seg, req.segment_origins[idx] if idx < len(req.segment_origins) else "original")
+        for idx, seg in enumerate(req.segments)
+        if len(seg) >= 2
+    ]
+    if not valid_pairs:
+        raise HTTPException(status_code=400, detail="Trail must contain at least one segment with 2 or more points.")
+
+    counts_origin = {"original": 0, "modified": 0, "added": 0}
+    gpx = gpxpy.gpx.GPX()
+    gpx.creator = "OpenTrails (GPX Editor)"
+    gpx.name = clean_new
+
+    track = gpxpy.gpx.GPXTrack(name=clean_new)
+    gpx.tracks.append(track)
+    for seg, raw_origin in valid_pairs:
+        origin = raw_origin if raw_origin in counts_origin else "original"
+        counts_origin[origin] += 1
+        gseg = gpxpy.gpx.GPXTrackSegment()
+        ext_el = ET.Element("trail_origin")
+        ext_el.text = origin
+        gseg.extensions.append(ext_el)
+        for pt in seg:
+            gseg.points.append(
+                gpxpy.gpx.GPXTrackPoint(
+                    latitude=float(pt.lat),
+                    longitude=float(pt.lon),
+                    elevation=float(pt.ele) if pt.ele is not None else None,
+                )
+            )
+        track.segments.append(gseg)
+
+    gpx.description = (
+        f"Edited GPX (base: {orig['filename']}) — "
+        f"{counts_origin['original']} original, {counts_origin['modified']} modified, "
+        f"{counts_origin['added']} added segment(s)"
+    )
+
+    for wp in req.waypoints:
+        gpx.waypoints.append(
+            gpxpy.gpx.GPXWaypoint(
+                latitude=float(wp.lat),
+                longitude=float(wp.lon),
+                name=wp.name.strip() or "Waypoint",
+                symbol=wp.sym.strip() or None,
+            )
+        )
+
+    xml_bytes = gpx.to_xml().encode("utf-8")
+    settings = load_settings()
+
+    def _do_save() -> dict[str, Any]:
+        # Strictly prevent overwriting any existing file with the exact same name in target folder
+        res = ingest_gpx_bytes(
+            data=xml_bytes,
+            original_filename=f"{clean_new}.gpx",
+            source="edited",
+            source_id=None,
+            source_url=None,
+            override_name=clean_new,
+            allow_spatial_duplicate=True,
+            settings=settings,
+        )
+        return res.to_dict()
+
+    loop = asyncio.get_running_loop()
+    result = await loop.run_in_executor(get_worker_pool(), _do_save)
+    if result["status"] != "imported":
+        raise HTTPException(status_code=400, detail=result["message"])
+    return result
+
+
 @app.get("/api/trails/{trail_id}/download")
 def api_download_trail(trail_id: int) -> FileResponse:
     trail = get_trail_by_id(trail_id, include_geojson=False)
@@ -246,6 +527,49 @@ def api_delete_trail(trail_id: int, delete_file: bool = Query(default=True)) -> 
 @app.get("/api/devices")
 def api_list_devices() -> dict[str, Any]:
     return {"usb_devices": detect_usb_gps_devices()}
+
+
+@app.get("/api/devices/trails")
+def api_list_device_trails(root_dir: str | None = Query(default=None)) -> dict[str, Any]:
+    return scan_device_trails(root_dir=root_dir)
+
+
+@app.post("/api/devices/import")
+async def api_import_device_trails(req: DeviceImportRequest) -> dict[str, Any]:
+    import asyncio
+
+    if not req.file_paths:
+        raise HTTPException(status_code=400, detail="No device trails selected.")
+
+    settings = load_settings()
+    loop = asyncio.get_running_loop()
+    pool = get_worker_pool()
+
+    def _import_one(fp_str: str) -> dict[str, Any]:
+        fp = Path(fp_str)
+        if not fp.exists() or not fp.is_file():
+            return {"filename": fp.name, "status": "error", "message": "File not found on device"}
+        try:
+            raw = fp.read_bytes()
+            if fp.suffix.lower() == ".fit":
+                gpx_bytes, fname = fit_bytes_to_gpx(raw, fallback_name=fp.name)
+            else:
+                gpx_bytes, fname = raw, fp.name
+            res = ingest_gpx_bytes(
+                data=gpx_bytes,
+                original_filename=fname,
+                source=f"device:{req.device_name}",
+                source_id=fp.name,
+                settings=settings,
+            )
+            return {"filename": fp.name, **res.to_dict()}
+        except Exception as exc:
+            return {"filename": fp.name, "status": "error", "message": str(exc)}
+
+    results = await asyncio.gather(
+        *(loop.run_in_executor(pool, _import_one, p) for p in req.file_paths)
+    )
+    return {"results": list(results)}
 
 
 @app.post("/api/trails/{trail_id}/send-to-usb")
@@ -401,6 +725,61 @@ def api_sources() -> dict[str, Any]:
     return {"sources": list_sources()}
 
 
+@app.get("/api/ideas/search")
+async def api_ideas_search(
+    query: str = Query(..., min_length=1),
+    recency: str = Query(default="year"),
+) -> dict[str, Any]:
+    from app.ideas import search_trail_ideas
+
+    return await search_trail_ideas(query=query, recency=recency, settings=load_settings())
+
+
+@app.get("/api/explore/bbox")
+async def api_explore_bbox(
+    south: float = Query(...),
+    north: float = Query(...),
+    west: float = Query(...),
+    east: float = Query(...),
+    refresh: bool = Query(default=False),
+) -> dict[str, Any]:
+    from app.explore import explore_bbox
+
+    try:
+        return await explore_bbox(south, north, west, east, refresh=refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Explore scan failed: {exc}")
+
+
+@app.get("/api/explore/cached")
+def api_explore_cached(
+    south: float = Query(...),
+    north: float = Query(...),
+    west: float = Query(...),
+    east: float = Query(...),
+) -> dict[str, Any]:
+    from app.explore import get_cached_explore_bbox
+
+    return get_cached_explore_bbox(south, north, west, east)
+
+
+@app.get("/api/cache/stats")
+def api_cache_stats() -> dict[str, Any]:
+    from app.database import get_cache_stats
+
+    return get_cache_stats()
+
+
+@app.delete("/api/cache")
+def api_clear_cache() -> dict[str, Any]:
+    from app.database import clear_discovered_cache
+
+    removed = clear_discovered_cache()
+    return {"cleared": removed}
+
+
 @app.get("/api/discover/search")
 async def api_discover_search(
     source: str = Query(default="all"),
@@ -490,6 +869,7 @@ async def api_discover_preview(
     source_id: str = Query(...),
     name: str = Query(default="Trail"),
 ) -> dict[str, Any]:
+    import asyncio
     from app.elevation import enrich_gpx_elevation
     from app.geocoder import reverse_geocode_offline
     from app.gpx_utils import extract_elevation_profile, parse_gpx_bytes
@@ -499,36 +879,40 @@ async def api_discover_preview(
     except KeyError:
         raise HTTPException(status_code=400, detail=f"Unknown source: {source}")
 
+    def _process_preview(raw_bytes: bytes, fname: str) -> dict[str, Any]:
+        parsed = parse_gpx_bytes(raw_bytes, fallback_name=fname, override_name=name)
+        gpx_data = raw_bytes
+        if parsed.elevation_gain_m == 0.0 and parsed.elevation_loss_m == 0.0:
+            enriched, did = enrich_gpx_elevation(raw_bytes)
+            if did:
+                gpx_data = enriched
+                parsed = parse_gpx_bytes(gpx_data, fallback_name=fname, override_name=name)
+        country, state = reverse_geocode_offline(parsed.start_lat, parsed.start_lon)
+        prof = extract_elevation_profile(gpx_data)
+        return {
+            "source": source,
+            "source_id": source_id,
+            "name": parsed.name,
+            "country": country,
+            "state": state,
+            "route_type": parsed.route_type,
+            "distance_km": parsed.distance_km,
+            "elevation_gain_m": parsed.elevation_gain_m,
+            "elevation_loss_m": parsed.elevation_loss_m,
+            "min_lat": parsed.min_lat,
+            "max_lat": parsed.max_lat,
+            "min_lon": parsed.min_lon,
+            "max_lon": parsed.max_lon,
+            "geojson": json.loads(parsed.geojson_str),
+            **prof,
+        }
+
     try:
         gpx_bytes, fname = await adapter.download_gpx(source_id, fallback_name=name)
-        parsed = parse_gpx_bytes(gpx_bytes, fallback_name=fname, override_name=name)
-        if parsed.elevation_gain_m == 0.0 and parsed.elevation_loss_m == 0.0:
-            enriched, did = enrich_gpx_elevation(gpx_bytes)
-            if did:
-                gpx_bytes = enriched
-                parsed = parse_gpx_bytes(gpx_bytes, fallback_name=fname, override_name=name)
-        country, state = reverse_geocode_offline(parsed.start_lat, parsed.start_lon)
-        prof = extract_elevation_profile(gpx_bytes)
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(get_worker_pool(), _process_preview, gpx_bytes, fname)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Could not preview trail: {exc}")
-
-    return {
-        "source": source,
-        "source_id": source_id,
-        "name": parsed.name,
-        "country": country,
-        "state": state,
-        "route_type": parsed.route_type,
-        "distance_km": parsed.distance_km,
-        "elevation_gain_m": parsed.elevation_gain_m,
-        "elevation_loss_m": parsed.elevation_loss_m,
-        "min_lat": parsed.min_lat,
-        "max_lat": parsed.max_lat,
-        "min_lon": parsed.min_lon,
-        "max_lon": parsed.max_lon,
-        "geojson": json.loads(parsed.geojson_str),
-        **prof,
-    }
 
 
 @app.post("/api/downloads/enqueue")

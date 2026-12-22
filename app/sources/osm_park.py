@@ -6,7 +6,7 @@ import gpxpy.gpx
 import httpx
 
 from app.geocoder import reverse_geocode_offline
-from app.gpx_utils import haversine_m
+from app.gpx_utils import chain_segments, haversine_m
 from app.sources.base import USER_AGENT, SearchResult, SourceAdapter
 
 _TRAIL_HIGHWAYS = {"path", "footway", "track", "bridleway"}
@@ -310,12 +310,12 @@ class OSMParkTrailsAdapter(SourceAdapter):
             segments = entry["segments"]
 
         gpx = gpxpy.gpx.GPX()
-        gpx.creator = "GPS Trail Manager (OpenStreetMap Park Trails)"
+        gpx.creator = "OpenTrails (OpenStreetMap Park Trails)"
         gpx.name = name
 
         track = gpxpy.gpx.GPXTrack(name=name)
         gpx.tracks.append(track)
-        for seg_pts in segments:
+        for seg_pts in chain_segments(segments):
             gpx_seg = gpxpy.gpx.GPXTrackSegment()
             for lat, lon in seg_pts:
                 gpx_seg.points.append(gpxpy.gpx.GPXTrackPoint(latitude=lat, longitude=lon))

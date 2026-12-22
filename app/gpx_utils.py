@@ -18,6 +18,7 @@ class ParsedGPX:
     elevation_gain_m: float
     elevation_loss_m: float
     route_type: str
+    gpx_date: str
     min_lat: float
     max_lat: float
     min_lon: float
@@ -40,6 +41,79 @@ def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dl = math.radians(lon2 - lon1)
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
     return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+def chain_segments(
+    segments: list[list[tuple[Any, ...]]],
+    merge_gap_m: float = 50.0,
+) -> list[list[tuple[Any, ...]]]:
+    """
+    Order and orient multi-segment polylines so connected segments flow continuously
+    end-to-end instead of jumping or running backwards.
+    Each point tuple must have (lat, lon, ...).
+    """
+    valid = [list(s) for s in segments if len(s) >= 2]
+    if len(valid) <= 1:
+        return valid
+
+    def _pt_dist(a: tuple[Any, ...], b: tuple[Any, ...]) -> float:
+        return haversine_m(float(a[0]), float(a[1]), float(b[0]), float(b[1]))
+
+    # Pick a starting segment that has an outer (unconnected) endpoint if possible
+    best_start_idx = 0
+    best_flip = False
+    best_min_deg = -1.0
+    for idx, seg in enumerate(valid):
+        for flip, ep in ((False, seg[0]), (True, seg[-1])):
+            nearest_other = min(
+                (
+                    min(_pt_dist(ep, other[0]), _pt_dist(ep, other[-1]))
+                    for j, other in enumerate(valid)
+                    if j != idx
+                ),
+                default=0.0,
+            )
+            if nearest_other > best_min_deg:
+                best_min_deg = nearest_other
+                best_start_idx = idx
+                best_flip = flip
+
+    first = valid.pop(best_start_idx)
+    if best_flip:
+        first.reverse()
+
+    ordered: list[list[tuple[Any, ...]]] = [first]
+    while valid:
+        cur_end = ordered[-1][-1]
+        best_j = 0
+        best_rev = False
+        best_d = float("inf")
+        for j, seg in enumerate(valid):
+            d_start = _pt_dist(cur_end, seg[0])
+            d_end = _pt_dist(cur_end, seg[-1])
+            if d_start < best_d:
+                best_d = d_start
+                best_j = j
+                best_rev = False
+            if d_end < best_d:
+                best_d = d_end
+                best_j = j
+                best_rev = True
+
+        nxt = valid.pop(best_j)
+        if best_rev:
+            nxt.reverse()
+
+        if best_d <= merge_gap_m:
+            # Seamlessly merge into current segment, avoiding duplicate junction vertex
+            if best_d <= 3.0 and len(nxt) > 1:
+                ordered[-1].extend(nxt[1:])
+            else:
+                ordered[-1].extend(nxt)
+        else:
+            ordered.append(nxt)
+
+    return ordered
 
 
 def _downsample_coords(coords: list[list[float]], max_points: int = 400) -> list[list[float]]:
@@ -71,9 +145,12 @@ def parse_gpx_bytes(
     uphill = 0.0
     downhill = 0.0
     detected_name: str | None = None
+    detected_date: str = ""
 
     if gpx.name and gpx.name.strip():
         detected_name = gpx.name.strip()
+    if gpx.time is not None:
+        detected_date = gpx.time.strftime("%Y-%m-%d")
 
     for track in gpx.tracks:
         if not detected_name and track.name and track.name.strip():
@@ -87,6 +164,11 @@ def parse_gpx_bytes(
         for seg in track.segments:
             if not seg.points:
                 continue
+            if not detected_date:
+                for p in seg.points[:20]:
+                    if p.time is not None:
+                        detected_date = p.time.strftime("%Y-%m-%d")
+                        break
             coords = [[round(p.longitude, 6), round(p.latitude, 6)] for p in seg.points]
             lines.append(_downsample_coords(coords, max_points=350))
             all_points.extend((p.latitude, p.longitude) for p in seg.points)
@@ -167,6 +249,7 @@ def parse_gpx_bytes(
         elevation_gain_m=round(uphill, 1),
         elevation_loss_m=round(downhill, 1),
         route_type=route_type,
+        gpx_date=detected_date,
         min_lat=min_lat,
         max_lat=max_lat,
         min_lon=min_lon,
@@ -198,16 +281,19 @@ def extract_elevation_profile(data: bytes, max_points: int = 140) -> dict[str, A
         text = data.decode("latin-1")
 
     gpx = gpxpy.parse(text)
-    raw_pts: list[tuple[float, float, float | None]] = []
+    raw_segments: list[list[tuple[float, float, float | None]]] = []
 
     for track in gpx.tracks:
         for seg in track.segments:
-            for p in seg.points:
-                raw_pts.append((p.latitude, p.longitude, p.elevation))
-    if not raw_pts:
+            if len(seg.points) >= 2:
+                raw_segments.append([(p.latitude, p.longitude, p.elevation) for p in seg.points])
+    if not raw_segments:
         for route in gpx.routes:
-            for p in route.points:
-                raw_pts.append((p.latitude, p.longitude, p.elevation))
+            if len(route.points) >= 2:
+                raw_segments.append([(p.latitude, p.longitude, p.elevation) for p in route.points])
+
+    chained = chain_segments(raw_segments) if len(raw_segments) > 1 else raw_segments
+    raw_pts: list[tuple[float, float, float | None]] = [pt for seg in chained for pt in seg]
 
     if len(raw_pts) < 2:
         return {

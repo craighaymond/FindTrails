@@ -175,6 +175,7 @@ def ingest_gpx_bytes(
             "elevation_gain_m": parsed.elevation_gain_m,
             "elevation_loss_m": parsed.elevation_loss_m,
             "route_type": parsed.route_type,
+            "gpx_date": parsed.gpx_date,
             "min_lat": parsed.min_lat,
             "max_lat": parsed.max_lat,
             "min_lon": parsed.min_lon,
@@ -241,6 +242,7 @@ def scan_library_folder(settings: AppSettings | None = None) -> dict[str, int]:
             "elevation_gain_m": parsed.elevation_gain_m,
             "elevation_loss_m": parsed.elevation_loss_m,
             "route_type": parsed.route_type,
+            "gpx_date": parsed.gpx_date,
             "min_lat": parsed.min_lat,
             "max_lat": parsed.max_lat,
             "min_lon": parsed.min_lon,
@@ -316,6 +318,7 @@ def enrich_library_trails() -> dict[str, int]:
             parsed.elevation_loss_m,
             parsed.route_type,
             parsed.sha256,
+            parsed.gpx_date,
         )
         if did_ele:
             enriched += 1

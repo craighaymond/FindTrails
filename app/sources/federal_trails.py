@@ -6,8 +6,9 @@ from typing import Any
 import gpxpy.gpx
 import httpx
 
-from app.geocoder import reverse_geocode_offline
-from app.gpx_utils import haversine_m
+from app.geocoder import reverse_geocode_batch
+from app.gpx_utils import chain_segments, haversine_m
+from app.http_client import get_async_client
 from app.sources.base import USER_AGENT, SearchResult, SourceAdapter, strip_stopwords
 
 _NPS_QUERY_URL = (
@@ -98,15 +99,24 @@ def _paths_to_gpx(name: str, paths: list[list[list[float]]], creator: str) -> by
     gpx.creator = creator
     gpx.name = name
 
-    track = gpxpy.gpx.GPXTrack(name=name)
-    gpx.tracks.append(track)
+    # Convert ArcGIS [lon, lat, (ele)] -> (lat, lon, ele) and chain segments end-to-end
+    raw_segs: list[list[tuple[float, float, float | None]]] = []
     for path in paths:
-        seg = gpxpy.gpx.GPXTrackSegment()
+        pts: list[tuple[float, float, float | None]] = []
         for pt in path:
             if len(pt) >= 2:
                 lon, lat = float(pt[0]), float(pt[1])
                 ele = float(pt[2]) if len(pt) >= 3 and pt[2] is not None else None
-                seg.points.append(gpxpy.gpx.GPXTrackPoint(latitude=lat, longitude=lon, elevation=ele))
+                pts.append((lat, lon, ele))
+        if len(pts) >= 2:
+            raw_segs.append(pts)
+
+    track = gpxpy.gpx.GPXTrack(name=name)
+    gpx.tracks.append(track)
+    for seg_pts in chain_segments(raw_segs):
+        seg = gpxpy.gpx.GPXTrackSegment()
+        for lat, lon, ele in seg_pts:
+            seg.points.append(gpxpy.gpx.GPXTrackPoint(latitude=lat, longitude=lon, elevation=ele))
         if seg.points:
             track.segments.append(seg)
 
@@ -155,31 +165,27 @@ class NPSTrailsAdapter(SourceAdapter):
             "f": "json",
         }
 
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=30.0,
-            follow_redirects=True,
-        ) as client:
-            resp = await client.get(_NPS_QUERY_URL, params=params)
-            resp.raise_for_status()
-            payload = resp.json()
-            features = payload.get("features") or []
+        client = get_async_client()
+        resp = await client.get(_NPS_QUERY_URL, params=params)
+        resp.raise_for_status()
+        payload = resp.json()
+        features = payload.get("features") or []
 
-            # Spatial fallback: geocode the query and search NPS trails within its bounding box
-            if not features:
-                bbox = await _geocode_bbox(client, query)
-                if bbox:
-                    sp_params = {
-                        **params,
-                        "where": "1=1",
-                        "geometry": f"{bbox[2]},{bbox[0]},{bbox[3]},{bbox[1]}",
-                        "geometryType": "esriGeometryEnvelope",
-                        "inSR": "4326",
-                        "spatialRel": "esriSpatialRelIntersects",
-                    }
-                    resp2 = await client.get(_NPS_QUERY_URL, params=sp_params)
-                    if resp2.status_code == 200:
-                        features = resp2.json().get("features") or []
+        # Spatial fallback: geocode the query and search NPS trails within its bounding box
+        if not features:
+            bbox = await _geocode_bbox(client, query)
+            if bbox:
+                sp_params = {
+                    **params,
+                    "where": "1=1",
+                    "geometry": f"{bbox[2]},{bbox[0]},{bbox[3]},{bbox[1]}",
+                    "geometryType": "esriGeometryEnvelope",
+                    "inSR": "4326",
+                    "spatialRel": "esriSpatialRelIntersects",
+                }
+                resp2 = await client.get(_NPS_QUERY_URL, params=sp_params)
+                if resp2.status_code == 200:
+                    features = resp2.json().get("features") or []
 
         grouped: dict[tuple[str, str], dict[str, Any]] = {}
 
@@ -214,16 +220,23 @@ class NPSTrailsAdapter(SourceAdapter):
             entry["object_ids"].append(str(attrs.get("OBJECTID", "")))
             entry["paths"].extend(paths)
 
-        results: list[SearchResult] = []
+        ordered_entries = []
         for entry in sorted(grouped.values(), key=lambda x: (x["park"].lower(), x["name"].lower())):
             dist_km = _paths_length_km(entry["paths"])
             if dist_km < 0.05:
                 continue
+            ordered_entries.append((entry, dist_km))
+            if len(ordered_entries) >= max_results:
+                break
 
+        coords = [(float(e["paths"][0][0][1]), float(e["paths"][0][0][0])) for e, _ in ordered_entries]
+        locs = reverse_geocode_batch(coords)
+
+        results: list[SearchResult] = []
+        for (entry, dist_km), (country, state) in zip(ordered_entries, locs):
             first_pt = entry["paths"][0][0]
             last_pt = entry["paths"][-1][-1]
             lon, lat = float(first_pt[0]), float(first_pt[1])
-            country, state = reverse_geocode_offline(lat, lon)
 
             is_loop = (
                 "loop" in entry["name"].lower()
@@ -268,7 +281,7 @@ class NPSTrailsAdapter(SourceAdapter):
         entry = self._cache.get(item_id)
         if entry is not None:
             name = entry["name"] or fallback_name
-            return _paths_to_gpx(name, entry["paths"], "GPS Trail Manager (NPS Official Trails)"), f"{name}.gpx"
+            return _paths_to_gpx(name, entry["paths"], "OpenTrails (NPS Official Trails)"), f"{name}.gpx"
 
         oid = item_id.replace("nps_", "").strip()
         params = {
@@ -287,7 +300,7 @@ class NPSTrailsAdapter(SourceAdapter):
         attrs = feats[0].get("attributes") or {}
         paths = (feats[0].get("geometry") or {}).get("paths") or []
         name = (attrs.get("TRLNAME") or fallback_name).strip()
-        return _paths_to_gpx(name, paths, "GPS Trail Manager (NPS Official Trails)"), f"{name}.gpx"
+        return _paths_to_gpx(name, paths, "OpenTrails (NPS Official Trails)"), f"{name}.gpx"
 
 
 class USFSTrailsAdapter(SourceAdapter):
@@ -324,31 +337,27 @@ class USFSTrailsAdapter(SourceAdapter):
             "f": "json",
         }
 
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=30.0,
-            follow_redirects=True,
-        ) as client:
-            resp = await client.get(_USFS_QUERY_URL, params=params)
-            resp.raise_for_status()
-            payload = resp.json()
-            features = payload.get("features") or []
+        client = get_async_client()
+        resp = await client.get(_USFS_QUERY_URL, params=params)
+        resp.raise_for_status()
+        payload = resp.json()
+        features = payload.get("features") or []
 
-            # Spatial fallback: geocode the park/area and fetch all USFS trails nearby
-            if not features:
-                bbox = await _geocode_bbox(client, query)
-                if bbox:
-                    sp_params = {
-                        **params,
-                        "where": "1=1",
-                        "geometry": f"{bbox[2]},{bbox[0]},{bbox[3]},{bbox[1]}",
-                        "geometryType": "esriGeometryEnvelope",
-                        "inSR": "4326",
-                        "spatialRel": "esriSpatialRelIntersects",
-                    }
-                    resp2 = await client.get(_USFS_QUERY_URL, params=sp_params)
-                    if resp2.status_code == 200:
-                        features = resp2.json().get("features") or []
+        # Spatial fallback: geocode the park/area and fetch all USFS trails nearby
+        if not features:
+            bbox = await _geocode_bbox(client, query)
+            if bbox:
+                sp_params = {
+                    **params,
+                    "where": "1=1",
+                    "geometry": f"{bbox[2]},{bbox[0]},{bbox[3]},{bbox[1]}",
+                    "geometryType": "esriGeometryEnvelope",
+                    "inSR": "4326",
+                    "spatialRel": "esriSpatialRelIntersects",
+                }
+                resp2 = await client.get(_USFS_QUERY_URL, params=sp_params)
+                if resp2.status_code == 200:
+                    features = resp2.json().get("features") or []
 
         grouped: dict[tuple[str, str], dict[str, Any]] = {}
 
@@ -388,16 +397,23 @@ class USFSTrailsAdapter(SourceAdapter):
             entry["object_ids"].append(str(attrs.get("objectid", "")))
             entry["paths"].extend(paths)
 
-        results: list[SearchResult] = []
+        ordered_entries = []
         for entry in sorted(grouped.values(), key=lambda x: x["name"].lower()):
             dist_km = _paths_length_km(entry["paths"])
             if dist_km < 0.05:
                 continue
+            ordered_entries.append((entry, dist_km))
+            if len(ordered_entries) >= max_results:
+                break
 
+        coords = [(float(e["paths"][0][0][1]), float(e["paths"][0][0][0])) for e, _ in ordered_entries]
+        locs = reverse_geocode_batch(coords)
+
+        results: list[SearchResult] = []
+        for (entry, dist_km), (country, state) in zip(ordered_entries, locs):
             first_pt = entry["paths"][0][0]
             last_pt = entry["paths"][-1][-1]
             lon, lat = float(first_pt[0]), float(first_pt[1])
-            country, state = reverse_geocode_offline(lat, lon)
 
             is_loop = (
                 "loop" in entry["name"].lower()
@@ -472,7 +488,7 @@ class USFSTrailsAdapter(SourceAdapter):
         entry = self._cache.get(item_id)
         if entry is not None:
             name = entry["name"] or fallback_name
-            return _paths_to_gpx(name, entry["paths"], "GPS Trail Manager (USFS Official Trails)"), f"{name}.gpx"
+            return _paths_to_gpx(name, entry["paths"], "OpenTrails (USFS Official Trails)"), f"{name}.gpx"
 
         oid = item_id.replace("usfs_", "").strip()
         params = {
@@ -491,7 +507,7 @@ class USFSTrailsAdapter(SourceAdapter):
         attrs = feats[0].get("attributes") or {}
         paths = (feats[0].get("geometry") or {}).get("paths") or []
         name = (attrs.get("trail_name") or fallback_name).strip()
-        return _paths_to_gpx(name, paths, "GPS Trail Manager (USFS Official Trails)"), f"{name}.gpx"
+        return _paths_to_gpx(name, paths, "OpenTrails (USFS Official Trails)"), f"{name}.gpx"
 
 
 class USGSTrailsAdapter(SourceAdapter):
@@ -521,29 +537,25 @@ class USGSTrailsAdapter(SourceAdapter):
             "f": "json",
         }
 
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=30.0,
-            follow_redirects=True,
-        ) as client:
-            resp = await client.get(_USGS_QUERY_URL, params=params)
-            resp.raise_for_status()
-            features = resp.json().get("features") or []
+        client = get_async_client()
+        resp = await client.get(_USGS_QUERY_URL, params=params)
+        resp.raise_for_status()
+        features = resp.json().get("features") or []
 
-            if not features:
-                bbox = await _geocode_bbox(client, query)
-                if bbox:
-                    sp_params = {
-                        **params,
-                        "where": "name IS NOT NULL AND name <> ''",
-                        "geometry": f"{bbox[2]},{bbox[0]},{bbox[3]},{bbox[1]}",
-                        "geometryType": "esriGeometryEnvelope",
-                        "inSR": "4326",
-                        "spatialRel": "esriSpatialRelIntersects",
-                    }
-                    resp2 = await client.get(_USGS_QUERY_URL, params=sp_params)
-                    if resp2.status_code == 200:
-                        features = resp2.json().get("features") or []
+        if not features:
+            bbox = await _geocode_bbox(client, query)
+            if bbox:
+                sp_params = {
+                    **params,
+                    "where": "name IS NOT NULL AND name <> ''",
+                    "geometry": f"{bbox[2]},{bbox[0]},{bbox[3]},{bbox[1]}",
+                    "geometryType": "esriGeometryEnvelope",
+                    "inSR": "4326",
+                    "spatialRel": "esriSpatialRelIntersects",
+                }
+                resp2 = await client.get(_USGS_QUERY_URL, params=sp_params)
+                if resp2.status_code == 200:
+                    features = resp2.json().get("features") or []
 
         grouped: dict[tuple[str, str], dict[str, Any]] = {}
         for feat in features:
@@ -575,15 +587,23 @@ class USGSTrailsAdapter(SourceAdapter):
             entry["object_ids"].append(str(attrs.get("objectid", "")))
             entry["paths"].extend(paths)
 
-        results: list[SearchResult] = []
+        ordered_entries = []
         for entry in sorted(grouped.values(), key=lambda x: x["name"].lower()):
             dist_km = _paths_length_km(entry["paths"])
             if dist_km < 0.08:
                 continue
+            ordered_entries.append((entry, dist_km))
+            if len(ordered_entries) >= max_results:
+                break
+
+        coords = [(float(e["paths"][0][0][1]), float(e["paths"][0][0][0])) for e, _ in ordered_entries]
+        locs = reverse_geocode_batch(coords)
+
+        results: list[SearchResult] = []
+        for (entry, dist_km), (country, state) in zip(ordered_entries, locs):
             first_pt = entry["paths"][0][0]
             last_pt = entry["paths"][-1][-1]
             lon, lat = float(first_pt[0]), float(first_pt[1])
-            country, state = reverse_geocode_offline(lat, lon)
 
             is_loop = (
                 "loop" in entry["name"].lower()
@@ -646,7 +666,7 @@ class USGSTrailsAdapter(SourceAdapter):
         entry = self._cache.get(item_id)
         if entry is not None:
             name = entry["name"] or fallback_name
-            return _paths_to_gpx(name, entry["paths"], "GPS Trail Manager (USGS National Digital Trails)"), f"{name}.gpx"
+            return _paths_to_gpx(name, entry["paths"], "OpenTrails (USGS National Digital Trails)"), f"{name}.gpx"
 
         oid = item_id.replace("usgs_", "").strip()
         params = {
@@ -665,7 +685,7 @@ class USGSTrailsAdapter(SourceAdapter):
         attrs = feats[0].get("attributes") or {}
         paths = (feats[0].get("geometry") or {}).get("paths") or []
         name = str(attrs.get("name") or fallback_name).strip()
-        return _paths_to_gpx(name, paths, "GPS Trail Manager (USGS National Digital Trails)"), f"{name}.gpx"
+        return _paths_to_gpx(name, paths, "OpenTrails (USGS National Digital Trails)"), f"{name}.gpx"
 
 
 class BLMTrailsAdapter(SourceAdapter):
@@ -695,29 +715,25 @@ class BLMTrailsAdapter(SourceAdapter):
             "f": "json",
         }
 
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=30.0,
-            follow_redirects=True,
-        ) as client:
-            resp = await client.get(_BLM_QUERY_URL, params=params)
-            resp.raise_for_status()
-            features = resp.json().get("features") or []
+        client = get_async_client()
+        resp = await client.get(_BLM_QUERY_URL, params=params)
+        resp.raise_for_status()
+        features = resp.json().get("features") or []
 
-            if not features:
-                bbox = await _geocode_bbox(client, query)
-                if bbox:
-                    sp_params = {
-                        **params,
-                        "where": "ROUTE_PRMRY_NM IS NOT NULL AND ROUTE_PRMRY_NM <> ''",
-                        "geometry": f"{bbox[2]},{bbox[0]},{bbox[3]},{bbox[1]}",
-                        "geometryType": "esriGeometryEnvelope",
-                        "inSR": "4326",
-                        "spatialRel": "esriSpatialRelIntersects",
-                    }
-                    resp2 = await client.get(_BLM_QUERY_URL, params=sp_params)
-                    if resp2.status_code == 200:
-                        features = resp2.json().get("features") or []
+        if not features:
+            bbox = await _geocode_bbox(client, query)
+            if bbox:
+                sp_params = {
+                    **params,
+                    "where": "ROUTE_PRMRY_NM IS NOT NULL AND ROUTE_PRMRY_NM <> ''",
+                    "geometry": f"{bbox[2]},{bbox[0]},{bbox[3]},{bbox[1]}",
+                    "geometryType": "esriGeometryEnvelope",
+                    "inSR": "4326",
+                    "spatialRel": "esriSpatialRelIntersects",
+                }
+                resp2 = await client.get(_BLM_QUERY_URL, params=sp_params)
+                if resp2.status_code == 200:
+                    features = resp2.json().get("features") or []
 
         grouped: dict[str, dict[str, Any]] = {}
         for feat in features:
@@ -745,15 +761,23 @@ class BLMTrailsAdapter(SourceAdapter):
             entry["object_ids"].append(str(attrs.get("OBJECTID", "")))
             entry["paths"].extend(paths)
 
-        results: list[SearchResult] = []
+        ordered_entries = []
         for entry in sorted(grouped.values(), key=lambda x: x["name"].lower()):
             dist_km = _paths_length_km(entry["paths"])
             if dist_km < 0.08:
                 continue
+            ordered_entries.append((entry, dist_km))
+            if len(ordered_entries) >= max_results:
+                break
+
+        coords = [(float(e["paths"][0][0][1]), float(e["paths"][0][0][0])) for e, _ in ordered_entries]
+        locs = reverse_geocode_batch(coords)
+
+        results: list[SearchResult] = []
+        for (entry, dist_km), (country, state) in zip(ordered_entries, locs):
             first_pt = entry["paths"][0][0]
             last_pt = entry["paths"][-1][-1]
             lon, lat = float(first_pt[0]), float(first_pt[1])
-            country, state = reverse_geocode_offline(lat, lon)
 
             is_loop = (
                 "loop" in entry["name"].lower()
@@ -796,7 +820,7 @@ class BLMTrailsAdapter(SourceAdapter):
         entry = self._cache.get(item_id)
         if entry is not None:
             name = entry["name"] or fallback_name
-            return _paths_to_gpx(name, entry["paths"], "GPS Trail Manager (BLM Public Lands)"), f"{name}.gpx"
+            return _paths_to_gpx(name, entry["paths"], "OpenTrails (BLM Public Lands)"), f"{name}.gpx"
 
         oid = item_id.replace("blm_", "").strip()
         params = {
@@ -815,4 +839,4 @@ class BLMTrailsAdapter(SourceAdapter):
         attrs = feats[0].get("attributes") or {}
         paths = (feats[0].get("geometry") or {}).get("paths") or []
         name = str(attrs.get("ROUTE_PRMRY_NM") or fallback_name).strip()
-        return _paths_to_gpx(name, paths, "GPS Trail Manager (BLM Public Lands)"), f"{name}.gpx"
+        return _paths_to_gpx(name, paths, "OpenTrails (BLM Public Lands)"), f"{name}.gpx"

@@ -26,6 +26,7 @@ class AppSettings(BaseModel):
     brave_api_key: str = ""
     google_api_key: str = ""
     google_cx: str = ""
+    youtube_api_key: str = ""
 
 
 def ensure_directories(settings: AppSettings | None = None) -> None:

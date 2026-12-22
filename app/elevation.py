@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import gpxpy
-import httpx
 
-from app.sources.base import USER_AGENT
+from app.http_client import get_sync_client
 
 _ELEVATION_API = "https://api.open-meteo.com/v1/elevation"
 
@@ -52,10 +51,10 @@ def enrich_gpx_elevation(data: bytes) -> tuple[bytes, bool]:
     lons = ",".join(f"{points[i].longitude:.5f}" for i in sample_indices)
 
     try:
-        resp = httpx.get(
+        client = get_sync_client()
+        resp = client.get(
             _ELEVATION_API,
             params={"latitude": lats, "longitude": lons},
-            headers={"User-Agent": USER_AGENT},
             timeout=12.0,
         )
         if resp.status_code != 200:
