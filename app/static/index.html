@@ -129,11 +129,11 @@
             <strong>3D Map Controls</strong>
             <button class="btn btn-sm btn-ghost" id="btn-close-terrain-help" type="button" style="padding:1px 6px;">✕</button>
           </div>
-          <div class="terrain-help-grid">
-            <span class="kbd">Right-drag</span><span>Rotate 360° &amp; tilt</span>
-            <span class="kbd">Ctrl + Drag</span><span>Rotate &amp; tilt (alt)</span>
+          <div class="terrain-help-grid" id="terrain-help-grid">
+            <span class="kbd" id="kbd-rotate-primary">Right-drag</span><span>Rotate 360° &amp; tilt</span>
+            <span class="kbd" id="kbd-rotate-alt">Ctrl + Drag</span><span>Rotate &amp; tilt (alt)</span>
             <span class="kbd">Left-drag</span><span>Pan map</span>
-            <span class="kbd">Scroll</span><span>Zoom in / out</span>
+            <span class="kbd" id="kbd-zoom">Scroll</span><span>Zoom in / out</span>
             <span class="kbd">Shift + Drag</span><span>Box zoom region</span>
             <span class="kbd">Compass ↗</span><span>Reset to North</span>
           </div>
@@ -834,7 +834,7 @@
       </p>
       <p class="small" style="color:var(--text);line-height:1.5;">
         You can safely <b>close this browser tab</b>, or <b>re-launch FindTrails</b>
-        (<code>start_findtrails.bat</code> or <code>FindTrails.exe</code>) and this page will reconnect automatically.
+        (<span id="offline-relaunch-hint"><code>start_findtrails.bat</code> or <code>FindTrails.exe</code></span>) and this page will reconnect automatically.
       </p>
       <button class="btn btn-primary" id="btn-retry-server" type="button">Retry Connection</button>
     </div>

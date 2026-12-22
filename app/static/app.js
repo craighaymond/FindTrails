@@ -50,6 +50,20 @@ function escapeHtml(s) {
 const PUBLIC_LANDS_TILE_URL =
   "https://gis.blm.gov/arcgis/rest/services/lands/BLM_Natl_SMA_Cached_with_PriUnk/MapServer/tile/{z}/{y}/{x}";
 
+const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
+
+function applyPlatformLabels() {
+  if (!IS_MAC) return;
+  const r1 = document.getElementById("kbd-rotate-primary");
+  const r2 = document.getElementById("kbd-rotate-alt");
+  const zm = document.getElementById("kbd-zoom");
+  const relaunch = document.getElementById("offline-relaunch-hint");
+  if (r1) r1.textContent = "Two-finger / Right-drag";
+  if (r2) r2.textContent = "⌃ Control + Drag";
+  if (zm) zm.textContent = "Pinch / Scroll";
+  if (relaunch) relaunch.innerHTML = "<code>FindTrails.app</code> or <code>python3 run.py</code>";
+}
+
 function tuneMapScrollZoom(m) {
   if (!m || !m.scrollZoom) return;
   try {
@@ -945,7 +959,11 @@ document.getElementById("btn-terrain").addEventListener("click", (e) => {
     try {
       if (state.isTerrain3D) {
         state.map.setTerrain({ source: "terrain-dem", exaggeration: 1.35 });
-        if (hint) hint.textContent = "3D Terrain ON — Right-click + drag (or Ctrl + drag) to rotate 360° & tilt.";
+        if (hint) {
+        hint.textContent = IS_MAC
+          ? "3D Terrain ON — Two-finger drag or ⌃ Control + drag to rotate 360° & tilt."
+          : "3D Terrain ON — Right-click + drag (or Ctrl + drag) to rotate 360° & tilt.";
+      }
         if (helpCard) {
           helpCard.classList.remove("hidden");
           syncTerrainHelpPosition();
@@ -5349,6 +5367,7 @@ document.getElementById("btn-close-disclaimer").addEventListener("click", () => 
 });
 
 (async function boot() {
+  applyPlatformLabels();
   initMap();
   setInterval(checkServerHeartbeat, 2000);
   setInterval(pollQueue, 2500);
