@@ -1507,7 +1507,7 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
   }
 
   containerEl.innerHTML = `
-    <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" style="display:block;">
+    <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" style="display:block;touch-action:none;">
       <defs>
         <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="#ff6b2b" stop-opacity="0.48"/>
@@ -1563,9 +1563,9 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
     tip.classList.add("hidden");
   }
 
-  svg.addEventListener("mousemove", (ev) => {
+  function scrubAtClientX(clientX) {
     const rect = svg.getBoundingClientRect();
-    const relX = ((ev.clientX - rect.left) / rect.width) * W;
+    const relX = ((clientX - rect.left) / rect.width) * W;
     const frac = Math.max(0, Math.min(1, (relX - padL) / plotW));
     const targetD = frac * maxD;
 
@@ -1581,12 +1581,37 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
 
     highlightPoint(best);
     if (onHoverPoint) onHoverPoint(best);
-  });
+  }
 
-  svg.addEventListener("mouseleave", () => {
+  svg.addEventListener("mousemove", (ev) => scrubAtClientX(ev.clientX));
+  svg.addEventListener(
+    "touchstart",
+    (ev) => {
+      if (ev.touches && ev.touches.length === 1) {
+        ev.preventDefault();
+        scrubAtClientX(ev.touches[0].clientX);
+      }
+    },
+    { passive: false }
+  );
+  svg.addEventListener(
+    "touchmove",
+    (ev) => {
+      if (ev.touches && ev.touches.length === 1) {
+        ev.preventDefault();
+        scrubAtClientX(ev.touches[0].clientX);
+      }
+    },
+    { passive: false }
+  );
+
+  const endScrub = () => {
     clear();
     if (onHoverPoint) onHoverPoint(null);
-  });
+  };
+  svg.addEventListener("mouseleave", endScrub);
+  svg.addEventListener("touchend", endScrub);
+  svg.addEventListener("touchcancel", endScrub);
 
   return { highlightPoint, clear };
 }
@@ -4554,6 +4579,56 @@ function ensureEditorMap() {
       renderEditorGeometry();
     });
     window.addEventListener("mouseup", () => {
+      editorShiftDrag = null;
+      editorFreehandDrawing = false;
+      editorLastDrawPx = null;
+    });
+
+    // Single-finger touch support for Add Segment & Shift Entire GPX (2-finger pinch still zooms!)
+    editorMap.on("touchstart", (e) => {
+      if (!e.points || e.points.length !== 1) return;
+      if (editorMode === "add-seg") {
+        e.preventDefault();
+        editorFreehandDrawing = true;
+        editorLastDrawPx = e.point;
+        _appendDraftPoint(e.lngLat);
+      } else if (editorMode === "shift") {
+        e.preventDefault();
+        editorShiftDrag = { lat: e.lngLat.lat, lon: e.lngLat.lng };
+      }
+    });
+    editorMap.on("touchmove", (e) => {
+      if (!e.points || e.points.length !== 1) return;
+      if (editorMode === "add-seg" && editorFreehandDrawing) {
+        e.preventDefault();
+        if (!editorLastDrawPx || Math.hypot(e.point.x - editorLastDrawPx.x, e.point.y - editorLastDrawPx.y) >= 10) {
+          editorLastDrawPx = e.point;
+          _appendDraftPoint(e.lngLat);
+        }
+        _updateEditorSnapAndPreview(e.lngLat);
+      } else if (editorMode === "shift" && editorShiftDrag) {
+        e.preventDefault();
+        const dLat = e.lngLat.lat - editorShiftDrag.lat;
+        const dLon = e.lngLat.lng - editorShiftDrag.lon;
+        editorShiftDrag = { lat: e.lngLat.lat, lon: e.lngLat.lng };
+        for (let i = 0; i < editorSegments.length; i++) {
+          if ((editorSegmentOrigins[i] || "original") === "original") {
+            editorSegmentOrigins[i] = "modified";
+          }
+          for (const pt of editorSegments[i]) {
+            pt.lat = Number((pt.lat + dLat).toFixed(6));
+            pt.lon = Number((pt.lon + dLon).toFixed(6));
+            pt.ele = null;
+          }
+        }
+        for (const wp of editorWaypoints) {
+          wp.lat = Number((wp.lat + dLat).toFixed(6));
+          wp.lon = Number((wp.lon + dLon).toFixed(6));
+        }
+        renderEditorGeometry();
+      }
+    });
+    editorMap.on("touchend", () => {
       editorShiftDrag = null;
       editorFreehandDrawing = false;
       editorLastDrawPx = null;
