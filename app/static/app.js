@@ -50,6 +50,14 @@ function escapeHtml(s) {
 const PUBLIC_LANDS_TILE_URL =
   "https://gis.blm.gov/arcgis/rest/services/lands/BLM_Natl_SMA_Cached_with_PriUnk/MapServer/tile/{z}/{y}/{x}";
 
+function tuneMapScrollZoom(m) {
+  if (!m || !m.scrollZoom) return;
+  try {
+    m.scrollZoom.setWheelZoomRate(1 / 200);
+    m.scrollZoom.setZoomRate(1 / 65);
+  } catch {}
+}
+
 function syncPublicLandsOverlay(targetMap, loaded, enabled, legendId, beforeLayerId, sourceId, layerId, fromUserClick = false) {
   const legend = document.getElementById(legendId);
   if (legend) legend.classList.toggle("hidden", !enabled);
@@ -446,6 +454,7 @@ function initMap() {
   });
 
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
+  tuneMapScrollZoom(map);
 
   map.on("load", () => {
     state.mapLoaded = true;
@@ -2181,6 +2190,7 @@ function ensureDiscoverMap() {
     zoom: 9,
   });
   discoverMap.addControl(new maplibregl.NavigationControl(), "top-right");
+  tuneMapScrollZoom(discoverMap);
   discoverMap.on("load", () => {
     discoverMapLoaded = true;
     discoverMap.addSource("discover-pins", {
@@ -3174,6 +3184,7 @@ function ensureExploreMap() {
   });
 
   exploreMap.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
+  tuneMapScrollZoom(exploreMap);
 
   exploreMap.on("load", () => {
     exploreMapLoaded = true;
@@ -3625,6 +3636,7 @@ function ensurePreviewMap() {
     zoom: 11,
   });
   previewMap.addControl(new maplibregl.NavigationControl(), "top-right");
+  tuneMapScrollZoom(previewMap);
   previewMap.on("load", () => {
     previewMapLoaded = true;
     previewMap.addSource("preview-line", {
@@ -4363,6 +4375,7 @@ function ensureEditorMap() {
     zoom: 12,
   });
   editorMap.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
+  tuneMapScrollZoom(editorMap);
 
   editorMap.on("load", () => {
     editorMapLoaded = true;
