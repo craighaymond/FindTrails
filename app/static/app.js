@@ -15,6 +15,8 @@ const state = {
   isTerrain3D: false,
   isBoxZoom: false,
   isWeatherOn: false,
+  isPublicLandsOn: false,
+  isCampWaterOn: false,
   map: null,
   mapLoaded: false,
   selectedTrailId: null,
@@ -43,6 +45,114 @@ function escapeHtml(s) {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+}
+
+const PUBLIC_LANDS_TILE_URL =
+  "https://gis.blm.gov/arcgis/rest/services/lands/BLM_Natl_SMA_Cached_with_PriUnk/MapServer/tile/{z}/{y}/{x}";
+
+function syncPublicLandsOverlay(targetMap, loaded, enabled, legendId, beforeLayerId, sourceId, layerId) {
+  const legend = document.getElementById(legendId);
+  if (legend) legend.classList.toggle("hidden", !enabled);
+  if (!targetMap || !loaded) return;
+  if (!enabled) {
+    if (targetMap.getLayer(layerId)) targetMap.setLayoutProperty(layerId, "visibility", "none");
+    return;
+  }
+  if (!targetMap.getSource(sourceId)) {
+    targetMap.addSource(sourceId, {
+      type: "raster",
+      tiles: [PUBLIC_LANDS_TILE_URL],
+      tileSize: 256,
+      maxzoom: 15,
+      attribution: "Public Lands © BLM SMA",
+    });
+    targetMap.addLayer(
+      {
+        id: layerId,
+        type: "raster",
+        source: sourceId,
+        paint: { "raster-opacity": 0.42 },
+      },
+      beforeLayerId
+    );
+  } else {
+    targetMap.setLayoutProperty(layerId, "visibility", "visible");
+  }
+}
+
+async function syncCampWaterOverlay(targetMap, loaded, enabled, sourceId, circleLayerId, labelLayerId) {
+  if (!targetMap || !loaded) return;
+  if (!enabled) {
+    if (targetMap.getLayer(circleLayerId)) targetMap.setLayoutProperty(circleLayerId, "visibility", "none");
+    if (targetMap.getLayer(labelLayerId)) targetMap.setLayoutProperty(labelLayerId, "visibility", "none");
+    return;
+  }
+
+  if (!targetMap.getSource(sourceId)) {
+    targetMap.addSource(sourceId, {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    });
+    targetMap.addLayer({
+      id: circleLayerId,
+      type: "circle",
+      source: sourceId,
+      paint: {
+        "circle-color": ["match", ["get", "kind"], "camp", "#14b8a6", "#0ea5e9"],
+        "circle-radius": 9.5,
+        "circle-stroke-width": 2,
+        "circle-stroke-color": "#ffffff",
+      },
+    });
+    targetMap.addLayer({
+      id: labelLayerId,
+      type: "symbol",
+      source: sourceId,
+      layout: {
+        "text-field": ["get", "icon"],
+        "text-size": 11,
+      },
+    });
+    targetMap.on("mouseenter", circleLayerId, () => (targetMap.getCanvas().style.cursor = "pointer"));
+    targetMap.on("mouseleave", circleLayerId, () => (targetMap.getCanvas().style.cursor = ""));
+    targetMap.on("click", circleLayerId, (e) => {
+      const f = e.features?.[0];
+      if (!f) return;
+      const p = f.properties;
+      new maplibregl.Popup({ maxWidth: "300px" })
+        .setLngLat(e.lngLat)
+        .setHTML(
+          `
+          <div class="popup-title">${p.icon} ${escapeHtml(p.name)}</div>
+          <div class="popup-loc">${escapeHtml(p.subtype)} • ${escapeHtml(p.source)}</div>
+          ${p.notes ? `<div class="popup-stats">${escapeHtml(p.notes)}</div>` : ""}
+          <div class="popup-stats muted">Coords: ${p.lat}, ${p.lon}</div>
+          <div class="popup-actions">
+            <a class="btn btn-sm btn-primary" href="${drivingDirectionsUrl(p.lat, p.lon)}" target="_blank" rel="noopener" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive Here</a>
+          </div>
+        `
+        )
+        .addTo(targetMap);
+    });
+  } else {
+    targetMap.setLayoutProperty(circleLayerId, "visibility", "visible");
+    targetMap.setLayoutProperty(labelLayerId, "visibility", "visible");
+  }
+
+  const b = targetMap.getBounds();
+  const s = b.getSouth(), n = b.getNorth(), w = b.getWest(), e = b.getEast();
+  if (Math.abs(n - s) > 0.25 || Math.abs(e - w) > 0.25) {
+    toast("Camp & Water: zoom in closer (~15 km window) to load campsites & water sources.", "warn");
+    return;
+  }
+  try {
+    const res = await api(
+      `/api/pois/bbox?south=${s.toFixed(5)}&north=${n.toFixed(5)}&west=${w.toFixed(5)}&east=${e.toFixed(5)}`
+    );
+    if (!res.too_wide && targetMap.getSource(sourceId)) {
+      targetMap.getSource(sourceId).setData(res.geojson);
+    }
+  } catch {}
 }
 
 async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLayerId, sourceId, layerId) {
@@ -463,6 +573,9 @@ function initMap() {
       if (state.isWeatherOn) {
         syncWeatherOverlay(map, state.mapLoaded, true, "weather-card", "trail-lines-casing", "weather-radar", "weather-radar-layer");
       }
+      if (state.isCampWaterOn) {
+        syncCampWaterOverlay(map, state.mapLoaded, true, "pois-source", "pois-circle", "pois-label");
+      }
     });
 
     refreshLibrary();
@@ -721,6 +834,26 @@ document.getElementById("btn-weather").addEventListener("click", (e) => {
     "weather-radar",
     "weather-radar-layer"
   );
+});
+
+document.getElementById("btn-public-lands").addEventListener("click", (e) => {
+  state.isPublicLandsOn = !state.isPublicLandsOn;
+  e.target.classList.toggle("active", state.isPublicLandsOn);
+  syncPublicLandsOverlay(
+    state.map,
+    state.mapLoaded,
+    state.isPublicLandsOn,
+    "public-lands-legend",
+    "trail-lines-casing",
+    "public-lands-src",
+    "public-lands-layer"
+  );
+});
+
+document.getElementById("btn-camp-water").addEventListener("click", (e) => {
+  state.isCampWaterOn = !state.isCampWaterOn;
+  e.target.classList.toggle("active", state.isCampWaterOn);
+  syncCampWaterOverlay(state.map, state.mapLoaded, state.isCampWaterOn, "pois-source", "pois-circle", "pois-label");
 });
 
 /* ==================== LIBRARY & FILTERS ==================== */
@@ -2258,6 +2391,8 @@ let exploreIsGlobe = true;
 let exploreIsTerrain = false;
 let exploreIsBoxZoom = false;
 let exploreIsWeather = false;
+let exploreIsPublicLands = false;
+let exploreIsCampWater = false;
 let exploreChip = "all";
 let exploreFeatures = [];
 const exploreSelectedKeys = new Set();
@@ -2655,6 +2790,9 @@ function ensureExploreMap() {
       if (exploreIsWeather) {
         syncWeatherOverlay(exploreMap, exploreMapLoaded, true, "explore-weather-card", "explore-lines-casing", "explore-radar", "explore-radar-layer");
       }
+      if (exploreIsCampWater) {
+        syncCampWaterOverlay(exploreMap, exploreMapLoaded, true, "explore-pois-source", "explore-pois-circle", "explore-pois-label");
+      }
     });
     updateExploreScanButton();
     attachExploreBoxZoom(exploreMap);
@@ -2722,6 +2860,26 @@ document.getElementById("btn-explore-weather").addEventListener("click", (e) => 
     "explore-radar",
     "explore-radar-layer"
   );
+});
+
+document.getElementById("btn-explore-public-lands").addEventListener("click", (e) => {
+  exploreIsPublicLands = !exploreIsPublicLands;
+  e.target.classList.toggle("active", exploreIsPublicLands);
+  syncPublicLandsOverlay(
+    exploreMap,
+    exploreMapLoaded,
+    exploreIsPublicLands,
+    "explore-public-lands-legend",
+    "explore-lines-casing",
+    "explore-public-lands-src",
+    "explore-public-lands-layer"
+  );
+});
+
+document.getElementById("btn-explore-camp-water").addEventListener("click", (e) => {
+  exploreIsCampWater = !exploreIsCampWater;
+  e.target.classList.toggle("active", exploreIsCampWater);
+  syncCampWaterOverlay(exploreMap, exploreMapLoaded, exploreIsCampWater, "explore-pois-source", "explore-pois-circle", "explore-pois-label");
 });
 
 document.getElementById("btn-explore-select-all").addEventListener("click", () => {

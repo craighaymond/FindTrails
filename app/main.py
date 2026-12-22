@@ -301,6 +301,18 @@ async def api_weather(lat: float = Query(...), lon: float = Query(...)) -> dict[
     return {"radar": radar, "current": current_out, "daily": daily_out}
 
 
+@app.get("/api/pois/bbox")
+async def api_pois_bbox(
+    south: float = Query(...),
+    north: float = Query(...),
+    west: float = Query(...),
+    east: float = Query(...),
+) -> dict[str, Any]:
+    from app.pois import fetch_pois_in_bbox
+
+    return await fetch_pois_in_bbox(south, north, west, east)
+
+
 @app.post("/api/shutdown")
 def api_shutdown() -> dict[str, str]:
     import signal
