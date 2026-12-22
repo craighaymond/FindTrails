@@ -4,7 +4,9 @@
 
 > *Human-conceived, AI-coded — built for the outdoor community.*
 
-![FindTrails — Fat Man's Pass, Arizona](docs/screenshot.png)
+![FindTrails — Fat Man's Pass (Topo & Elevation Profile)](docs/screenshot.png)
+
+![FindTrails — Flatiron / Siphon Draw, Superstition Mountains (3D Satellite Terrain)](docs/screenshot-3d-satellite.png)
 
 ## What You Can Do
 
