@@ -67,7 +67,7 @@ function syncPublicLandsOverlay(targetMap, loaded, enabled, legendId, beforeLaye
         type: "raster",
         tiles: [PUBLIC_LANDS_TILE_URL],
         tileSize: 256,
-        maxzoom: 15,
+        maxzoom: 13,
         attribution: "Public Lands © BLM SMA",
       });
       const beforeId = beforeLayerId && targetMap.getLayer(beforeLayerId) ? beforeLayerId : undefined;
