@@ -11,6 +11,7 @@
 - **Interactive Maps, Weather & Elevation:** View trails in 2D/3D Topo and 2D/3D Satellite (with live satellite imagery dates), overlay live storm radar and a 3-day trailhead weather forecast, hover along a trail to see real-time elevation & grade, and get Google Maps driving directions to any trailhead.
 - **Auto-Organized Library:** Every trail is automatically filed into `trails/<Country>/<State>/`, deduplicated, and enriched with elevation data so your Garmin gets real elevation charts and ClimbPro.
 - **Non-Destructive GPX Editor:** Move points, draw new segments, trim start/end, reverse direction, convert to out-and-back, or drop waypoints—always saving as a new copy so your original download is never overwritten.
+- **Multi-Format Import & Export:** Import `.gpx`, `.kml`, `.kmz`, `.geojson`, `.fit`, and `.tcx` files (via drag-and-drop, URL, Garmin Device Sync, or Downloads Auto-Import), and export in your preferred sticky format (`.gpx`, `.kml`, or `.geojson`).
 - **Garmin Watch Sync:** Send GPX trails straight to a plugged-in Garmin USB watch (`GARMIN/NewFiles`), import existing `.gpx`/`.fit` courses off your watch, or use Garmin Connect / Explore wireless sync.
 - **Downloads Auto-Import:** Turn on Auto-Import to automatically organize GPX files you export in your browser from any other trail site.
 
@@ -65,6 +66,10 @@ OpenTrails works out of the box with **zero API keys**. If you want to expand **
 If OpenTrails helped you plan a hike, bike ride, or backcountry trip, consider supporting the project on **[GitHub Sponsors](https://github.com/sponsors/craighaymond)** or starring the repository!
 
 ---
+
+## License
+
+Licensed under the [MIT License](LICENSE).
 
 ## Disclaimer
 

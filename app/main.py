@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -602,13 +602,37 @@ async def api_save_edited_trail(trail_id: int, req: SaveEditedTrailRequest) -> d
 
 
 @app.get("/api/trails/{trail_id}/download")
-def api_download_trail(trail_id: int) -> FileResponse:
+def api_download_trail(
+    trail_id: int,
+    fmt: str | None = Query(default=None),
+) -> Response:
+    from app.formats import export_gpx_as_geojson, export_gpx_as_kml
+
     trail = get_trail_by_id(trail_id, include_geojson=False)
     if not trail:
         raise HTTPException(status_code=404, detail="Trail not found")
     path = Path(trail["file_path"])
     if not path.exists():
         raise HTTPException(status_code=404, detail="GPX file missing on disk")
+
+    chosen = (fmt or load_settings().preferred_export_format or "gpx").lower().strip()
+    stem = Path(trail["filename"]).stem
+
+    if chosen == "kml":
+        kml_bytes = export_gpx_as_kml(path.read_bytes(), trail["name"])
+        return Response(
+            content=kml_bytes,
+            media_type="application/vnd.google-earth.kml+xml",
+            headers={"Content-Disposition": f'attachment; filename="{stem}.kml"'},
+        )
+    if chosen == "geojson":
+        gj_bytes = export_gpx_as_geojson(path.read_bytes(), trail["name"])
+        return Response(
+            content=gj_bytes,
+            media_type="application/geo+json",
+            headers={"Content-Disposition": f'attachment; filename="{stem}.geojson"'},
+        )
+
     return FileResponse(
         path=str(path),
         media_type="application/gpx+xml",
@@ -732,10 +756,16 @@ async def api_import_files(
     pool = get_worker_pool()
 
     def _ingest_one(item: tuple[str, bytes]) -> dict[str, Any]:
+        from app.formats import convert_any_to_gpx
+
         fname, content = item
+        try:
+            gpx_bytes, gpx_name = convert_any_to_gpx(content, fname)
+        except Exception as exc:
+            return {"filename": fname, "status": "error", "message": str(exc)}
         res = ingest_gpx_bytes(
-            data=content,
-            original_filename=fname,
+            data=gpx_bytes,
+            original_filename=gpx_name,
             source="upload",
             allow_spatial_duplicate=allow_spatial_duplicate,
             settings=settings,
@@ -803,13 +833,20 @@ async def api_import_url(req: ImportUrlRequest) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Failed to download GPX from URL: {exc}")
 
+    from app.formats import convert_any_to_gpx
+
     fname = Path(fetch_url.split("?")[0]).name or "imported.gpx"
-    if not fname.lower().endswith(".gpx"):
+    if Path(fname).suffix.lower() not in (".gpx", ".kml", ".kmz", ".geojson", ".json", ".fit", ".tcx"):
         fname += ".gpx"
 
+    try:
+        gpx_bytes, gpx_name = convert_any_to_gpx(data, fname)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
     res = ingest_gpx_bytes(
-        data=data,
-        original_filename=fname,
+        data=gpx_bytes,
+        original_filename=gpx_name,
         source=source_tag,
         source_id=source_id,
         source_url=raw_url,

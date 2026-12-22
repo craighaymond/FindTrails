@@ -47,9 +47,9 @@
     <section id="tab-map" class="tab-panel">
       <aside class="sidebar">
         <div class="dropzone" id="dropzone">
-          <input type="file" id="file-input" accept=".gpx" multiple hidden />
-          <strong>Drop .gpx files here</strong> or <button class="link-btn" id="browse-btn" type="button">browse</button>
-          <div class="muted small">Auto-filed to Country / State with deduplication</div>
+          <input type="file" id="file-input" accept=".gpx,.kml,.kmz,.geojson,.json,.fit,.tcx" multiple hidden />
+          <strong>Drop trail files here</strong> or <button class="link-btn" id="browse-btn" type="button">browse</button>
+          <div class="muted small">GPX, KML, KMZ, GeoJSON, FIT, TCX → auto-filed to Country / State</div>
         </div>
 
         <div class="url-import-row">
@@ -433,7 +433,15 @@
               <input type="text" id="set-watch-dir" />
             </div>
             <div class="field">
-              <label for="set-watch-action">When a new .gpx appears in Watched Folder</label>
+              <label for="set-export-fmt">Preferred Export Format (Sticky)</label>
+              <select id="set-export-fmt">
+                <option value="gpx">GPX (.gpx) — Garmin Fenix &amp; Universal</option>
+                <option value="kml">KML (.kml) — Google Earth &amp; CalTopo</option>
+                <option value="geojson">GeoJSON (.geojson) — GIS &amp; Web Maps</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="set-watch-action">When a new trail file appears in Watched Folder</label>
               <select id="set-watch-action">
                 <option value="copy">Copy into Trails Library (keep original in Downloads)</option>
                 <option value="move">Move into Trails Library (clean up Downloads)</option>

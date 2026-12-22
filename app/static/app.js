@@ -510,10 +510,26 @@ function drivingDirectionsUrl(lat, lon) {
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${lat},${lon}`)}`;
 }
 
+function preferredExportFmt() {
+  return (state.currentSettings?.preferred_export_format || "gpx").toLowerCase();
+}
+
+function saveStickyPreference(patch) {
+  if (!state.currentSettings) return;
+  const next = { ...state.currentSettings, ...patch };
+  state.currentSettings = next;
+  api("/api/settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(next),
+  }).catch(() => {});
+}
+
 function showTrailPopup(props, lngLat) {
   const rt = props.route_type || "One-Way";
   const dirLat = props.start_lat ?? lngLat.lat;
   const dirLon = props.start_lon ?? lngLat.lng;
+  const fmt = preferredExportFmt();
   const html = `
     <div class="popup-title">${escapeHtml(props.name)}</div>
     <div class="popup-loc">${escapeHtml(props.country)} / ${escapeHtml(props.state)} • <b>${escapeHtml(rt)}</b></div>
@@ -524,7 +540,7 @@ function showTrailPopup(props, lngLat) {
     </div>
     <div class="popup-actions">
       <button class="btn btn-sm btn-primary" onclick="window.zoomToTrail(${props.id})">Zoom Route</button>
-      <a class="btn btn-sm" href="/api/trails/${props.id}/download" style="text-decoration:none;">↓ GPX</a>
+      <a class="btn btn-sm" href="/api/trails/${props.id}/download?fmt=${fmt}" style="text-decoration:none;">↓ ${fmt.toUpperCase()}</a>
       <button class="btn btn-sm" onclick="window.openSendModal(${props.id})">Send to Device</button>
       <button class="btn btn-sm" onclick="window.openGpxEditor(${props.id})">✏ Edit GPX</button>
       <a class="btn btn-sm" href="${drivingDirectionsUrl(dirLat, dirLon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
@@ -549,6 +565,7 @@ document.querySelectorAll("#basemap-switcher .map-btn").forEach((btn) => {
       }
     });
     updateSatelliteDateBadge(state.map, "sat-date-badge", chosen === "satellite");
+    saveStickyPreference({ default_basemap: chosen });
   });
 });
 
@@ -813,6 +830,7 @@ function renderTrailList() {
           : "↗ —";
       const isDevice = String(t.source || "").startsWith("device");
       const btnCls = isDevice ? "btn-purple" : "btn-primary";
+      const fmt = preferredExportFmt();
       return `
       <div class="trail-item ${isDevice ? "device-trail" : ""} ${state.selectedTrailId === t.id ? "selected" : ""}" data-id="${t.id}">
         <div class="trail-item-title">${escapeHtml(t.name)}</div>
@@ -828,7 +846,7 @@ function renderTrailList() {
           ${t.gpx_date ? `<span class="muted" title="Original GPX date">📅 ${escapeHtml(t.gpx_date)}</span>` : ""}
         </div>
         <div class="trail-item-actions">
-          <a class="btn btn-sm ${isDevice ? "btn-purple" : ""}" href="/api/trails/${t.id}/download" style="text-decoration:none;" onclick="event.stopPropagation()">↓ GPX</a>
+          <a class="btn btn-sm ${isDevice ? "btn-purple" : ""}" href="/api/trails/${t.id}/download?fmt=${fmt}" style="text-decoration:none;" onclick="event.stopPropagation()">↓ ${fmt.toUpperCase()}</a>
           <button class="btn btn-sm ${btnCls}" type="button" onclick="event.stopPropagation(); window.openSendModal(${t.id})">Send</button>
           <button class="btn btn-sm ${isDevice ? "btn-purple" : ""}" type="button" title="Edit GPX copy (2D/3D Topo & Satellite)" onclick="event.stopPropagation(); window.openGpxEditor(${t.id})">✏ Edit</button>
           <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" onclick="event.stopPropagation()">${STEERING_WHEEL_SVG}</a>
@@ -1848,11 +1866,15 @@ document.getElementById("discover-query").addEventListener("keydown", (e) => {
   if (e.key === "Enter") runPrefetch();
 });
 document.getElementById("results-filter").addEventListener("input", renderPrefetchResults);
-document.getElementById("results-group-by").addEventListener("change", () => {
+document.getElementById("results-group-by").addEventListener("change", (e) => {
   state.expandedGroups.clear();
+  saveStickyPreference({ default_group_by: e.target.value });
   renderPrefetchResults();
 });
-document.getElementById("filter-hide-downloaded").addEventListener("change", renderPrefetchResults);
+document.getElementById("filter-hide-downloaded").addEventListener("change", (e) => {
+  saveStickyPreference({ hide_downloaded_default: e.target.checked });
+  renderPrefetchResults();
+});
 
 document.getElementById("btn-select-all").addEventListener("click", () => {
   for (const item of getVisiblePrefetchResults()) {
@@ -2143,6 +2165,7 @@ async function loadSettingsUI() {
   document.getElementById("set-watch-enabled").checked = s.watch_enabled;
   document.getElementById("set-watch-dir").value = s.watch_dir;
   document.getElementById("set-watch-action").value = s.watch_action;
+  document.getElementById("set-export-fmt").value = s.preferred_export_format || "gpx";
   document.getElementById("set-min-delay").value = s.polite_min_delay;
   document.getElementById("set-max-delay").value = s.polite_max_delay;
   document.getElementById("set-max-prefetch").value = s.max_prefetch_results;
@@ -2153,6 +2176,18 @@ async function loadSettingsUI() {
   document.getElementById("set-google-key").value = s.google_api_key || "";
   document.getElementById("set-google-cx").value = s.google_cx || "";
   document.getElementById("set-youtube-key").value = s.youtube_api_key || "";
+
+  // Apply sticky preferences on startup
+  if (s.default_group_by) {
+    document.getElementById("results-group-by").value = s.default_group_by;
+  }
+  if (typeof s.hide_downloaded_default === "boolean") {
+    document.getElementById("filter-hide-downloaded").checked = s.hide_downloaded_default;
+  }
+  if (s.default_basemap && s.default_basemap !== state.currentBasemap) {
+    const bmBtn = document.querySelector(`#basemap-switcher .map-btn[data-layer="${s.default_basemap}"]`);
+    if (bmBtn) bmBtn.click();
+  }
   updateWatcherUI(res.watcher);
 }
 
@@ -2162,6 +2197,10 @@ document.getElementById("btn-save-settings").addEventListener("click", async () 
     watch_enabled: document.getElementById("set-watch-enabled").checked,
     watch_dir: document.getElementById("set-watch-dir").value.trim(),
     watch_action: document.getElementById("set-watch-action").value,
+    preferred_export_format: document.getElementById("set-export-fmt").value,
+    default_basemap: state.currentBasemap || "topo",
+    default_group_by: document.getElementById("results-group-by").value || "location",
+    hide_downloaded_default: document.getElementById("filter-hide-downloaded").checked,
     polite_min_delay: Number(document.getElementById("set-min-delay").value),
     polite_max_delay: Number(document.getElementById("set-max-delay").value),
     max_prefetch_results: Number(document.getElementById("set-max-prefetch").value),
@@ -2179,7 +2218,9 @@ document.getElementById("btn-save-settings").addEventListener("click", async () 
       body: JSON.stringify(payload),
     });
     updateWatcherUI(res.watcher);
+    state.currentSettings = res.settings;
     document.getElementById("discover-max").value = res.settings.max_prefetch_results;
+    renderTrailList();
     toast("Settings saved");
   } catch (err) {
     toast(`Save failed: ${err.message}`, "err");

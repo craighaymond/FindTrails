@@ -11,6 +11,7 @@ from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
 from app.config import AppSettings, load_settings
+from app.formats import SUPPORTED_IMPORT_EXTS, convert_any_to_gpx
 from app.organizer import ingest_gpx_bytes
 
 
@@ -76,7 +77,7 @@ class DownloadsWatcher:
         self._active_dir = None
 
     def schedule_file(self, path: Path) -> None:
-        if path.suffix.lower() != ".gpx":
+        if path.suffix.lower() not in SUPPORTED_IMPORT_EXTS:
             return
         key = str(path.resolve()) if path.exists() else str(path)
         with self._lock:
@@ -106,9 +107,10 @@ class DownloadsWatcher:
             if not data:
                 return
 
+            gpx_bytes, gpx_name = convert_any_to_gpx(data, path.name)
             res = ingest_gpx_bytes(
-                data=data,
-                original_filename=path.name,
+                data=gpx_bytes,
+                original_filename=gpx_name,
                 source="watcher",
                 settings=settings,
             )

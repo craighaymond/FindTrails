@@ -37,6 +37,11 @@ class AppSettings(BaseModel):
     google_api_key: str = ""
     google_cx: str = ""
     youtube_api_key: str = ""
+    # Sticky user preferences persisted across runs
+    preferred_export_format: Literal["gpx", "kml", "geojson"] = "gpx"
+    default_basemap: Literal["topo", "satellite", "osm"] = "topo"
+    default_group_by: Literal["location", "source", "none"] = "location"
+    hide_downloaded_default: bool = True
 
 
 def ensure_directories(settings: AppSettings | None = None) -> None:
