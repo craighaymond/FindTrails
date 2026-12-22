@@ -4372,6 +4372,13 @@ function ensureEditorMap() {
       editorShiftDrag = null;
     });
 
+    const editorCardEl = document.querySelector(".modal-card-editor");
+    if (editorCardEl && typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(() => {
+        if (editorMap) editorMap.resize();
+      }).observe(editorCardEl);
+    }
+
     editorMap.on("moveend", () => {
       const view = document.querySelector("#editor-view-switcher .map-btn.active")?.dataset.view || "";
       updateSatelliteDateBadge(editorMap, "editor-sat-date-badge", view.endsWith("sat"));

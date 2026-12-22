@@ -403,8 +403,14 @@ input:focus, select:focus {
 }
 
 .modal-card-editor {
-  max-width: 1080px;
-  height: min(90vh, 840px);
+  width: 94vw;
+  max-width: 98vw;
+  height: 92vh;
+  max-height: 98vh;
+  min-width: 680px;
+  min-height: 520px;
+  resize: both;
+  overflow: hidden;
   gap: 8px;
 }
 
