@@ -1927,3 +1927,19 @@ input:focus, select:focus {
   color: var(--text);
   white-space: pre-wrap;
 }
+
+.version-corner-badge {
+  position: fixed;
+  left: 10px;
+  bottom: 8px;
+  z-index: 40;
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(148, 163, 184, 0.85);
+  background: rgba(15, 20, 25, 0.72);
+  border: 1px solid rgba(42, 54, 66, 0.75);
+  border-radius: 6px;
+  padding: 2px 7px;
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+}

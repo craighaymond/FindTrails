@@ -4736,6 +4736,8 @@ async function checkAppUpdate(force = false, showFeedback = false) {
     latestUpdateInfo = info;
     const verEl = document.getElementById("app-version-label");
     if (verEl && info.current_version) verEl.textContent = `v${info.current_version}`;
+    const cornerVer = document.getElementById("version-corner-badge");
+    if (cornerVer && info.current_version) cornerVer.textContent = `FindTrails v${info.current_version}`;
 
     const pill = document.getElementById("btn-open-update");
     if (info.update_available) {
