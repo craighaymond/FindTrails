@@ -5253,6 +5253,26 @@ function _canvasToBlob(canvas, mime, quality = 0.92) {
 }
 
 document.getElementById("btn-map-snapshot").addEventListener("click", () => openMapSnapshot("map"));
+document.getElementById("btn-explore-from-map").addEventListener("click", () => {
+  if (!state.map || !state.mapLoaded) return;
+  const c = state.map.getCenter();
+  const z = Math.min(13.8, Math.max(11.5, state.map.getZoom() - 0.5));
+  const exploreTabBtn = document.querySelector('.tab-btn[data-tab="explore"]');
+  if (exploreTabBtn) exploreTabBtn.click();
+  const jumpAndScan = () => {
+    if (!exploreMap) return;
+    exploreMap.resize();
+    exploreMap.jumpTo({ center: [c.lng, c.lat], zoom: z, pitch: 0, bearing: 0 });
+    exploreLastAutoBbox = "";
+    updateExploreScanButton();
+    runExploreScan(false);
+  };
+  if (exploreMapLoaded) {
+    setTimeout(jumpAndScan, 80);
+  } else if (exploreMap) {
+    exploreMap.once("load", () => setTimeout(jumpAndScan, 80));
+  }
+});
 document.getElementById("btn-explore-snapshot").addEventListener("click", () => openMapSnapshot("explore"));
 document.getElementById("btn-close-snapshot").addEventListener("click", () => {
   document.getElementById("snapshot-modal").classList.add("hidden");
