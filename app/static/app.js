@@ -14,6 +14,7 @@ const state = {
   isGlobe: true,
   isTerrain3D: false,
   isBoxZoom: false,
+  isWeatherOn: false,
   map: null,
   mapLoaded: false,
   selectedTrailId: null,
@@ -42,6 +43,72 @@ function escapeHtml(s) {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+}
+
+async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLayerId, sourceId, layerId) {
+  const card = document.getElementById(cardId);
+  if (!targetMap || !loaded) return;
+
+  if (!enabled) {
+    if (card) card.classList.add("hidden");
+    if (targetMap.getLayer(layerId)) targetMap.setLayoutProperty(layerId, "visibility", "none");
+    return;
+  }
+
+  const c = targetMap.getCenter();
+  try {
+    const data = await api(`/api/weather?lat=${c.lat.toFixed(4)}&lon=${c.lng.toFixed(4)}`);
+
+    // Update or add RainViewer radar tile layer below trail lines
+    if (data.radar?.tile_url) {
+      if (!targetMap.getSource(sourceId)) {
+        targetMap.addSource(sourceId, {
+          type: "raster",
+          tiles: [data.radar.tile_url],
+          tileSize: 256,
+          maxzoom: 12,
+          attribution: "Radar © RainViewer",
+        });
+        targetMap.addLayer(
+          {
+            id: layerId,
+            type: "raster",
+            source: sourceId,
+            paint: { "raster-opacity": 0.62 },
+          },
+          beforeLayerId
+        );
+      } else {
+        targetMap.setLayoutProperty(layerId, "visibility", "visible");
+      }
+    }
+
+    if (card && data.current) {
+      const cur = data.current;
+      const daysHtml = (data.daily || [])
+        .map((d, idx) => {
+          const dayLbl = idx === 0 ? "Today" : d.date.slice(5);
+          return `
+            <div class="weather-day">
+              <span class="muted">${escapeHtml(dayLbl)}</span>
+              <span>${d.icon} ${d.max_f ?? "—"}°/${d.min_f ?? "—"}°</span>
+              <span class="muted">💧${d.precip_pct}%</span>
+            </div>
+          `;
+        })
+        .join("");
+
+      card.innerHTML = `
+        <div class="weather-now">
+          <span>${cur.icon} ${cur.temp_f}°F / ${cur.temp_c}°C • ${escapeHtml(cur.label)}</span>
+          <span class="muted small">💨 ${cur.wind_mph} mph</span>
+        </div>
+        <div class="weather-days">${daysHtml}</div>
+        ${data.radar?.time_utc ? `<div class="muted" style="font-size:10px;margin-top:4px;">Live Radar • ${escapeHtml(data.radar.time_utc)}</div>` : ""}
+      `;
+      card.classList.remove("hidden");
+    }
+  } catch {}
 }
 
 function updateSatelliteDateBadge(targetMap, badgeId, isSatelliteActive) {
@@ -393,6 +460,9 @@ function initMap() {
 
     map.on("moveend", () => {
       updateSatelliteDateBadge(map, "sat-date-badge", state.currentBasemap === "satellite");
+      if (state.isWeatherOn) {
+        syncWeatherOverlay(map, state.mapLoaded, true, "weather-card", "trail-lines-casing", "weather-radar", "weather-radar-layer");
+      }
     });
 
     refreshLibrary();
@@ -620,6 +690,20 @@ document.getElementById("btn-terrain").addEventListener("click", (e) => {
 
 document.getElementById("btn-close-terrain-help").addEventListener("click", () => {
   document.getElementById("terrain-help-card").classList.add("hidden");
+});
+
+document.getElementById("btn-weather").addEventListener("click", (e) => {
+  state.isWeatherOn = !state.isWeatherOn;
+  e.target.classList.toggle("active", state.isWeatherOn);
+  syncWeatherOverlay(
+    state.map,
+    state.mapLoaded,
+    state.isWeatherOn,
+    "weather-card",
+    "trail-lines-casing",
+    "weather-radar",
+    "weather-radar-layer"
+  );
 });
 
 /* ==================== LIBRARY & FILTERS ==================== */
@@ -2118,6 +2202,7 @@ let exploreMapLoaded = false;
 let exploreIsGlobe = true;
 let exploreIsTerrain = false;
 let exploreIsBoxZoom = false;
+let exploreIsWeather = false;
 let exploreChip = "all";
 let exploreFeatures = [];
 const exploreSelectedKeys = new Set();
@@ -2512,6 +2597,9 @@ function ensureExploreMap() {
       loadCachedInExploreView();
       const activeLayer = document.querySelector("#explore-basemap-switcher .map-btn.active")?.dataset.layer;
       updateSatelliteDateBadge(exploreMap, "explore-sat-date-badge", activeLayer === "satellite");
+      if (exploreIsWeather) {
+        syncWeatherOverlay(exploreMap, exploreMapLoaded, true, "explore-weather-card", "explore-lines-casing", "explore-radar", "explore-radar-layer");
+      }
     });
     updateExploreScanButton();
     attachExploreBoxZoom(exploreMap);
@@ -2565,6 +2653,20 @@ document.getElementById("btn-explore-terrain").addEventListener("click", (e) => 
       exploreMap.easeTo({ pitch: 0, bearing: 0, duration: 500 });
     }
   }
+});
+
+document.getElementById("btn-explore-weather").addEventListener("click", (e) => {
+  exploreIsWeather = !exploreIsWeather;
+  e.target.classList.toggle("active", exploreIsWeather);
+  syncWeatherOverlay(
+    exploreMap,
+    exploreMapLoaded,
+    exploreIsWeather,
+    "explore-weather-card",
+    "explore-lines-casing",
+    "explore-radar",
+    "explore-radar-layer"
+  );
 });
 
 document.getElementById("btn-explore-select-all").addEventListener("click", () => {

@@ -105,11 +105,13 @@
           <button class="map-btn" id="btn-projection" title="Toggle 3D Globe / Flat Map">3D Globe</button>
           <button class="map-btn" id="btn-terrain" title="Toggle 3D Mountain Terrain & Tilt">3D Terrain</button>
           <button class="map-btn" id="btn-box-zoom" title="Drag a box on the map to zoom into a region (or hold Shift + Drag anytime)">⬚ Box Zoom</button>
+          <button class="map-btn" id="btn-weather" title="Overlay live RainViewer storm radar & Open-Meteo trailhead forecast">🌧 Weather</button>
         </div>
         <div class="map-hint" id="map-hint">
           Spin &amp; zoom the globe (Shift+Drag or Box Zoom to zoom a region) — routes appear as you zoom in.
         </div>
         <div class="sat-date-badge hidden" id="sat-date-badge"></div>
+        <div class="weather-card hidden" id="weather-card"></div>
 
         <!-- 3D TERRAIN NAVIGATION HELP CARD -->
         <div id="terrain-help-card" class="terrain-help-card hidden">
@@ -303,6 +305,7 @@
           <button class="map-btn" id="btn-explore-projection" type="button">3D Globe</button>
           <button class="map-btn" id="btn-explore-terrain" type="button">3D Terrain</button>
           <button class="map-btn" id="btn-explore-box-zoom" type="button" title="Drag a box to zoom into an area">⬚ Box Zoom</button>
+          <button class="map-btn" id="btn-explore-weather" type="button" title="Overlay live storm radar & local forecast">🌧 Weather</button>
         </div>
 
         <div class="explore-top-bar">
@@ -337,6 +340,7 @@
           <span><i class="legend-dot" style="background:#ff6b2b;"></i> In Library</span>
         </div>
         <div class="sat-date-badge hidden" id="explore-sat-date-badge"></div>
+        <div class="weather-card hidden" id="explore-weather-card"></div>
 
         <div class="explore-bottom-bar hidden" id="explore-bottom-bar">
           <span class="small" id="explore-counts">0 trails in view • 0 selected</span>

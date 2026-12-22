@@ -182,6 +182,125 @@ async def api_satellite_date(
     }
 
 
+_WMO_WEATHER = {
+    0: ("☀️", "Clear"),
+    1: ("🌤", "Mostly Clear"),
+    2: ("⛅", "Partly Cloudy"),
+    3: ("☁️", "Overcast"),
+    45: ("🌫", "Fog"),
+    48: ("🌫", "Rime Fog"),
+    51: ("🌦", "Light Drizzle"),
+    53: ("🌦", "Drizzle"),
+    55: ("🌧", "Heavy Drizzle"),
+    61: ("🌧", "Light Rain"),
+    63: ("🌧", "Rain"),
+    65: ("🌧", "Heavy Rain"),
+    71: ("🌨", "Light Snow"),
+    73: ("❄️", "Snow"),
+    75: ("❄️", "Heavy Snow"),
+    77: ("❄️", "Snow Grains"),
+    80: ("🌦", "Rain Showers"),
+    81: ("🌧", "Showers"),
+    82: ("⛈", "Heavy Showers"),
+    85: ("🌨", "Snow Showers"),
+    86: ("❄️", "Heavy Snow Showers"),
+    95: ("⛈", "Thunderstorm"),
+    96: ("⛈", "T-Storm w/ Hail"),
+    99: ("⛈", "Severe T-Storm"),
+}
+
+
+@app.get("/api/weather")
+async def api_weather(lat: float = Query(...), lon: float = Query(...)) -> dict[str, Any]:
+    import asyncio
+    from datetime import datetime, timezone
+    from app.http_client import get_async_client
+
+    client = get_async_client()
+
+    async def _fetch_radar():
+        try:
+            r = await client.get("https://api.rainviewer.com/public/weather-maps.json", timeout=8.0)
+            if r.status_code != 200:
+                return None
+            j = r.json()
+            host = j.get("host") or "https://tilecache.rainviewer.com"
+            past = (j.get("radar") or {}).get("past") or []
+            if not past:
+                return None
+            latest = past[-1]
+            ts = int(latest.get("time") or 0)
+            path = latest.get("path") or ""
+            tile_url = f"{host}{path}/256/{{z}}/{{x}}/{{y}}/2/1_1.png"
+            ts_str = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%H:%M UTC") if ts else ""
+            return {"tile_url": tile_url, "time_utc": ts_str, "timestamp": ts}
+        except Exception:
+            return None
+
+    async def _fetch_forecast():
+        try:
+            r = await client.get(
+                "https://api.open-meteo.com/v1/forecast",
+                params={
+                    "latitude": f"{lat:.4f}",
+                    "longitude": f"{lon:.4f}",
+                    "current": "temperature_2m,wind_speed_10m,weather_code",
+                    "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+                    "temperature_unit": "fahrenheit",
+                    "wind_speed_unit": "mph",
+                    "forecast_days": 3,
+                    "timezone": "auto",
+                },
+                timeout=8.0,
+            )
+            if r.status_code != 200:
+                return None
+            return r.json()
+        except Exception:
+            return None
+
+    radar, fc = await asyncio.gather(_fetch_radar(), _fetch_forecast())
+
+    current_out = None
+    daily_out = []
+    if fc:
+        cur = fc.get("current") or {}
+        if "temperature_2m" in cur:
+            tf = float(cur["temperature_2m"])
+            tc = (tf - 32.0) * 5.0 / 9.0
+            w_mph = float(cur.get("wind_speed_10m") or 0.0)
+            code = int(cur.get("weather_code") or 0)
+            icon, label = _WMO_WEATHER.get(code, ("🌡", "Weather"))
+            current_out = {
+                "temp_f": round(tf),
+                "temp_c": round(tc),
+                "wind_mph": round(w_mph),
+                "wind_kph": round(w_mph * 1.60934),
+                "icon": icon,
+                "label": label,
+            }
+        daily = fc.get("daily") or {}
+        dates = daily.get("time") or []
+        maxs = daily.get("temperature_2m_max") or []
+        mins = daily.get("temperature_2m_min") or []
+        precips = daily.get("precipitation_probability_max") or []
+        codes = daily.get("weather_code") or []
+        for i in range(min(3, len(dates))):
+            code = int(codes[i]) if i < len(codes) and codes[i] is not None else 0
+            icon, _ = _WMO_WEATHER.get(code, ("🌡", ""))
+            daily_out.append(
+                {
+                    "date": dates[i],
+                    "icon": icon,
+                    "max_f": round(float(maxs[i])) if i < len(maxs) and maxs[i] is not None else None,
+                    "min_f": round(float(mins[i])) if i < len(mins) and mins[i] is not None else None,
+                    "precip_pct": int(precips[i]) if i < len(precips) and precips[i] is not None else 0,
+                }
+            )
+
+    return {"radar": radar, "current": current_out, "daily": daily_out}
+
+
 @app.post("/api/shutdown")
 def api_shutdown() -> dict[str, str]:
     import signal
