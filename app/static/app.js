@@ -1152,12 +1152,45 @@ function updateSelectedTrailStyle() {
   }
 }
 
+let selectedTrailCallout = null;
+
+function clearSelectedTrailCallout() {
+  if (selectedTrailCallout) {
+    selectedTrailCallout.remove();
+    selectedTrailCallout = null;
+  }
+}
+
+function showSelectedTrailCallout(trail) {
+  clearSelectedTrailCallout();
+  if (!trail || !state.map || !state.mapLoaded) return;
+  const lat = trail.start_lat ?? ((trail.min_lat + trail.max_lat) / 2);
+  const lon = trail.start_lon ?? ((trail.min_lon + trail.max_lon) / 2);
+  if (lat == null || lon == null) return;
+  const distTxt = trail.distance_km ? fmtDist(trail.distance_km) : "";
+  const elevTxt = trail.elevation_gain_m > 0 ? ` • ↗ ${fmtElev(trail.elevation_gain_m)}` : "";
+  selectedTrailCallout = new maplibregl.Popup({
+    closeButton: true,
+    closeOnClick: false,
+    className: "trail-name-callout",
+    offset: 16,
+    maxWidth: "300px",
+  })
+    .setLngLat([lon, lat])
+    .setHTML(
+      `<div class="trail-name-callout-title">${escapeHtml(trail.name)}</div>` +
+      (distTxt ? `<div class="trail-name-callout-sub">${escapeHtml(distTxt)}${escapeHtml(elevTxt)}</div>` : "")
+    )
+    .addTo(state.map);
+}
+
 window.zoomToTrail = (id) => {
   const t = state.trails.find((x) => x.id === id);
   if (!t || !state.map) return;
   state.selectedTrailId = id;
   renderTrailList();
   updateSelectedTrailStyle();
+  showSelectedTrailCallout(t);
   const bounds = [
     [t.min_lon, t.min_lat],
     [t.max_lon, t.max_lat],
@@ -1520,6 +1553,7 @@ document.getElementById("btn-fit-all").addEventListener("click", () => {
   state.selectedTrailId = null;
   renderTrailList();
   updateSelectedTrailStyle();
+  clearSelectedTrailCallout();
   let minLon = 180, maxLon = -180, minLat = 90, maxLat = -90;
   for (const t of state.trails) {
     minLon = Math.min(minLon, t.min_lon);
@@ -4561,6 +4595,7 @@ document.getElementById("btn-confirm-delete-trail").addEventListener("click", as
       document.getElementById("elev-drawer").classList.add("hidden");
       setMapEndpoints(state.map, state.mapLoaded, "selected-endpoints", null, null);
       updateSelectedTrailStyle();
+      clearSelectedTrailCallout();
     }
     await refreshLibrary();
     toast(`Deleted "${name}"`, "ok");
