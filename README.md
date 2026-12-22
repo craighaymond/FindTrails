@@ -2,6 +2,8 @@
 
 **OpenTrails** is a free, open-source local web app for finding, organizing, editing, and loading GPS hiking, biking, and backcountry trails (`.gpx`) onto your Garmin watch or phone—no subscriptions or paywalls required.
 
+> *Human-conceived, 100% AI-coded — built for the outdoor community, free forever.*
+
 ## What You Can Do
 
 - **Search 9 Open Trail Sources at Once:** Search OpenStreetMap, USGS, U.S. Forest Service (USFS), National Park Service (NPS), BLM Public Lands, RideWithGPS, and Waymarked Trails from one search bar.
