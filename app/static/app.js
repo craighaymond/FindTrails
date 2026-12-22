@@ -91,6 +91,20 @@ function syncPublicLandsOverlay(targetMap, loaded, enabled, legendId, beforeLaye
         toast("Public Lands active — shaded for BLM, USFS, NPS & State land (private/city land is unshaded).", "ok");
       }
     }
+    if (legend && !legend.dataset.dateLoaded) {
+      legend.dataset.dateLoaded = "1";
+      api("/api/layer-date?layer=public_lands")
+        .then((d) => {
+          if (d?.date) {
+            const span = document.createElement("span");
+            span.className = "muted";
+            span.style.marginLeft = "4px";
+            span.textContent = `• BLM ${d.date}`;
+            legend.appendChild(span);
+          }
+        })
+        .catch(() => {});
+    }
   } catch (err) {
     toast(`Public Lands overlay error: ${err.message}`, "err");
   }
@@ -261,8 +275,11 @@ async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLaye
         })
         .join("");
 
-      const radarNote = radarActive && data.radar?.time_utc
-        ? `Live Radar active (${escapeHtml(data.radar.time_utc)}) • clear skies show no echo`
+      const localRadarTime = data.radar?.timestamp
+        ? new Date(data.radar.timestamp * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+        : (data.radar?.time_utc || "");
+      const radarNote = radarActive && localRadarTime
+        ? `Live Radar • ${escapeHtml(localRadarTime)} local (clear skies show no echo)`
         : `Forecast loaded • live radar feed unavailable`;
 
       card.innerHTML = `
@@ -286,31 +303,50 @@ async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLaye
   }
 }
 
-function updateSatelliteDateBadge(targetMap, badgeId, isSatelliteActive) {
+function updateSatelliteDateBadge(targetMap, badgeId, activeLayerOrBool) {
   const badge = document.getElementById(badgeId);
   if (!badge) return;
-  if (!isSatelliteActive || !targetMap) {
+  if (!activeLayerOrBool || !targetMap) {
     badge.classList.add("hidden");
     return;
   }
+  const layer = activeLayerOrBool === true ? "satellite" : String(activeLayerOrBool);
   const zoom = targetMap.getZoom();
-  if (zoom < 7) {
-    badge.textContent = "🛰 Satellite: zoom in for imagery date";
+  const c = targetMap.getCenter();
+
+  if (layer === "satellite") {
+    if (zoom < 7) {
+      badge.textContent = "🛰 Satellite: zoom in for imagery date";
+      badge.classList.remove("hidden");
+      return;
+    }
     badge.classList.remove("hidden");
+    api(`/api/satellite-date?lat=${c.lat.toFixed(4)}&lon=${c.lng.toFixed(4)}&zoom=${zoom.toFixed(1)}`)
+      .then((d) => {
+        if (d && d.date) {
+          const extra = [d.resolution_m ? `${d.resolution_m}m` : "", d.source || ""].filter(Boolean).join(" • ");
+          badge.textContent = `🛰 Imagery: ${d.date}${extra ? ` (${extra})` : ""}`;
+        } else {
+          badge.textContent = "🛰 Imagery date unavailable here";
+        }
+      })
+      .catch(() => {});
     return;
   }
-  const c = targetMap.getCenter();
-  badge.classList.remove("hidden");
-  api(`/api/satellite-date?lat=${c.lat.toFixed(4)}&lon=${c.lng.toFixed(4)}&zoom=${zoom.toFixed(1)}`)
-    .then((d) => {
-      if (d && d.date) {
-        const extra = [d.resolution_m ? `${d.resolution_m}m` : "", d.source || ""].filter(Boolean).join(" • ");
-        badge.textContent = `🛰 Imagery: ${d.date}${extra ? ` (${extra})` : ""}`;
-      } else {
-        badge.textContent = "🛰 Imagery date unavailable here";
-      }
-    })
-    .catch(() => {});
+
+  if (layer === "topo" || layer === "osm") {
+    const label = layer === "topo" ? "Topo" : "Streets";
+    badge.classList.remove("hidden");
+    api(`/api/layer-date?layer=${layer}&lat=${c.lat.toFixed(4)}&lon=${c.lng.toFixed(4)}&zoom=${zoom.toFixed(1)}`)
+      .then((d) => {
+        if (d && d.date) {
+          badge.textContent = `🗺 ${label} tile: ${d.date} • ${d.source}`;
+        } else {
+          badge.textContent = `🗺 ${label}: Live ${d?.source || "OpenStreetMap"}`;
+        }
+      })
+      .catch(() => {});
+  }
 }
 
 function fmtDist(km) {
@@ -662,7 +698,7 @@ function initMap() {
     });
 
     map.on("moveend", () => {
-      updateSatelliteDateBadge(map, "sat-date-badge", state.currentBasemap === "satellite");
+      updateSatelliteDateBadge(map, "sat-date-badge", state.currentBasemap);
       if (state.isWeatherOn) {
         syncWeatherOverlay(map, state.mapLoaded, true, "weather-card", "trail-lines-casing", "weather-radar", "weather-radar-layer");
       }
@@ -770,7 +806,7 @@ document.querySelectorAll("#basemap-switcher .map-btn").forEach((btn) => {
         state.map.setLayoutProperty(`layer-${name}`, "visibility", name === chosen ? "visible" : "none");
       }
     });
-    updateSatelliteDateBadge(state.map, "sat-date-badge", chosen === "satellite");
+    updateSatelliteDateBadge(state.map, "sat-date-badge", chosen);
     saveStickyPreference({ default_basemap: chosen });
   });
 });
@@ -3295,8 +3331,8 @@ function ensureExploreMap() {
       updateExploreScanButton();
       loadCachedInExploreView();
       scheduleExploreAutoScan();
-      const activeLayer = document.querySelector("#explore-basemap-switcher .map-btn.active")?.dataset.layer;
-      updateSatelliteDateBadge(exploreMap, "explore-sat-date-badge", activeLayer === "satellite");
+      const activeLayer = document.querySelector("#explore-basemap-switcher .map-btn.active")?.dataset.layer || "topo";
+      updateSatelliteDateBadge(exploreMap, "explore-sat-date-badge", activeLayer);
       if (exploreIsWeather) {
         syncWeatherOverlay(exploreMap, exploreMapLoaded, true, "explore-weather-card", "explore-lines-casing", "explore-radar", "explore-radar-layer");
       }
@@ -3332,7 +3368,7 @@ document.querySelectorAll("#explore-basemap-switcher .map-btn").forEach((btn) =>
         exploreMap.setLayoutProperty(`e-${name}`, "visibility", name === chosen ? "visible" : "none");
       }
     });
-    updateSatelliteDateBadge(exploreMap, "explore-sat-date-badge", chosen === "satellite");
+    updateSatelliteDateBadge(exploreMap, "explore-sat-date-badge", chosen);
   });
 });
 

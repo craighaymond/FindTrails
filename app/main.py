@@ -203,6 +203,87 @@ async def api_satellite_date(
     }
 
 
+_LAYER_DATE_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+
+
+@app.get("/api/layer-date")
+async def api_layer_date(
+    layer: str = Query(...),
+    lat: float = Query(default=39.5),
+    lon: float = Query(default=-98.5),
+    zoom: float = Query(default=12.0),
+) -> dict[str, Any]:
+    import math
+    import re
+    import time
+    from email.utils import parsedate_to_datetime
+    from app.http_client import get_async_client
+
+    now = time.monotonic()
+    client = get_async_client()
+
+    if layer == "public_lands":
+        key = ("public_lands",)
+        cached = _LAYER_DATE_CACHE.get(key)
+        if cached and (now - cached[0]) < 86400.0:
+            return cached[1]
+        out: dict[str, Any] = {"layer": "public_lands", "date": None, "source": "BLM SMA"}
+        try:
+            r = await client.get(
+                "https://gis.blm.gov/arcgis/rest/services/lands/BLM_Natl_SMA_Cached_with_PriUnk/MapServer?f=pjson",
+                timeout=6.0,
+            )
+            if r.status_code == 200:
+                meta = r.json()
+                blob = " ".join(
+                    str(meta.get(k) or "") for k in ("description", "serviceDescription", "copyrightText")
+                ) + " " + str(meta.get("documentInfo") or "")
+                m = re.search(r"\b(20\d{2}[-/]\d{2}[-/]\d{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+20\d{2}|20\d{2})\b", blob, re.I)
+                if m:
+                    out["date"] = m.group(1)
+                elif r.headers.get("last-modified"):
+                    dt = parsedate_to_datetime(r.headers["last-modified"])
+                    out["date"] = dt.strftime("%Y-%m-%d")
+        except Exception:
+            pass
+        _LAYER_DATE_CACHE[key] = (now, out)
+        return out
+
+    if layer in ("topo", "osm"):
+        z = max(1, min(15 if layer == "topo" else 17, int(round(zoom))))
+        lat_c = max(-85.0, min(85.0, lat))
+        n = 2**z
+        x = int((lon + 180.0) / 360.0 * n) % n
+        lat_rad = math.radians(lat_c)
+        y = int((1.0 - math.log(math.tan(lat_rad) + 1.0 / math.cos(lat_rad)) / math.pi) / 2.0 * n)
+        y = max(0, min(n - 1, y))
+
+        key = (layer, z, x, y)
+        cached = _LAYER_DATE_CACHE.get(key)
+        if cached and (now - cached[0]) < 600.0:
+            return cached[1]
+
+        url = (
+            f"https://tile.opentopomap.org/{z}/{x}/{y}.png"
+            if layer == "topo"
+            else f"https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+        )
+        src_name = "OpenTopoMap / OSM" if layer == "topo" else "OpenStreetMap"
+        out = {"layer": layer, "date": None, "source": src_name}
+        try:
+            r = await client.head(url, timeout=4.0)
+            lm = r.headers.get("last-modified")
+            if lm:
+                dt = parsedate_to_datetime(lm)
+                out["date"] = dt.strftime("%Y-%m-%d")
+        except Exception:
+            pass
+        _LAYER_DATE_CACHE[key] = (now, out)
+        return out
+
+    return {"layer": layer, "date": None, "source": ""}
+
+
 _WMO_WEATHER = {
     0: ("☀️", "Clear"),
     1: ("🌤", "Mostly Clear"),
