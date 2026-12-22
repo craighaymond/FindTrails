@@ -547,6 +547,11 @@ function initMap() {
       hoverPopup.remove();
       const f = e.features?.[0];
       if (!f) return;
+      if (f.properties?.id != null) {
+        state.selectedTrailId = Number(f.properties.id);
+        renderTrailList();
+        updateSelectedTrailStyle();
+      }
       showTrailPopup(f.properties, e.lngLat);
     };
     map.on("click", "unclustered-point", openPopupForFeature);
@@ -893,6 +898,7 @@ async function refreshLibrary() {
     if (state.map && state.mapLoaded) {
       state.map.getSource("trail-points").setData(geoRes.points);
       state.map.getSource("trail-lines").setData(geoRes.lines);
+      updateSelectedTrailStyle();
     }
   } catch (err) {
     toast(`Failed to load library: ${err.message}`, "err");
@@ -1001,11 +1007,59 @@ function renderTrailList() {
   });
 }
 
+function updateSelectedTrailStyle() {
+  if (!state.map || !state.mapLoaded) return;
+  if (!state.map.getLayer("trail-lines-layer") || !state.map.getLayer("trail-lines-casing")) return;
+  const sid = state.selectedTrailId;
+
+  if (sid == null) {
+    // Overview mode (no trail selected): all trails normal visibility
+    state.map.setLayoutProperty("trail-lines-casing", "line-sort-key", 0);
+    state.map.setLayoutProperty("trail-lines-layer", "line-sort-key", 0);
+    state.map.setPaintProperty("trail-lines-casing", "line-width", ["interpolate", ["linear"], ["zoom"], 6, 3.5, 13, 6.5]);
+    state.map.setPaintProperty("trail-lines-casing", "line-opacity", 0.75);
+    state.map.setPaintProperty("trail-lines-layer", "line-color", [
+      "case",
+      ["==", ["slice", ["coalesce", ["get", "source"], ""], 0, 6], "device"],
+      "#a855f7",
+      "#ff6b2b",
+    ]);
+    state.map.setPaintProperty("trail-lines-layer", "line-width", ["interpolate", ["linear"], ["zoom"], 6, 2, 13, 4]);
+    state.map.setPaintProperty("trail-lines-layer", "line-opacity", 0.95);
+    return;
+  }
+
+  // A specific trail is selected: keep it bold & bright on top; dim other trails to subtle steel-blue
+  const isSel = ["==", ["get", "id"], sid];
+  const isDev = ["==", ["slice", ["coalesce", ["get", "source"], ""], 0, 6], "device"];
+  state.map.setLayoutProperty("trail-lines-casing", "line-sort-key", ["case", isSel, 10, 0]);
+  state.map.setLayoutProperty("trail-lines-layer", "line-sort-key", ["case", isSel, 10, 0]);
+  state.map.setPaintProperty("trail-lines-casing", "line-width", [
+    "interpolate", ["linear"], ["zoom"],
+    6, ["case", isSel, 4.5, 2.5],
+    13, ["case", isSel, 7.5, 4.0],
+  ]);
+  state.map.setPaintProperty("trail-lines-casing", "line-opacity", ["case", isSel, 0.85, 0.35]);
+  state.map.setPaintProperty("trail-lines-layer", "line-color", [
+    "case",
+    isSel, ["case", isDev, "#a855f7", "#ff6b2b"],
+    isDev, "#8b7ab8",
+    "#4f83b8",
+  ]);
+  state.map.setPaintProperty("trail-lines-layer", "line-width", [
+    "interpolate", ["linear"], ["zoom"],
+    6, ["case", isSel, 2.8, 1.5],
+    13, ["case", isSel, 4.8, 2.6],
+  ]);
+  state.map.setPaintProperty("trail-lines-layer", "line-opacity", ["case", isSel, 1.0, 0.62]);
+}
+
 window.zoomToTrail = (id) => {
   const t = state.trails.find((x) => x.id === id);
   if (!t || !state.map) return;
   state.selectedTrailId = id;
   renderTrailList();
+  updateSelectedTrailStyle();
   const bounds = [
     [t.min_lon, t.min_lat],
     [t.max_lon, t.max_lat],
@@ -1299,6 +1353,9 @@ document.getElementById("btn-enrich-all").addEventListener("click", async (e) =>
 
 document.getElementById("btn-fit-all").addEventListener("click", () => {
   if (!state.trails.length || !state.map) return;
+  state.selectedTrailId = null;
+  renderTrailList();
+  updateSelectedTrailStyle();
   let minLon = 180, maxLon = -180, minLat = 90, maxLat = -90;
   for (const t of state.trails) {
     minLon = Math.min(minLon, t.min_lon);
@@ -4155,7 +4212,8 @@ document.getElementById("btn-confirm-delete-trail").addEventListener("click", as
     if (state.selectedTrailId === id) {
       state.selectedTrailId = null;
       document.getElementById("elev-drawer").classList.add("hidden");
-      setMapEndpoints(state.map, state.mapLoaded, "trail-endpoints", null, null);
+      setMapEndpoints(state.map, state.mapLoaded, "selected-endpoints", null, null);
+      updateSelectedTrailStyle();
     }
     await refreshLibrary();
     toast(`Deleted "${name}"`, "ok");
