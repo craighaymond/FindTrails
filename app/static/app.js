@@ -366,6 +366,7 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
 function initMap() {
   const style = {
     version: 8,
+    glyphs: "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
     projection: { type: "globe" },
     sources: {
       topo: {
@@ -2868,6 +2869,7 @@ function ensureExploreMap() {
     preserveDrawingBuffer: true,
     style: {
       version: 8,
+      glyphs: "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
       projection: { type: "globe" },
       sources: {
         topo: {
