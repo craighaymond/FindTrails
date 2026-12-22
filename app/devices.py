@@ -47,18 +47,35 @@ def detect_usb_gps_devices() -> list[dict[str, Any]]:
     elif sys.platform == "darwin":
         vols = Path("/Volumes")
         if vols.exists():
-            candidate_roots.extend(p for p in vols.iterdir() if p.is_dir())
+            try:
+                for p in vols.iterdir():
+                    try:
+                        if p.is_dir():
+                            candidate_roots.append(p)
+                    except OSError:
+                        continue
+            except OSError:
+                pass
     else:
         for base in (Path("/media"), Path("/run/media"), Path("/mnt")):
             if base.exists():
-                for child in base.rglob("*"):
-                    if child.is_dir() and (child / "GARMIN").exists():
-                        candidate_roots.append(child)
+                try:
+                    for child in base.rglob("*"):
+                        try:
+                            if child.is_dir() and (child / "GARMIN").exists():
+                                candidate_roots.append(child)
+                        except OSError:
+                            continue
+                except OSError:
+                    pass
 
     for root in candidate_roots:
         for garmin_name in ("GARMIN", "Garmin"):
             garmin_dir = root / garmin_name
-            if not garmin_dir.exists() or not garmin_dir.is_dir():
+            try:
+                if not garmin_dir.exists() or not garmin_dir.is_dir():
+                    continue
+            except OSError:
                 continue
 
             new_files = garmin_dir / "NewFiles"
