@@ -8,6 +8,7 @@ from typing import Any
 import gpxpy.gpx
 import httpx
 
+from app.http_client import get_async_client
 from app.sources.base import USER_AGENT, SearchResult, SourceAdapter, meaningful_terms, strip_stopwords
 
 _ORIGIN_SHIFT = 20037508.342789244
@@ -65,79 +66,71 @@ class WaymarkedAdapter(SourceAdapter):
         page_size = 50
         max_pages = max(1, math.ceil(max_results / page_size))
 
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=20.0,
-            follow_redirects=True,
-        ) as client:
-            while page <= max_pages and len(results) < max_results:
-                resp = await client.get(
-                    f"{self.website}/api/v1/list/search",
-                    params={"query": q, "limit": page_size, "page": page},
-                )
-                resp.raise_for_status()
-                payload = resp.json()
-                batch = payload.get("results") or []
-                if not batch:
-                    break
+        client = get_async_client()  # shared keep-alive client
+        while page <= max_pages and len(results) < max_results:
+            resp = await client.get(
+                f"{self.website}/api/v1/list/search",
+                params={"query": q, "limit": page_size, "page": page},
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            batch = payload.get("results") or []
+            if not batch:
+                break
 
-                new_in_page = 0
-                for item in batch:
-                    if item.get("type") != "relation":
+            new_in_page = 0
+            for item in batch:
+                if item.get("type") != "relation":
+                    continue
+                rid = str(item.get("id", "")).strip()
+                if not rid or rid in seen_ids:
+                    continue
+                seen_ids.add(rid)
+                new_in_page += 1
+
+                name = (item.get("name") or item.get("ref") or f"OSM Route {rid}").strip()
+                itinerary = (item.get("itinerary") or "").strip()
+
+                # Drop noisy Waymarked prefix hits that don't actually match any meaningful keyword
+                if terms:
+                    hay = f"{name} {itinerary}".lower()
+                    if not any(t in hay for t in terms):
                         continue
-                    rid = str(item.get("id", "")).strip()
-                    if not rid or rid in seen_ids:
-                        continue
-                    seen_ids.add(rid)
-                    new_in_page += 1
 
-                    name = (item.get("name") or item.get("ref") or f"OSM Route {rid}").strip()
-                    itinerary = (item.get("itinerary") or "").strip()
+                ref = (item.get("ref") or "").strip()
+                group = (item.get("group") or "").strip()
+                category_parts = [p for p in (group, f"Ref {ref}" if ref else "") if p]
 
-                    # Drop noisy Waymarked prefix hits that don't actually match any meaningful keyword
-                    if terms:
-                        hay = f"{name} {itinerary}".lower()
-                        if not any(t in hay for t in terms):
-                            continue
-
-                    ref = (item.get("ref") or "").strip()
-                    group = (item.get("group") or "").strip()
-                    category_parts = [p for p in (group, f"Ref {ref}" if ref else "") if p]
-
-                    results.append(
-                        SearchResult(
-                            source=self.source_id,
-                            source_id=rid,
-                            name=name,
-                            region=itinerary,
-                            distance_km=None,
-                            elevation_gain_m=None,
-                            category=" • ".join(category_parts) or self.theme.upper(),
-                            url=f"{self.website}/#route?id={rid}",
-                        )
+                results.append(
+                    SearchResult(
+                        source=self.source_id,
+                        source_id=rid,
+                        name=name,
+                        region=itinerary,
+                        distance_km=None,
+                        elevation_gain_m=None,
+                        category=" • ".join(category_parts) or self.theme.upper(),
+                        url=f"{self.website}/#route?id={rid}",
                     )
-                    if len(results) >= max_results:
-                        break
-
-                if len(batch) < page_size or new_in_page == 0:
+                )
+                if len(results) >= max_results:
                     break
 
-                page += 1
-                # Polite pause between pagination pages
-                await asyncio.sleep(random.uniform(0.35, 0.75))
+            if len(batch) < page_size or new_in_page == 0:
+                break
+
+            page += 1
+            # Polite pause between pagination pages
+            await asyncio.sleep(random.uniform(0.35, 0.75))
 
         return results
 
     async def download_gpx(self, item_id: str, fallback_name: str = "Trail") -> tuple[bytes, str]:
         url = f"{self.website}/api/v1/details/relation/{item_id}"
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=30.0,
-            follow_redirects=True,
-        ) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            data = resp.json()
+        client = get_async_client()  # shared keep-alive client
+        resp = await client.get(url)
+        resp.raise_for_status()
+        data = resp.json()
 
         name = (data.get("name") or fallback_name or f"OSM Route {item_id}").strip()
         segments: list[list[tuple[float, float]]] = []
@@ -147,21 +140,17 @@ class WaymarkedAdapter(SourceAdapter):
         if not segments:
             subroutes = data.get("subroutes") or []
             if subroutes:
-                async with httpx.AsyncClient(
-                    headers={"User-Agent": USER_AGENT},
-                    timeout=30.0,
-                    follow_redirects=True,
-                ) as client:
-                    for sub in subroutes[:15]:
-                        sub_id = sub.get("id")
-                        if not sub_id:
-                            continue
-                        await asyncio.sleep(random.uniform(0.4, 0.9))
-                        sresp = await client.get(
-                            f"{self.website}/api/v1/details/relation/{sub_id}"
-                        )
-                        if sresp.status_code == 200:
-                            _extract_linestrings(sresp.json().get("route") or {}, segments)
+                client = get_async_client()  # shared keep-alive client
+                for sub in subroutes[:15]:
+                    sub_id = sub.get("id")
+                    if not sub_id:
+                        continue
+                    await asyncio.sleep(random.uniform(0.4, 0.9))
+                    sresp = await client.get(
+                        f"{self.website}/api/v1/details/relation/{sub_id}"
+                    )
+                    if sresp.status_code == 200:
+                        _extract_linestrings(sresp.json().get("route") or {}, segments)
 
         if not segments:
             raise ValueError(f"No route geometry available for Waymarked relation {item_id}.")
