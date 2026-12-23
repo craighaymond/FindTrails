@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -240,6 +241,14 @@ $garmin = $st.GetFolder.Items() | Where-Object { $_.Name -ieq $env:FT_MTP_GARMIN
 if (-not $garmin) { throw "GARMIN folder not found on device." }
 $dest = $garmin.GetFolder.Items() | Where-Object { $_.Name -ieq $env:FT_MTP_SUB -and $_.IsFolder } | Select-Object -First 1
 if (-not $dest) { throw "Target folder '$($env:FT_MTP_SUB)' not found on device." }
+$fname0 = [System.IO.Path]::GetFileName($env:FT_MTP_SRC)
+$existing = $dest.GetFolder.Items() | Where-Object { $_.Name -ieq $fname0 } | Select-Object -First 1
+if ($existing) {
+  $bakName = $fname0 + '.bak'
+  $bakExisting = $dest.GetFolder.Items() | Where-Object { $_.Name -ieq $bakName } | Select-Object -First 1
+  if ($bakExisting) { throw "A backup '$bakName' already exists on the device; refusing to overwrite '$fname0'." }
+  $existing.Name = $bakName
+}
 $dest.GetFolder.CopyHere($env:FT_MTP_SRC, 0x14)
 $fname = [System.IO.Path]::GetFileName($env:FT_MTP_SRC)
 for ($i = 0; $i -lt 30; $i++) {
@@ -263,23 +272,153 @@ Write-Output 'OK'
     return Path(f"{dev_name}/{storage_name}/{garmin_name}/{sub_name}/{gpx_path.name}")
 
 
+
+# ---------------------------------------------------------------------------
+# Device path trust boundary.
+#
+# Filesystem device access is restricted to (a) detected Garmin device
+# mounts and (b) folders the user explicitly typed into the device-sync
+# dialog and scanned ("confirmed" roots, remembered for this server run).
+# Arbitrary paths in import/send requests are rejected, as is traversal
+# outside those roots. Overwrites never happen silently: an identical file
+# is left as-is and a differing same-named file is backed up first.
+# ---------------------------------------------------------------------------
+
+_CONFIRMED_ROOTS: set[Path] = set()
+_CONFIRMED_LOCK = threading.Lock()
+_DEVICE_FILE_EXTS = {".gpx", ".fit", ".tcx"}
+_MTP_FOLDERS = {"activity", "activities", "courses", "gpx", "newfiles"}
+MAX_DEVICE_FILE_BYTES = 50 * 1024 * 1024
+
+
+def confirm_device_root(root_dir: str) -> Path:
+    """Register a user-typed custom device folder after sanity checks."""
+    root = Path(root_dir.strip()).expanduser()
+    if not root.exists() or not root.is_dir():
+        raise ValueError(f"Folder not found: {root_dir}")
+    resolved = root.resolve()
+    if resolved.parent == resolved:
+        raise ValueError("Please choose a specific Garmin/GPX folder, not a whole drive root.")
+    if resolved == Path.home().resolve():
+        raise ValueError("Please choose a specific Garmin/GPX folder, not your home folder.")
+    with _CONFIRMED_LOCK:
+        _CONFIRMED_ROOTS.add(resolved)
+    return resolved
+
+
+def _allowed_fs_roots() -> list[Path]:
+    roots: list[Path] = []
+    for d in detect_usb_gps_devices():
+        drive = str(d.get("drive") or "")
+        if drive and not drive.startswith(_MTP_PREFIX):
+            try:
+                roots.append(Path(drive).resolve())
+            except OSError:
+                pass
+    with _CONFIRMED_LOCK:
+        roots.extend(sorted(_CONFIRMED_ROOTS))
+    return roots
+
+
+def _is_within(path: Path, roots: list[Path]) -> bool:
+    for root in roots:
+        try:
+            path.resolve().relative_to(root)
+            return True
+        except (ValueError, OSError):
+            continue
+    return False
+
+
+def validate_device_file_path(file_path_str: str) -> Path:
+    """A filesystem device-import path must live under an allowed root."""
+    fp = Path(file_path_str)
+    if fp.suffix.lower() not in _DEVICE_FILE_EXTS:
+        raise ValueError(f"Only .gpx/.fit/.tcx device files can be imported: {fp.name}")
+    if not fp.exists() or not fp.is_file():
+        raise FileNotFoundError(f"File not found on device: {fp.name}")
+    if not _is_within(fp, _allowed_fs_roots()):
+        raise PermissionError(
+            "That file is not on a detected Garmin device or in a folder you "
+            "scanned in the device dialog. Scan the folder first, then import."
+        )
+    if fp.stat().st_size > MAX_DEVICE_FILE_BYTES:
+        raise ValueError(f"Device file is too large to import: {fp.name}")
+    return fp
+
+
+def validate_device_target_dir(target_dir: str) -> str:
+    """A send target must be a detected device target or inside a confirmed root."""
+    if target_dir.startswith(_MTP_PREFIX):
+        parts = target_dir[len(_MTP_PREFIX):].split("|")
+        if len(parts) < 4 or parts[3].lower() not in _MTP_FOLDERS:
+            raise ValueError("Invalid Garmin MTP target folder.")
+        detected = {
+            str(d.get("target_dir"))
+            for d in detect_usb_gps_devices()
+            if str(d.get("target_dir", "")).startswith(_MTP_PREFIX)
+        }
+        if target_dir not in detected:
+            raise PermissionError(
+                "That MTP target is not a currently detected Garmin device."
+            )
+        return target_dir
+    dest = Path(target_dir)
+    detected_targets = {
+        str(Path(str(d["target_dir"])).resolve())
+        for d in detect_usb_gps_devices()
+        if d.get("target_dir") and not str(d["target_dir"]).startswith(_MTP_PREFIX)
+    }
+    try:
+        resolved = dest.resolve()
+    except OSError:
+        resolved = dest
+    if str(resolved) in detected_targets:
+        return str(dest)
+    # Inside a confirmed custom folder (e.g. its GARMIN/NewFiles subfolder).
+    # The folder itself may not exist yet (NewFiles creation), so check the
+    # resolved path against confirmed roots without requiring existence.
+    with _CONFIRMED_LOCK:
+        confirmed = sorted(_CONFIRMED_ROOTS)
+    for root in confirmed:
+        try:
+            rel = resolved.relative_to(root)
+        except ValueError:
+            continue
+        if len(rel.parts) <= 2:  # root, root/NewFiles, root/GARMIN/NewFiles
+            return str(dest)
+    raise PermissionError(
+        "That destination is not a detected Garmin device or a folder you "
+        "scanned in the device dialog. Scan the device/folder first, then send."
+    )
+
+
+def _validate_mtp_file_ref(file_path_str: str) -> tuple[str, str, str, str, str]:
+    parts = file_path_str[len(_MTP_PREFIX):].split("|")
+    if len(parts) < 5:
+        raise ValueError("Invalid MTP file reference.")
+    dev_name, storage_name, garmin_name, folder_name, filename = parts[:5]
+    if folder_name.lower() not in _MTP_FOLDERS:
+        raise ValueError("MTP imports are limited to Garmin Activity/Courses/GPX/NewFiles folders.")
+    if Path(filename).suffix.lower() not in _DEVICE_FILE_EXTS or Path(filename).name != filename:
+        raise ValueError(f"Only .gpx/.fit/.tcx device files can be imported: {filename}")
+    detected = {
+        (str(d.get("name")), str(d.get("drive", "")).split("|")[-1])
+        for d in detect_usb_gps_devices()
+        if str(d.get("drive", "")).startswith(_MTP_PREFIX)
+    }
+    if detected and (dev_name, storage_name) not in detected:
+        raise PermissionError("That MTP device is not currently detected.")
+    return dev_name, storage_name, garmin_name, folder_name, filename
+
 def read_device_file_bytes(file_path_str: str) -> tuple[bytes, str]:
     """Read a trail file from either a standard filesystem path or a Windows MTP device."""
     if not file_path_str.startswith(_MTP_PREFIX):
-        fp = Path(file_path_str)
-        if not fp.exists() or not fp.is_file():
-            raise FileNotFoundError(f"File not found on device: {fp.name}")
+        fp = validate_device_file_path(file_path_str)
         return fp.read_bytes(), fp.name
 
-    parts = file_path_str[len(_MTP_PREFIX):].split("|")
-    if len(parts) < 5:
-        raise ValueError(f"Invalid MTP file reference: {file_path_str}")
-    dev_name, storage_name, garmin_name, folder_name, filename = (
-        parts[0],
-        parts[1],
-        parts[2],
-        parts[3],
-        parts[4],
+    dev_name, storage_name, garmin_name, folder_name, filename = _validate_mtp_file_ref(
+        file_path_str
     )
     with tempfile.TemporaryDirectory(prefix="findtrails_mtp_") as tmpdir:
         ps = r"""
@@ -434,11 +573,25 @@ def detect_usb_gps_devices() -> list[dict[str, Any]]:
 
 
 def copy_gpx_to_device(gpx_path: Path, target_dir: str) -> Path:
+    target_dir = validate_device_target_dir(target_dir)
     if target_dir.startswith(_MTP_PREFIX):
         return _copy_to_windows_mtp(gpx_path, target_dir)
     dest_dir = Path(target_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    dest_file = dest_dir / gpx_path.name
+    dest_file = dest_dir / Path(gpx_path.name).name
+    if dest_file.exists():
+        same = hashlib.sha256(dest_file.read_bytes()).digest() == hashlib.sha256(
+            Path(gpx_path).read_bytes()
+        ).digest()
+        if same:
+            return dest_file  # already on device; nothing to do
+        # Never silently overwrite: keep the existing file as a backup.
+        backup = dest_file.with_name(dest_file.name + ".bak")
+        counter = 2
+        while backup.exists():
+            backup = dest_file.with_name(f"{dest_file.name}.bak{counter}")
+            counter += 1
+        dest_file.replace(backup)
     shutil.copy2(str(gpx_path), str(dest_file))
     return dest_file
 
@@ -540,9 +693,10 @@ def scan_device_trails(root_dir: str | None = None) -> dict[str, Any]:
     seen_paths: set[str] = set()
 
     if root_dir and root_dir.strip():
-        custom = Path(root_dir.strip())
-        if custom.exists() and custom.is_dir():
-            roots_to_scan.append(("Custom Folder", custom))
+        # Explicitly typed by the user in the device dialog: confirm + remember
+        # it so subsequent import/send calls may use paths under it.
+        custom = confirm_device_root(root_dir)
+        roots_to_scan.append(("Custom Folder", custom))
     else:
         for d in devices:
             if str(d.get("drive", "")).startswith(_MTP_PREFIX):
