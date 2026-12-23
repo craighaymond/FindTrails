@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 from pathlib import Path
 import threading
 from typing import Any
@@ -10,6 +11,8 @@ _INGEST_DB_LOCK = threading.Lock()
 from app.config import AppSettings, load_settings
 from app.database import (
     delete_trail_record,
+    get_known_sha256s,
+    get_trail_file_index,
     get_spatial_candidates,
     get_trail_by_id,
     get_trail_by_sha256,
@@ -215,8 +218,20 @@ def _parse_local_file(gpx_file: Path) -> tuple[Path, Any, tuple[str, str]] | Non
         return None
 
 
+def _hash_local_file(gpx_file: Path) -> tuple[Path, str | None]:
+    try:
+        return gpx_file, hashlib.sha256(gpx_file.read_bytes()).hexdigest()
+    except Exception:
+        return gpx_file, None
+
+
 def scan_library_folder(settings: AppSettings | None = None) -> dict[str, int]:
-    """Index any .gpx files already present in the configured trails folder using the bounded thread pool."""
+    """Index any .gpx files already present in the configured trails folder using the bounded thread pool.
+
+    Change detection first: files whose SHA-256 already matches the DB row
+    for that path (or any known trail) are skipped without GPX parsing or
+    reverse geocoding, so an unchanged rescan is hash-only.
+    """
     cfg = settings or load_settings()
     root = Path(cfg.trails_dir)
     root.mkdir(parents=True, exist_ok=True)
@@ -226,13 +241,27 @@ def scan_library_folder(settings: AppSettings | None = None) -> dict[str, int]:
     if not gpx_files:
         return counts
 
+    file_index = get_trail_file_index()
+    known_shas = get_known_sha256s()
     pool = get_worker_pool()
-    for item in pool.map(_parse_local_file, gpx_files):
+
+    to_parse: list[Path] = []
+    for gpx_file, sha in pool.map(_hash_local_file, gpx_files):
+        if sha is None:
+            counts["error"] += 1
+            continue
+        existing = file_index.get(str(gpx_file))
+        if (existing and existing["sha256"] == sha) or sha in known_shas:
+            counts["duplicate_exact"] += 1
+            continue
+        to_parse.append(gpx_file)
+
+    for item in pool.map(_parse_local_file, to_parse):
         if item is None:
             counts["error"] += 1
             continue
         gpx_file, parsed, (country, state) = item
-        if get_trail_by_sha256(parsed.sha256):
+        if parsed.sha256 in known_shas or get_trail_by_sha256(parsed.sha256):
             counts["duplicate_exact"] += 1
             continue
 
@@ -266,6 +295,7 @@ def scan_library_folder(settings: AppSettings | None = None) -> dict[str, int]:
         }
         try:
             insert_trail(record)
+            known_shas.add(parsed.sha256)
             counts["imported"] += 1
         except Exception:
             counts["error"] += 1
@@ -287,12 +317,32 @@ def delete_trail(trail_id: int, delete_file: bool = True) -> bool:
     return True
 
 
-def _enrich_single_trail(t: dict[str, Any]) -> tuple[int, Any, bool] | None:
+# SHAs already DEM-checked this process (flat trails stay gain=loss=0, so
+# without this every library enrich re-asks the DEM for them).
+_ENRICH_ATTEMPTED_SHAS: set[str] = set()
+_ENRICH_ATTEMPTED_LOCK = threading.Lock()
+
+
+def _enrich_single_trail(
+    t: dict[str, Any], force: bool = False
+) -> tuple[int, Any, bool] | None:
     path = Path(t["file_path"])
     if not path.exists():
         return None
     try:
         data = path.read_bytes()
+        file_sha = hashlib.sha256(data).hexdigest()
+        if not force and file_sha == t.get("sha256"):
+            has_elevation = float(t.get("elevation_gain_m") or 0) > 0 or float(
+                t.get("elevation_loss_m") or 0
+            ) > 0
+            if has_elevation:
+                # DB stats already reflect this exact file; re-parsing would
+                # reproduce them. Sentinel parsed=None means "unchanged".
+                return (t["id"], None, False)
+            with _ENRICH_ATTEMPTED_LOCK:
+                if file_sha in _ENRICH_ATTEMPTED_SHAS:
+                    return (t["id"], None, False)
         parsed = parse_gpx_bytes(data, fallback_name=path.name, override_name=t["name"])
         did_ele = False
         if parsed.elevation_gain_m == 0.0 and parsed.elevation_loss_m == 0.0:
@@ -310,6 +360,11 @@ def _enrich_single_trail(t: dict[str, Any]) -> tuple[int, Any, bool] | None:
                     )
                 atomic_replace_with_backup(path, new_data)
                 parsed = new_parsed
+        with _ENRICH_ATTEMPTED_LOCK:
+            if len(_ENRICH_ATTEMPTED_SHAS) > 10000:
+                _ENRICH_ATTEMPTED_SHAS.clear()
+            _ENRICH_ATTEMPTED_SHAS.add(file_sha)
+            _ENRICH_ATTEMPTED_SHAS.add(parsed.sha256)
         return (t["id"], parsed, did_ele)
     except Exception:
         return None
@@ -320,7 +375,7 @@ def enrich_trail_by_id(trail_id: int) -> dict[str, Any] | None:
     t = get_trail_by_id(trail_id, include_geojson=False)
     if not t:
         return None
-    res = _enrich_single_trail(t)
+    res = _enrich_single_trail(t, force=True)
     if res is None:
         return {
             "enriched": False,
@@ -360,6 +415,9 @@ def enrich_library_trails() -> dict[str, int]:
             skipped += 1
             continue
         trail_id, parsed, did_ele = res
+        if parsed is None:
+            skipped += 1  # unchanged file, DB stats already current
+            continue
         update_trail_stats(
             trail_id,
             parsed.elevation_gain_m,
