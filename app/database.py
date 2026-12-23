@@ -18,6 +18,7 @@ def _connect() -> sqlite3.Connection:
     conn.execute("PRAGMA temp_store=MEMORY;")
     conn.execute("PRAGMA cache_size=-16000;")
     conn.execute("PRAGMA foreign_keys=ON;")
+    conn.execute("PRAGMA busy_timeout=5000;")
     return conn
 
 
@@ -81,6 +82,15 @@ def init_db() -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_trails_bounds ON trails(min_lat, max_lat, min_lon, max_lon)"
         )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_trails_loc_name ON trails(country, state, name)"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_trails_name ON trails(name)")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_trails_start ON trails(start_lat, start_lon)"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_trails_end ON trails(end_lat, end_lon)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_trails_file_path ON trails(file_path)")
         # Safe schema migration for existing databases
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(trails)").fetchall()}
         if "route_type" not in cols:
@@ -123,6 +133,15 @@ def init_db() -> None:
         )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_cache_bounds ON discovered_cache(min_lat, max_lat, min_lon, max_lon)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_cache_cached_at ON discovered_cache(cached_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_cache_source_label ON discovered_cache(source_label)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_cache_start ON discovered_cache(start_lat, start_lon)"
         )
         conn.execute(
             """
@@ -241,12 +260,42 @@ def insert_trail(record: dict[str, Any]) -> dict[str, Any]:
         return _row_to_dict(row, include_geojson=False)
 
 
+# Explicit column lists: SELECT * dragged the (large) geojson TEXT column
+# through every list/scan/dedup call only to pop it afterwards.
+_TRAIL_COLUMNS = (
+    "id, name, filename, file_path, country, state, source, source_id, source_url, "
+    "sha256, distance_km, elevation_gain_m, elevation_loss_m, route_type, gpx_date, "
+    "user_rating, notes, min_lat, max_lat, min_lon, max_lon, center_lat, center_lon, "
+    "start_lat, start_lon, end_lat, end_lon, point_count, created_at"
+)
+_TRAIL_COLUMNS_GEOJSON = _TRAIL_COLUMNS + ", geojson"
+
+
+def _bbox_clause(
+    bbox: tuple[float, float, float, float],
+) -> tuple[str, list[Any]]:
+    """SQL overlap test for (south, north, west, east); west > east wraps the antimeridian."""
+    south, north, west, east = bbox
+    if west <= east:
+        return (
+            "max_lat >= ? AND min_lat <= ? AND max_lon >= ? AND min_lon <= ?",
+            [south, north, west, east],
+        )
+    return (
+        "max_lat >= ? AND min_lat <= ? AND (max_lon >= ? OR min_lon <= ?)",
+        [south, north, west, east],
+    )
+
+
 def list_trails(
     q: str | None = None,
     country: str | None = None,
     state: str | None = None,
     source: str | None = None,
     include_geojson: bool = False,
+    bbox: tuple[float, float, float, float] | None = None,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -263,12 +312,49 @@ def list_trails(
     if source:
         clauses.append("source = ?")
         params.append(source)
+    if bbox is not None:
+        clause, bbox_params = _bbox_clause(bbox)
+        clauses.append(f"({clause})")
+        params.extend(bbox_params)
 
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    sql = f"SELECT * FROM trails {where} ORDER BY country ASC, state ASC, name ASC"
+    columns = _TRAIL_COLUMNS_GEOJSON if include_geojson else _TRAIL_COLUMNS
+    sql = f"SELECT {columns} FROM trails {where} ORDER BY country ASC, state ASC, name ASC"
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend([int(limit), int(offset)])
     with get_db() as conn:
         rows = conn.execute(sql, params).fetchall()
         return [_row_to_dict(r, include_geojson=include_geojson) for r in rows]
+
+
+def list_trails_in_bbox(
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    include_geojson: bool = True,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """Library trails overlapping a bbox, filtered in SQL (idx_trails_bounds)."""
+    return list_trails(
+        include_geojson=include_geojson,
+        bbox=(south, north, west, east),
+        limit=limit,
+    )
+
+
+def get_trail_file_index() -> dict[str, dict[str, Any]]:
+    """{file_path: {id, sha256}} for scan change-detection without parsing."""
+    with get_db() as conn:
+        rows = conn.execute("SELECT id, file_path, sha256 FROM trails").fetchall()
+        return {r["file_path"]: {"id": r["id"], "sha256": r["sha256"]} for r in rows}
+
+
+def get_known_sha256s() -> set[str]:
+    with get_db() as conn:
+        rows = conn.execute("SELECT sha256 FROM trails").fetchall()
+        return {str(r["sha256"]) for r in rows}
 
 
 def delete_trail_record(trail_id: int) -> dict[str, Any] | None:
@@ -326,7 +412,9 @@ def get_library_summary() -> dict[str, Any]:
                 COUNT(*) AS total_trails,
                 COUNT(DISTINCT country) AS total_countries,
                 COUNT(DISTINCT country || '|' || state) AS total_states,
-                COALESCE(SUM(distance_km), 0) AS total_distance_km
+                COALESCE(SUM(distance_km), 0) AS total_distance_km,
+                COALESCE(MAX(id), 0) AS max_id,
+                COALESCE(SUM(point_count), 0) AS total_points
             FROM trails
             """
         ).fetchone()
@@ -345,8 +433,43 @@ def get_library_summary() -> dict[str, Any]:
             "total_states": totals["total_states"],
             "total_distance_km": round(float(totals["total_distance_km"]), 2),
             "cached_discovered": cache_row["cnt"] if cache_row else 0,
+            # Cheap change fingerprint so the frontend can skip refetching
+            # whole-library map geometry when nothing structural changed.
+            "library_fingerprint": (
+                f"{totals['total_trails']}:{totals['max_id']}:"
+                f"{totals['total_points']}:{float(totals['total_distance_km']):.3f}"
+            ),
             "locations": [dict(r) for r in locations],
         }
+
+
+DISCOVERED_CACHE_MAX_ROWS = 20000
+DISCOVERED_CACHE_TTL_DAYS = 90
+
+
+def prune_discovered_cache(
+    max_rows: int = DISCOVERED_CACHE_MAX_ROWS,
+    ttl_days: int = DISCOVERED_CACHE_TTL_DAYS,
+) -> int:
+    """Evict stale/overflow discovered-cache rows. Miss = rescan, never wrong data."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=ttl_days)).isoformat()
+    removed = 0
+    with get_db() as conn:
+        cur = conn.execute("DELETE FROM discovered_cache WHERE cached_at < ?", (cutoff,))
+        removed += cur.rowcount or 0
+        total = conn.execute("SELECT COUNT(*) AS cnt FROM discovered_cache").fetchone()["cnt"]
+        overflow = int(total) - int(max_rows)
+        if overflow > 0:
+            cur = conn.execute(
+                """
+                DELETE FROM discovered_cache WHERE cache_key IN (
+                    SELECT cache_key FROM discovered_cache ORDER BY cached_at ASC LIMIT ?
+                )
+                """,
+                (overflow,),
+            )
+            removed += cur.rowcount or 0
+    return removed
 
 
 def upsert_discovered_trails(records: list[dict[str, Any]]) -> int:
@@ -382,22 +505,30 @@ def upsert_discovered_trails(records: list[dict[str, Any]]) -> int:
             """,
             [{**r, "cached_at": now} for r in records],
         )
+    prune_discovered_cache()
     return len(records)
+
+
+_DISCOVERED_COLUMNS = (
+    "cache_key, source, source_id, source_label, name, country, state, region, "
+    "distance_km, route_type, difficulty, surface, activities, description, url, "
+    "min_lat, max_lat, min_lon, max_lon, start_lat, start_lon, geojson, cached_at"
+)
 
 
 def query_discovered_in_bbox(
     south: float, north: float, west: float, east: float, limit: int = 500
 ) -> list[dict[str, Any]]:
+    clause, params = _bbox_clause((south, north, west, east))
     with get_db() as conn:
         rows = conn.execute(
-            """
-            SELECT * FROM discovered_cache
-            WHERE max_lat >= ? AND min_lat <= ?
-              AND max_lon >= ? AND min_lon <= ?
+            f"""
+            SELECT {_DISCOVERED_COLUMNS} FROM discovered_cache
+            WHERE {clause}
             ORDER BY name ASC
             LIMIT ?
             """,
-            (south, north, west, east, limit),
+            (*params, limit),
         ).fetchall()
         out = []
         for r in rows:
@@ -428,16 +559,31 @@ def get_cache_stats() -> dict[str, Any]:
         }
 
 
-def list_all_cluster_points() -> list[dict[str, Any]]:
-    """Return lightweight (lat, lon, name, kind) points for all cached & saved library trails."""
+def list_cluster_points(
+    bbox: tuple[float, float, float, float] | None = None,
+    limit: int = 5000,
+) -> list[dict[str, Any]]:
+    """Lightweight (lat, lon, name, kind) points, optionally bbox-gated in SQL."""
     points: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
+    if bbox is not None:
+        south, north, west, east = bbox
+        if west <= east:
+            point_clause = "start_lat BETWEEN ? AND ? AND start_lon BETWEEN ? AND ?"
+            point_params: list[Any] = [south, north, west, east]
+        else:  # antimeridian wrap
+            point_clause = "start_lat BETWEEN ? AND ? AND (start_lon >= ? OR start_lon <= ?)"
+            point_params = [south, north, west, east]
+    else:
+        point_clause = "1 = 1"
+        point_params = []
     with get_db() as conn:
         for r in conn.execute(
-            "SELECT cache_key, name, start_lat, start_lon FROM discovered_cache WHERE start_lat IS NOT NULL AND start_lon IS NOT NULL"
+            f"SELECT cache_key, name, start_lat, start_lon FROM discovered_cache "
+            f"WHERE start_lat IS NOT NULL AND start_lon IS NOT NULL AND {point_clause} LIMIT ?",
+            (*point_params, int(limit)),
         ).fetchall():
-            k = r["cache_key"]
-            seen_keys.add(k)
+            seen_keys.add(r["cache_key"])
             points.append(
                 {
                     "lat": float(r["start_lat"]),
@@ -446,21 +592,29 @@ def list_all_cluster_points() -> list[dict[str, Any]]:
                     "kind": "cached",
                 }
             )
-        for r in conn.execute(
-            "SELECT id, source, source_id, name, start_lat, start_lon FROM trails WHERE start_lat IS NOT NULL AND start_lon IS NOT NULL"
-        ).fetchall():
-            sk = f"{r['source'] or ''}::{r['source_id'] or ''}"
-            if sk in seen_keys:
-                continue
-            points.append(
-                {
-                    "lat": float(r["start_lat"]),
-                    "lon": float(r["start_lon"]),
-                    "name": r["name"],
-                    "kind": "library",
-                }
-            )
+        remaining = max(0, int(limit) - len(points))
+        if remaining:
+            for r in conn.execute(
+                f"SELECT id, source, source_id, name, start_lat, start_lon FROM trails "
+                f"WHERE start_lat IS NOT NULL AND start_lon IS NOT NULL AND {point_clause} LIMIT ?",
+                (*point_params, remaining),
+            ).fetchall():
+                sk = f"{r['source'] or ''}::{r['source_id'] or ''}"
+                if sk in seen_keys:
+                    continue
+                points.append(
+                    {
+                        "lat": float(r["start_lat"]),
+                        "lon": float(r["start_lon"]),
+                        "name": r["name"],
+                        "kind": "library",
+                    }
+                )
     return points
+
+
+def list_all_cluster_points() -> list[dict[str, Any]]:
+    return list_cluster_points(bbox=None)
 
 
 def get_fresh_scanned_tiles(tile_keys: list[str], ttl_days: int = 30) -> set[str]:
