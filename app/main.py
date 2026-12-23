@@ -1013,11 +1013,30 @@ async def api_import_device_trails(req: DeviceImportRequest) -> dict[str, Any]:
     loop = asyncio.get_running_loop()
     pool = get_worker_pool()
 
+    # Pre-index existing device source_ids so re-importing the same file is skipped immediately
+    existing_dev_source_ids = {
+        str(t.get("source_id") or "").strip().lower()
+        for t in list_trails(include_geojson=False)
+        if str(t.get("source") or "").lower().startswith("device:") and t.get("source_id")
+    }
+
+    def _is_activity_path(fp_str: str) -> bool:
+        import re as _re
+        parts = _re.split(r"[|/\\]+", fp_str or "")
+        return any(_is_activity_folder_name(p) for p in parts[:-1])
+
     def _import_one(fp_str: str) -> dict[str, Any]:
         try:
             from app.formats import convert_any_to_gpx
 
+            is_activity = _is_activity_path(fp_str)
             raw, orig_name = read_device_file_bytes(fp_str)
+            if not is_activity and orig_name.strip().lower() in existing_dev_source_ids:
+                return {
+                    "filename": orig_name,
+                    "status": "duplicate_exact",
+                    "message": f"Already imported from device ({orig_name})",
+                }
             suffix = Path(orig_name).suffix.lower()
             if suffix == ".fit":
                 gpx_bytes, fname = fit_bytes_to_gpx(raw, fallback_name=orig_name)
@@ -1030,7 +1049,7 @@ async def api_import_device_trails(req: DeviceImportRequest) -> dict[str, Any]:
                 original_filename=fname,
                 source=f"device:{req.device_name}",
                 source_id=orig_name,
-                allow_spatial_duplicate=True,
+                allow_spatial_duplicate=is_activity,
                 settings=settings,
             )
             return {"filename": orig_name, **res.to_dict()}
