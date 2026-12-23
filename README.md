@@ -10,14 +10,12 @@
 
 ## What You Can Do
 
-- **Search 9 Open Trail Sources at Once:** Search OpenStreetMap, USGS, U.S. Forest Service (USFS), National Park Service (NPS), BLM Public Lands, RideWithGPS, and Waymarked Trails from one search bar.
-- **Explore:** Zoom into any region on a 3D globe or Topo/Satellite map (with clickable trail-count cluster circles when zoomed out) and discover public trails via fast parallel grid scanning—each color-coded, numbered, filterable by trail type, and cached locally so revisiting areas is instant.
-- **Interactive Maps, Weather, Public Lands & Backcountry POIs:** View trails in 2D/3D Topo and 2D/3D Satellite (with live satellite imagery dates), overlay live storm radar + 3-day trailhead weather forecast, U.S. **Public Lands boundaries** (BLM, USFS, NPS, State), and **public/free campsites & water sources** (springs, drinking water, waterfalls), plus real-time elevation & grade, Google Maps driving directions, and 1-click **Map Snapshots** (copy to clipboard, download PNG/JPG, share, or print/PDF).
-- **Auto-Organized Library:** Every trail is automatically filed into `trails/<Country>/<State>/`, deduplicated, and enriched with elevation data so your Garmin gets real elevation charts and ClimbPro.
-- **Non-Destructive GPX Editor:** Move points, draw new segments, trim start/end, reverse direction, convert to out-and-back, or drop waypoints—always saving as a new copy so your original download is never overwritten.
-- **Multi-Format Import & Export:** Import `.gpx`, `.kml`, `.kmz`, `.geojson`, `.fit`, and `.tcx` files, and export in your preferred format (`.gpx`, `.kml`, or `.geojson`).
-- **Garmin Watch Sync:** Send GPX trails straight to a plugged-in Garmin USB watch (`GARMIN/NewFiles`), import existing `.gpx`/`.fit` courses and recorded hikes (`GARMIN/Activity`) off your watch to compare or edit alongside saved routes, or use Garmin Connect / Explore wireless sync.
-- **Downloads Auto-Import:** Turn on Auto-Import to automatically organize GPX files you export in your browser from any other trail site.
+- **Search Open Trail Sources:** Search OpenStreetMap, USGS, USFS, NPS, BLM, RideWithGPS, and Waymarked Trails from one search bar.
+- **Explore:** Zoom into any region on a 3D globe or Topo/Satellite map to discover public trails, filter by trail type, and cache areas locally.
+- **Interactive 2D/3D Maps & Overlays:** Switch between Topo and Satellite terrain, toggle live weather radar, U.S. Public Lands boundaries, campsites & water sources, view elevation profiles, get driving directions, and take map snapshots.
+- **Auto-Organized Library:** Trails are automatically filed into `trails/<Country>/<State>/`, deduplicated, and enriched with elevation data.
+- **Non-Destructive GPX Editor:** Edit routes, draw segments, trim, reverse, or add waypoints—always saved as a new copy so your original file stays untouched.
+- **Multi-Format & Garmin Sync:** Import/export `.gpx`, `.kml`, `.kmz`, `.geojson`, `.fit`, and `.tcx`, send routes straight to a USB Garmin watch, or auto-import GPX downloads from your browser.
 
 ---
 
