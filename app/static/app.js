@@ -1205,8 +1205,11 @@ async function refreshLibrary() {
   try {
     const summary = await api("/api/summary");
     const totalMi = (Number(summary.total_distance_km || 0) * 0.621371).toFixed(1);
+    const tN = Number(summary.total_trails || 0);
+    const cN = Number(summary.total_countries || 0);
+    const sN = Number(summary.total_states || 0);
     document.getElementById("header-stats").textContent =
-      `${summary.total_trails} trails • ${summary.total_countries} countries • ${summary.total_states} states • ${summary.total_distance_km} km / ${totalMi} mi`;
+      `${tN} ${tN === 1 ? "trail" : "trails"} • ${cN} ${cN === 1 ? "country" : "countries"} • ${sN} ${sN === 1 ? "state" : "states"} • ${summary.total_distance_km} km / ${totalMi} mi`;
     const cacheEl = document.getElementById("cache-count");
     if (cacheEl) cacheEl.textContent = summary.cached_discovered ?? 0;
 
