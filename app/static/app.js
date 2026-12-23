@@ -3086,6 +3086,18 @@ function _exploreFeatureMidpoint(geom) {
 
 let exploreFocusedKey = null;
 let exploreFocusPopup = null;
+let exploreSuppressNextAutoScan = false;
+const exploreStableNumMap = new Map();
+let exploreNextStableNum = 1;
+
+function _getStableExploreNum(cacheKey) {
+  let n = exploreStableNumMap.get(cacheKey);
+  if (n == null) {
+    n = exploreNextStableNum++;
+    exploreStableNumMap.set(cacheKey, n);
+  }
+  return n;
+}
 
 function _exploreFeatureBounds(geom) {
   let minLon = 180, maxLon = -180, minLat = 90, maxLat = -90;
@@ -3112,13 +3124,13 @@ function renderExploreLayer() {
   const hasFocus = !!exploreFocusedKey && visible.some((f) => f.properties.cache_key === exploreFocusedKey);
   if (!hasFocus) exploreFocusedKey = null;
   const badgeFeatures = [];
-  const decorated = visible.map((f, idx) => {
-    const num = idx + 1;
+  const decorated = visible.map((f) => {
+    const num = _getStableExploreNum(f.properties.cache_key);
     const isSel = exploreSelectedKeys.has(f.properties.cache_key);
     const isFoc = hasFocus && f.properties.cache_key === exploreFocusedKey;
     const baseColor = f.properties.already_downloaded
       ? "#ff6b2b"
-      : EXPLORE_PALETTE[idx % EXPLORE_PALETTE.length];
+      : EXPLORE_PALETTE[(num - 1) % EXPLORE_PALETTE.length];
     const props = {
       ...f.properties,
       _selected: isSel,
@@ -3213,6 +3225,8 @@ window.focusExploreTrail = (key) => {
   exploreFocusedKey = key;
   renderExploreLayer();
 
+  // Do NOT trigger a re-scan/renumber just because we zoomed to focus a trail from the list!
+  exploreSuppressNextAutoScan = true;
   const bounds = _exploreFeatureBounds(f.geometry);
   if (bounds) {
     exploreMap.fitBounds(bounds, {
@@ -3231,8 +3245,8 @@ window.focusExploreTrail = (key) => {
   if (mid && mid.length >= 2) {
     const p = f.properties;
     const isSel = exploreSelectedKeys.has(key);
-    const num = idx >= 0 ? idx + 1 : "";
-    const col = isSel ? "#facc15" : (p.already_downloaded ? "#ff6b2b" : EXPLORE_PALETTE[Math.max(0, idx) % EXPLORE_PALETTE.length]);
+    const num = _getStableExploreNum(key);
+    const col = isSel ? "#facc15" : (p.already_downloaded ? "#ff6b2b" : EXPLORE_PALETTE[(num - 1) % EXPLORE_PALETTE.length]);
     const badgeHtml = num
       ? `<span style="display:inline-block;background:${col};color:${isSel ? "#0b1116" : "#fff"};border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${num}</span>`
       : "";
@@ -3773,11 +3787,17 @@ function ensureExploreMap() {
 
     exploreMap.on("moveend", () => {
       updateExploreScanButton();
-      const info = exploreBboxInfo();
-      if (info && info.ok) {
-        scheduleExploreAutoScan();
+      if (exploreSuppressNextAutoScan) {
+        exploreSuppressNextAutoScan = false;
+        const infoNow = exploreBboxInfo();
+        if (infoNow) exploreLastAutoBbox = _exploreBboxKey(infoNow);
       } else {
-        loadCachedInExploreView();
+        const info = exploreBboxInfo();
+        if (info && info.ok) {
+          scheduleExploreAutoScan();
+        } else {
+          loadCachedInExploreView();
+        }
       }
       const activeLayer = document.querySelector("#explore-basemap-switcher .map-btn.active")?.dataset.layer || "topo";
       updateSatelliteDateBadge(exploreMap, "explore-sat-date-badge", activeLayer);
