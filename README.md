@@ -19,10 +19,10 @@
 
 ---
 
-## Quick Start (Windows)
+## Quick Start
 
 ### Option 1: Standalone App Installer (Windows & macOS — No Python Required)
-Download **`FindTrails-Setup.exe`** (Windows installer), **`FindTrails-Windows-Portable.zip`** (Windows portable), or **`FindTrails-macOS.dmg`** (macOS) from the GitHub **Releases** page and run it.
+Download **`FindTrails-Setup.exe`** (Windows installer), **`FindTrails-Windows-Portable.zip`** (Windows portable), or **`FindTrails-macOS.dmg`** (macOS) from the GitHub [**Releases**](https://github.com/craighaymond/FindTrails/releases/latest) page and run it.
 *(Because open-source releases aren't commercially code-signed, Windows SmartScreen may ask you to click **More info → Run anyway**, or on macOS Right-Click → Open on first launch. Your trails and settings are saved in `Documents/FindTrails/`.)*
 
 ### Option 2: Run from Source (Windows)
