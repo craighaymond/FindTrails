@@ -34,6 +34,7 @@ function toast(msg, type = "ok") {
   const container = document.getElementById("toast-container");
   const el = document.createElement("div");
   el.className = `toast ${type === "warn" ? "warn" : type === "err" ? "err" : ""}`;
+  el.setAttribute("role", type === "err" ? "alert" : "status");
   el.textContent = msg;
   container.appendChild(el);
   setTimeout(() => el.remove(), 4200);
@@ -61,6 +62,105 @@ function safeUrl(url, opts = {}) {
   } catch {}
   return "#";
 }
+
+
+/* ---- Pure UI helpers (unit-tested via Node extraction) ---- */
+
+/* Turn any API error detail shape into a human-readable message.
+   FastAPI 422s carry detail as an array of {loc, msg, type}; the old
+   the old code rendered those as "[object Object]". */
+function formatApiError(detail, status) {
+  const prefix = status ? `Request failed (${status})` : "Request failed";
+  if (detail == null || detail === "") return prefix;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const parts = detail.map((item) => {
+      if (typeof item === "string") return item;
+      if (item && typeof item === "object") {
+        const loc = Array.isArray(item.loc)
+          ? item.loc.filter((x) => x !== "body").join(".")
+          : "";
+        const msg = item.msg || item.message || "";
+        if (loc && msg) return `${loc}: ${msg}`;
+        if (msg) return msg;
+      }
+      return "";
+    }).filter(Boolean);
+    return parts.length ? parts.join("; ") : prefix;
+  }
+  if (typeof detail === "object") {
+    if (detail.msg || detail.message) return String(detail.msg || detail.message);
+    try {
+      const text = JSON.stringify(detail);
+      return text && text !== "{}" ? `${prefix}: ${text}` : prefix;
+    } catch { return prefix; }
+  }
+  return String(detail);
+}
+
+/* Server-health state machine: a single failed poll is "reconnecting"
+   (non-blocking), only `missThreshold` consecutive failures is "offline".
+   Any success resets to online. Pure so it can be unit-tested. */
+function createServerHealthTracker(missThreshold = 3) {
+  let misses = 0;
+  let status = "online";
+  return {
+    record(ok) {
+      if (ok) { misses = 0; status = "online"; }
+      else {
+        misses += 1;
+        status = misses >= missThreshold ? "offline" : "reconnecting";
+      }
+      return status;
+    },
+    forceOffline() { misses = missThreshold; status = "offline"; return status; },
+    get status() { return status; },
+    get misses() { return misses; },
+  };
+}
+
+/* Latest-request guard: begin() returns a token; only the newest token
+   is current, so a slow earlier response can't overwrite a newer one. */
+function createLatestRequestGuard() {
+  let seq = 0;
+  return {
+    begin() { return ++seq; },
+    isCurrent(token) { return token === seq; },
+    invalidate() { seq += 1; },
+  };
+}
+
+/* WCAG contrast ratio between two #rrggbb colors. */
+function contrastRatio(hexA, hexB) {
+  const lum = (hex) => {
+    const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((v) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)));
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  };
+  const [hi, lo] = [lum(hexA), lum(hexB)].sort((a, b) => b - a);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/* Best readable text color (black/white) on a palette background.
+   Every EXPLORE_PALETTE color passes 4.5:1 with black (min 4.96:1);
+   white managed only 1.98-4.23:1. */
+function pillTextColor(bgHex) {
+  return contrastRatio(bgHex, "#000000") >= contrastRatio(bgHex, "#ffffff")
+    ? "#000000" : "#ffffff";
+}
+
+/* Local-timezone YYYY-MM-DD for a Date (device files showed UTC dates,
+   off by one in the evening US time). */
+function formatLocalDate(date) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function prefersReducedMotion() {
+  return typeof window !== "undefined" && !!window.matchMedia &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+function motionDuration(ms) { return prefersReducedMotion() ? 0 : ms; }
 
 /* ---- API access token bootstrap ----
    The launcher opens /#ft_token=... once; exchange it for an HttpOnly
@@ -116,8 +216,141 @@ document.addEventListener("click", (event) => {
     case "attention-dismiss": window.dismissGpxHealth(id); break;
     case "attention-delete": window.deleteFromAttention(id); break;
     case "show-all-trails": _libListShowAll = true; renderTrailList(); break;
+    case "retry-library": refreshLibrary(); break;
   }
 });
+
+
+/* ==================== MODAL DIALOGS (focus trap / Escape / restore) ====================
+   Existing code opens/closes modals by toggling .hidden in many places.
+   A MutationObserver centralizes dialog behavior without rewriting every
+   call site: on show, remember the opener and move focus in; while open,
+   Tab is trapped and Escape clicks the modal's own close button (so its
+   cleanup runs); on hide, focus returns to the opener. */
+const _modalOpeners = new Map();
+const _FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function _visibleModals() {
+  return [...document.querySelectorAll(".modal-backdrop:not(.hidden)")];
+}
+function _modalFocusable(backdrop) {
+  return [...backdrop.querySelectorAll(_FOCUSABLE)]
+    .filter((el) => el.offsetParent !== null || el === document.activeElement);
+}
+function _closeModalViaButton(backdrop) {
+  const btn = backdrop.querySelector('[id^="btn-close-"], #btn-cancel-delete-trail');
+  if (btn) btn.click();
+  else backdrop.classList.add("hidden");
+}
+function initModalDialogs() {
+  document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
+    new MutationObserver(() => {
+      const open = !backdrop.classList.contains("hidden");
+      if (open) {
+        if (!_modalOpeners.has(backdrop)) {
+          _modalOpeners.set(backdrop, document.activeElement);
+        }
+        const card = backdrop.querySelector(".modal-card");
+        const first = _modalFocusable(backdrop)[0];
+        // Prefer first real control; fall back to the card itself.
+        const target = first && !first.id.startsWith("btn-close-") ? first : (card || first);
+        if (target) setTimeout(() => target.focus(), 0);
+      } else {
+        const opener = _modalOpeners.get(backdrop);
+        _modalOpeners.delete(backdrop);
+        if (opener && document.contains(opener) && typeof opener.focus === "function") {
+          opener.focus();
+        }
+      }
+    }).observe(backdrop, { attributes: true, attributeFilter: ["class"] });
+  });
+  document.addEventListener("keydown", (event) => {
+    const modals = _visibleModals();
+    if (!modals.length) return;
+    const top = modals[modals.length - 1];
+    if (event.key === "Escape") {
+      event.preventDefault();
+      _closeModalViaButton(top);
+    } else if (event.key === "Tab") {
+      const items = _modalFocusable(top);
+      if (!items.length) { event.preventDefault(); return; }
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !top.contains(document.activeElement))) {
+        event.preventDefault(); last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !top.contains(document.activeElement))) {
+        event.preventDefault(); first.focus();
+      }
+    }
+  });
+}
+
+/* Keyboard-operable rows: Enter/Space activates a focused row (click),
+   ArrowUp/Down moves between sibling rows. Delegated so re-renders keep
+   working; inner buttons/inputs keep their native behavior. */
+const _ROW_SELECTOR = ".trail-item, .explore-trail-row, .device-trail-row, .group-header-row";
+document.addEventListener("keydown", (event) => {
+  const row = event.target.closest ? event.target.closest(_ROW_SELECTOR) : null;
+  if (!row || event.target !== row) return;
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    row.click();
+  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    const rows = [...row.parentElement.querySelectorAll(_ROW_SELECTOR)]
+      .filter((r) => r.offsetParent !== null);
+    const idx = rows.indexOf(row);
+    const next = rows[idx + (event.key === "ArrowDown" ? 1 : -1)];
+    if (next) { event.preventDefault(); next.focus(); }
+  }
+});
+
+/* Sortable table headers: Enter/Space sorts (click handler does the work). */
+document.addEventListener("keydown", (event) => {
+  const th = event.target.closest ? event.target.closest("th.sortable") : null;
+  if (th && event.target === th && (event.key === "Enter" || event.key === " ")) {
+    event.preventDefault();
+    th.click();
+  }
+});
+
+/* Keep aria-pressed in sync with .active on chips / map toggle buttons,
+   including dynamically rendered ones. */
+function syncPressedStates(root = document) {
+  root.querySelectorAll(".filter-chip, .map-btn, .source-chip, .device-folder-chip, .strava-kind-chip")
+    .forEach((el) => el.setAttribute("aria-pressed", el.classList.contains("active") ? "true" : "false"));
+}
+document.addEventListener("click", () => setTimeout(() => syncPressedStates(), 0));
+
+/* Icon-only buttons get an accessible name from their title. */
+function labelIconOnlyButtons(root = document) {
+  root.querySelectorAll("button, a.btn").forEach((el) => {
+    if (el.getAttribute("aria-label")) return;
+    const text = (el.textContent || "").trim();
+    const title = el.getAttribute("title");
+    if (title && (text.length <= 2 || !/[A-Za-z]{3,}/.test(text))) {
+      el.setAttribute("aria-label", title);
+    }
+  });
+}
+
+/* Capture which row/control has focus inside a container so a re-render
+   can restore it instead of dropping keyboard focus to <body>. */
+function _captureFocusKey(container) {
+  const el = document.activeElement;
+  if (!el || !container || !container.contains(el)) return null;
+  const row = el.closest("[data-key],[data-id],[data-fpath],[data-skey],[data-glabel]");
+  if (!row) return null;
+  const attr = ["data-key", "data-id", "data-fpath", "data-skey", "data-glabel"]
+    .find((a) => row.hasAttribute(a));
+  return attr ? { attr, value: row.getAttribute(attr), wasCheckbox: el.type === "checkbox" } : null;
+}
+function _restoreFocusKey(container, saved) {
+  if (!saved || !container) return;
+  const row = container.querySelector(`[${saved.attr}="${CSS.escape(saved.value)}"]`);
+  if (!row) return;
+  const target = saved.wasCheckbox ? row.querySelector('input[type="checkbox"]') : row;
+  if (target) target.focus();
+}
 
 /* ==================== MOVABLE BACKGROUND ACTIVITY WINDOW ==================== */
 const bgTasks = new Map();
@@ -139,28 +372,41 @@ function _renderBgActivityWindow() {
   list.innerHTML = [...bgTasks.entries()]
     .map(([id, entry]) => {
       const safeId = escapeHtml(id);
-      return `<div class="bg-activity-item"><span class="bg-activity-dot"></span><span class="bg-activity-item-label">${escapeHtml(entry.label)}</span><button type="button" class="bg-stop-btn" title="Stop this background task" data-action="cancel-bg" data-key="${safeId}">${STOP_SIGN_SVG}</button></div>`;
+      const stopBtn = typeof entry.onCancel === "function"
+        ? `<button type="button" class="bg-stop-btn" title="Stop this background task" aria-label="Stop: ${escapeHtml(entry.label)}" data-action="cancel-bg" data-key="${safeId}">${STOP_SIGN_SVG}</button>`
+        : "";
+      return `<div class="bg-activity-item"><span class="bg-activity-dot"></span><span class="bg-activity-item-label">${escapeHtml(entry.label)}</span>${stopBtn}</div>`;
     })
     .join("");
   win.classList.remove("hidden");
 }
 
 function bgTaskStart(id, label, onCancel = null) {
-  bgTasks.set(id, { label, onCancel });
+  const existing = bgTasks.get(id);
+  bgTasks.set(id, {
+    label,
+    onCancel: onCancel || (existing && existing.onCancel) || null,
+    refs: (existing ? existing.refs || 1 : 0) + 1,
+  });
   _renderBgActivityWindow();
 }
 
 function bgTaskUpdate(id, label) {
   const existing = bgTasks.get(id);
   if (!existing) return;
-  bgTasks.set(id, { label, onCancel: existing.onCancel });
+  bgTasks.set(id, { label, onCancel: existing.onCancel, refs: existing.refs || 1 });
   _renderBgActivityWindow();
 }
 
 function bgTaskEnd(id) {
-  if (bgTasks.delete(id)) {
-    _renderBgActivityWindow();
+  const existing = bgTasks.get(id);
+  if (!existing) return;
+  if ((existing.refs || 1) > 1) {
+    existing.refs -= 1;
+    return;
   }
+  bgTasks.delete(id);
+  _renderBgActivityWindow();
 }
 
 window.cancelBgTask = (id) => {
@@ -322,6 +568,12 @@ function syncPublicLandsOverlay(targetMap, loaded, enabled, legendId, beforeLaye
   }
 }
 
+const _overlayGuards = new Map();
+function _overlayGuard(key) {
+  if (!_overlayGuards.has(key)) _overlayGuards.set(key, createLatestRequestGuard());
+  return _overlayGuards.get(key);
+}
+
 async function syncCampWaterOverlay(targetMap, loaded, enabled, sourceId, circleLayerId, labelLayerId, btnId = null, fromUserClick = false) {
   const btn = btnId ? document.getElementById(btnId) : null;
   if (!targetMap || !loaded) {
@@ -329,10 +581,12 @@ async function syncCampWaterOverlay(targetMap, loaded, enabled, sourceId, circle
     return;
   }
   if (!enabled) {
+    _overlayGuard(sourceId).invalidate();
     if (targetMap.getLayer(circleLayerId)) targetMap.setLayoutProperty(circleLayerId, "visibility", "none");
     if (targetMap.getLayer(labelLayerId)) targetMap.setLayoutProperty(labelLayerId, "visibility", "none");
     return;
   }
+  const _campToken = _overlayGuard(sourceId).begin();
 
   if (!targetMap.getSource(sourceId)) {
     targetMap.addSource(sourceId, {
@@ -393,11 +647,12 @@ async function syncCampWaterOverlay(targetMap, loaded, enabled, sourceId, circle
   }
   const origLabel = btn ? btn.textContent : null;
   if (btn) btn.textContent = "⏳ Camp & Water";
-  bgTaskStart("camp-water", "Loading campsites & water sources...");
+  bgTaskStart(`camp-water-${sourceId}`, "Loading campsites & water sources...");
   try {
     const res = await api(
       `/api/pois/bbox?south=${s.toFixed(5)}&north=${n.toFixed(5)}&west=${w.toFixed(5)}&east=${e.toFixed(5)}`
     );
+    if (!_overlayGuard(sourceId).isCurrent(_campToken)) return; // toggled off / superseded
     if (res.too_wide) {
       toast("Camp & Water: zoom in closer (~15 km window) to load campsites & water sources.", "warn");
     } else if (targetMap.getSource(sourceId)) {
@@ -411,9 +666,11 @@ async function syncCampWaterOverlay(targetMap, loaded, enabled, sourceId, circle
       }
     }
   } catch (err) {
-    toast(`Camp & Water unavailable: ${err.message || "network error"}`, "err");
+    if (_overlayGuard(sourceId).isCurrent(_campToken)) {
+      toast(`Camp & Water unavailable: ${err.message || "network error"}`, "err");
+    }
   } finally {
-    bgTaskEnd("camp-water");
+    bgTaskEnd(`camp-water-${sourceId}`);
     if (btn && origLabel) btn.textContent = origLabel;
   }
 }
@@ -429,10 +686,12 @@ async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLaye
   }
 
   if (!enabled) {
+    _overlayGuard(cardId).invalidate();
     if (card) card.classList.add("hidden");
     if (targetMap.getLayer(layerId)) targetMap.setLayoutProperty(layerId, "visibility", "none");
     return;
   }
+  const _wxToken = _overlayGuard(cardId).begin();
 
   if (card && card.classList.contains("hidden")) {
     card.innerHTML = `<div class="muted small">⏳ Loading live radar &amp; forecast...</div>`;
@@ -440,9 +699,10 @@ async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLaye
   }
 
   const c = targetMap.getCenter();
-  bgTaskStart("weather", "Loading live storm radar & forecast...");
+  bgTaskStart(`weather-${cardId}`, "Loading live storm radar & forecast...");
   try {
     const data = await api(`/api/weather?lat=${c.lat.toFixed(4)}&lon=${c.lng.toFixed(4)}`);
+    if (!_overlayGuard(cardId).isCurrent(_wxToken)) return; // toggled off / superseded
 
     // Update or add RainViewer radar tile layer below trail lines
     let radarActive = false;
@@ -467,6 +727,8 @@ async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLaye
             beforeId
           );
         } else {
+          const src = targetMap.getSource(sourceId);
+          if (src && typeof src.setTiles === "function") src.setTiles([data.radar.tile_url]);
           targetMap.setLayoutProperty(layerId, "visibility", "visible");
         }
         radarActive = true;
@@ -500,8 +762,11 @@ async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLaye
       const localRadarTime = data.radar?.timestamp
         ? new Date(data.radar.timestamp * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
         : (data.radar?.time_utc || "");
+      const radarAgeMin = data.radar?.timestamp
+        ? Math.max(0, Math.round((Date.now() / 1000 - data.radar.timestamp) / 60))
+        : null;
       const radarNote = radarActive && localRadarTime
-        ? `Live Radar • ${escapeHtml(localRadarTime)} local (clear skies show no echo)`
+        ? `Radar • ${escapeHtml(localRadarTime)} local${radarAgeMin > 20 ? ` (${radarAgeMin} min old)` : ""} (clear skies show no echo)`
         : `Forecast loaded • live radar feed unavailable`;
 
       card.innerHTML = `
@@ -518,12 +783,12 @@ async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLaye
       card.classList.remove("hidden");
     }
   } catch (err) {
-    if (card) {
+    if (card && _overlayGuard(cardId).isCurrent(_wxToken)) {
       card.innerHTML = `<div class="muted small">⚠ Weather unavailable (${escapeHtml(err.message || "network error")}).</div>`;
       card.classList.remove("hidden");
     }
   } finally {
-    bgTaskEnd("weather");
+    bgTaskEnd(`weather-${cardId}`);
   }
 }
 
@@ -658,16 +923,44 @@ function fmtDuration(mins, activity = "hike") {
 
 async function api(url, opts = {}) {
   await authReady;
-  const res = await fetch(url, opts);
+  const { timeoutMs = 120000, signal: callerSignal, ...fetchOpts } = opts;
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const timer = timeoutMs > 0
+    ? setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs)
+    : null;
+  const onCallerAbort = () => ctrl.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) ctrl.abort();
+    else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+  }
+  let res;
+  try {
+    res = await fetch(url, { ...fetchOpts, signal: ctrl.signal });
+  } catch (err) {
+    if (timedOut) {
+      const e = new Error(
+        `Request timed out after ${Math.round(timeoutMs / 1000)}s — the local server may be busy. Try again.`
+      );
+      e.name = "TimeoutError";
+      throw e;
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
+  }
   if (!res.ok) {
-    let detail = res.statusText;
+    let detail = null;
     try {
       const body = await res.json();
-      detail = body.detail || JSON.stringify(body);
+      detail = body.detail ?? body;
     } catch {}
-    throw new Error(detail);
+    throw new Error(formatApiError(detail || res.statusText, res.status));
   }
-  return res.json();
+  const text = await res.text();
+  if (!text) return {};
+  try { return JSON.parse(text); } catch { return {}; }
 }
 
 /* ==================== TABS ==================== */
@@ -676,6 +969,8 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
     document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
     btn.classList.add("active");
+    document.querySelectorAll(".tab-btn").forEach((b) =>
+      b.setAttribute("aria-selected", b === btn ? "true" : "false"));
     document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
     if (btn.dataset.tab === "map" && state.map) {
       setTimeout(() => state.map.resize(), 50);
@@ -688,8 +983,36 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
   });
 });
 
+document.querySelector(".tabs")?.addEventListener("keydown", (event) => {
+  if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+  const tabs = [...document.querySelectorAll(".tab-btn")];
+  const idx = tabs.indexOf(document.activeElement);
+  if (idx < 0) return;
+  const next = tabs[(idx + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+  event.preventDefault();
+  next.focus();
+  next.click();
+});
+
 /* ==================== MAP (MAPLIBRE 3D GLOBE + TOPO/SATELLITE) ==================== */
+/* MapLibre loads from a CDN; if it's unreachable (offline first run),
+   the library list/search/detail must still work — only maps degrade. */
+const MAPLIBRE_AVAILABLE = typeof maplibregl !== "undefined";
+function showMapUnavailable(containerId) {
+  const el = document.getElementById(containerId);
+  if (!el || el.querySelector(".map-unavailable")) return;
+  const div = document.createElement("div");
+  div.className = "map-unavailable";
+  div.setAttribute("role", "status");
+  div.innerHTML = "<strong>Map unavailable</strong><span>The map library couldn't load (it comes from a CDN — check your internet connection and reload). Your trail library, search, and downloads still work.</span>";
+  el.appendChild(div);
+}
+
 function initMap() {
+  if (!MAPLIBRE_AVAILABLE) {
+    showMapUnavailable("map");
+    return;
+  }
   const style = {
     version: 8,
     glyphs: "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
@@ -900,7 +1223,7 @@ function initMap() {
         "text-field": ["get", "kind"],
         "text-size": 11,
       },
-      paint: { "text-color": "#ffffff" },
+      paint: { "text-color": "#000000" },
     });
 
     map.addLayer({
@@ -1047,10 +1370,10 @@ function fmtDistWithType(km, routeType) {
 
 function renderStarsHtml(trailId, rating) {
   const r = Number(rating || 0);
-  return `<span class="star-bar" title="Your rating (click to set)">${[1, 2, 3, 4, 5]
+  return `<span class="star-bar" role="group" aria-label="Your rating${r ? `, ${r} of 5 stars` : ", not rated"}" title="Your rating (click to set)">${[1, 2, 3, 4, 5]
     .map(
       (n) =>
-        `<button type="button" class="star-btn ${n <= r ? "lit" : ""}" data-action="rate-trail" data-id="${Number(trailId)}" data-rating="${n === r ? 0 : n}">★</button>`
+        `<button type="button" class="star-btn ${n <= r ? "lit" : ""}" data-action="rate-trail" data-id="${Number(trailId)}" data-rating="${n === r ? 0 : n}" aria-pressed="${n <= r}" aria-label="Rate ${n} star${n === 1 ? "" : "s"}${n === r ? " (click to clear rating)" : ""}">★</button>`
     )
     .join("")}</span>`;
 }
@@ -1259,7 +1582,7 @@ function attachBoxZoomHandlers(map) {
             [Math.min(nw.lng, se.lng), Math.min(nw.lat, se.lat)],
             [Math.max(nw.lng, se.lng), Math.max(nw.lat, se.lat)],
           ],
-          { padding: 24, duration: 700 }
+          { padding: 24, duration: motionDuration(700) }
         );
       }
     }
@@ -1320,7 +1643,7 @@ function enable3DTerrainSafely(map, demSourceId, isTerrainActive, opts = {}) {
       };
       suppressScan();
       map.once("moveend", finish);
-      map.easeTo({ pitch: 55, duration: 500 });
+      map.easeTo({ pitch: 55, duration: motionDuration(500) });
       setTimeout(finish, 700);
     } else {
       attachFreshTerrain();
@@ -1380,7 +1703,7 @@ document.getElementById("btn-terrain").addEventListener("click", (e) => {
         }
       } else {
         state.map.setTerrain(null);
-        state.map.easeTo({ pitch: 0, bearing: 0, duration: 500 });
+        state.map.easeTo({ pitch: 0, bearing: 0, duration: motionDuration(500) });
         if (helpCard) helpCard.classList.add("hidden");
         if (hint) hint.textContent = "Spin & zoom the globe (Shift+Drag or Box Zoom to zoom a region) — routes appear as you zoom in.";
       }
@@ -1474,6 +1797,8 @@ async function refreshLibrary() {
     const params = getLibraryParams();
     const listRes = await api(`/api/trails?${params.toString()}`);
     state.trails = listRes.trails;
+    state.libraryTotal = tN;
+    state.libraryLoadError = null;
     renderTrailList();
 
     // Map geometry: fetch zoom-simplified lines only when the library
@@ -1503,6 +1828,10 @@ async function refreshLibrary() {
     }
     _applyLibraryGeometry(state.trails);
   } catch (err) {
+    state.libraryLoadError = err.message;
+    const hs = document.getElementById("header-stats");
+    if (hs && !state.trails.length) hs.textContent = "Library failed to load";
+    renderTrailList();
     toast(`Failed to load library: ${err.message}`, "err");
   }
 }
@@ -1560,6 +1889,12 @@ function _wireTriStateChipBar(containerSelector, filterState, onChange) {
         else if (filterState.exclude.has(c)) b.classList.add("excluded");
       } else if (filterState.mode === c) {
         b.classList.add("active");
+      }
+      b.setAttribute("aria-pressed", b.classList.contains("active") ? "true" : "false");
+      if (b.classList.contains("excluded")) {
+        b.setAttribute("aria-label", `${b.textContent.trim()} (excluded — click to clear)`);
+      } else {
+        b.removeAttribute("aria-label");
       }
     });
   };
@@ -1639,14 +1974,22 @@ function getFilteredLibraryTrails() {
 let _libListShowAll = false;
 const LIB_LIST_CAP = 300;
 
+let _libFocusKey = null;
 function renderTrailList() {
+  _libFocusKey = _captureFocusKey(document.getElementById("trail-list"));
   const visibleAll = getFilteredLibraryTrails();
   const visible = _libListShowAll ? visibleAll : visibleAll.slice(0, LIB_LIST_CAP);
   const el = document.getElementById("trail-list");
   document.getElementById("lib-count").textContent = `${visibleAll.length} trail${visibleAll.length === 1 ? "" : "s"}`;
 
   if (!visible.length) {
-    el.innerHTML = `<div class="empty-state">No trails match the current filter. Drop a <b>.gpx</b> file above or use <b>Trail Search</b>!</div>`;
+    if (state.libraryLoadError && !state.trails.length) {
+      el.innerHTML = `<div class="empty-state">Couldn't load your library: ${escapeHtml(state.libraryLoadError)}<br><button type="button" class="btn btn-sm" data-action="retry-library" style="margin-top:8px;">Retry</button></div>`;
+    } else if (!state.libraryTotal) {
+      el.innerHTML = `<div class="empty-state">No trails yet. Drop a <b>.gpx</b> file above or use <b>Trail Search</b> to find some!</div>`;
+    } else {
+      el.innerHTML = `<div class="empty-state">No trails match the current filter (${state.libraryTotal} in your library). Clear the search/chips to see them all.</div>`;
+    }
     return;
   }
 
@@ -1668,7 +2011,7 @@ function renderTrailList() {
       const btnCls = isDevice ? "btn-purple" : "btn-primary";
       const fmt = preferredExportFmt();
       return `
-      <div class="trail-item ${isDevice ? "device-trail" : ""} ${state.selectedTrailId === t.id ? "selected" : ""}" data-id="${t.id}">
+      <div class="trail-item ${isDevice ? "device-trail" : ""} ${state.selectedTrailId === t.id ? "selected" : ""}" data-id="${t.id}" tabindex="0" role="button" aria-label="${escapeHtml(t.name)} — show on map" aria-pressed="${state.selectedTrailId === t.id}">
         <div class="trail-item-title">${escapeHtml(t.name)}</div>
         <div class="trail-item-meta">
           <span>${escapeHtml(t.country)} / ${escapeHtml(t.state)}</span>
@@ -1700,11 +2043,13 @@ function renderTrailList() {
   }
 
   el.querySelectorAll(".trail-item").forEach((node) => {
-    node.addEventListener("click", () => {
+    node.addEventListener("click", (event) => {
+      if (event.target.closest("button, a, input, select")) return;
       const id = Number(node.dataset.id);
       window.zoomToTrail(id);
     });
   });
+  _restoreFocusKey(el, _libFocusKey);
 }
 
 function updateSelectedTrailStyle() {
@@ -1844,7 +2189,7 @@ window.zoomToTrail = (id) => {
     padding: { top: 108, left: 82, right: 82, bottom: 205 },
     maxZoom: 15.8,
     pitch: state.isTerrain3D ? 58 : 0,
-    duration: 850,
+    duration: motionDuration(850),
   });
   state.map.once("moveend", () => {
     if (state.selectedTrailId === id) showSelectedTrailCallout(t);
@@ -2262,15 +2607,12 @@ window.revealTrail = async (id) => {
   }
 };
 
-window.deleteTrail = async (id) => {
-  if (!confirm("Delete this trail from the library and remove its .gpx file?")) return;
-  try {
-    await api(`/api/trails/${id}`, { method: "DELETE" });
-    toast("Trail deleted");
-    refreshLibrary();
-  } catch (err) {
-    toast(err.message, "err");
-  }
+window.deleteTrail = (id) => {
+  // Same modal as the library Delete button: names the trail, offers
+  // keep-file, and cleans selection/drawer/callout on confirm.
+  document.querySelectorAll(".maplibregl-popup-close-button")
+    .forEach((b) => b.click());
+  window.openDeleteTrailModal(id);
 };
 
 window.rateTrail = async (id, rating) => {
@@ -2537,9 +2879,9 @@ function renderResultRowHtml(item) {
   }
 
   return `
-    <tr data-key="${escapeHtml(key)}" class="${checked ? "selected-row" : ""}">
+    <tr data-key="${escapeHtml(key)}" class="${checked ? "selected-row" : ""}" aria-selected="${checked}">
       <td class="col-check">
-        <input type="checkbox" ${checked ? "checked" : ""} />
+        <input type="checkbox" class="result-row-check" ${checked ? "checked" : ""} aria-label="Select ${escapeHtml(item.name)} for download" />
       </td>
       <td>
         <div class="status-cell-wrap">
@@ -2601,7 +2943,7 @@ function renderSourceChips() {
       const active = state.activeSourceChip === s.source ? "active" : "";
       const empty = s.count === 0 ? "empty" : "";
       const title = s.error ? `Error: ${s.error}` : `${s.label}: ${s.count} trail(s)`;
-      return `<button type="button" class="source-chip ${active} ${empty}" data-chip="${escapeHtml(s.source)}" title="${escapeHtml(title)}">${escapeHtml(s.label.split(" — ")[0])} (${s.count})</button>`;
+      return `<button type="button" class="source-chip ${active} ${empty}" data-chip="${escapeHtml(s.source)}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">${s.error ? "⚠ " : ""}${escapeHtml(s.label.split(" — ")[0])} (${s.count})</button>`;
     }),
   ];
   banner.innerHTML = chips.join("");
@@ -2630,10 +2972,10 @@ function renderWebLinksPanel() {
 
   panel.classList.remove("hidden");
   panel.innerHTML = `
-    <div class="web-links-header" id="web-links-toggle">
+    <button type="button" class="web-links-header" id="web-links-toggle" aria-expanded="${state.webLinksOpen}" style="width:100%;background:none;border:none;color:inherit;font:inherit;text-align:left;cursor:pointer;">
       <span><span class="group-chevron">${chev}</span>${escapeHtml(label)}</span>
       <span class="muted small">Direct links — Auto-Import files any .gpx you export</span>
-    </div>
+    </button>
     ${
       state.webLinksOpen && items.length
         ? `<div class="web-links-list">
@@ -2689,15 +3031,18 @@ function updateSortIndicators() {
     const ind = th.querySelector(".sort-ind");
     if (th.dataset.sort === state.sortCol) {
       th.classList.add("sorted");
+      th.setAttribute("aria-sort", state.sortAsc ? "ascending" : "descending");
       if (ind) ind.textContent = state.sortAsc ? "▲" : "▼";
     } else {
       th.classList.remove("sorted");
+      th.setAttribute("aria-sort", "none");
       if (ind) ind.textContent = "";
     }
   });
 }
 
 function renderPrefetchResults() {
+  const _focusKey = _captureFocusKey(document.getElementById("results-tbody"));
   updateSortIndicators();
   renderSourceChips();
   renderWebLinksPanel();
@@ -2754,7 +3099,7 @@ function renderPrefetchResults() {
       const allSelected = keys.every((k) => state.selectedIds.has(k));
       const isOpen = state.expandedGroups.has(gLabel);
       htmlParts.push(`
-        <tr class="group-header-row" data-glabel="${escapeHtml(gLabel)}">
+        <tr class="group-header-row" data-glabel="${escapeHtml(gLabel)}" tabindex="0" role="button" aria-expanded="${isOpen}" aria-label="${escapeHtml(gLabel)} group, ${items.length} trails">
           <td colspan="7">
             <div class="group-header-inner">
               <span><span class="group-chevron">${isOpen ? "▾" : "▸"}</span>${escapeHtml(gLabel)} (${items.length})</span>
@@ -2773,7 +3118,8 @@ function renderPrefetchResults() {
     tbody.innerHTML = htmlParts.join("");
 
     tbody.querySelectorAll(".group-header-row").forEach((hdr) => {
-      hdr.addEventListener("click", () => {
+      hdr.addEventListener("click", (event) => {
+        if (event.target.closest("button")) return;
         const lbl = hdr.dataset.glabel;
         if (state.expandedGroups.has(lbl)) state.expandedGroups.delete(lbl);
         else state.expandedGroups.add(lbl);
@@ -2798,10 +3144,18 @@ function renderPrefetchResults() {
   }
 
   tbody.querySelectorAll("tr[data-key]").forEach((row) => {
-    row.addEventListener("click", () => {
+    row.addEventListener("click", (event) => {
+      if (event.target.closest("button, a, input, select")) return;
       const k = row.dataset.key;
       if (state.selectedIds.has(k)) state.selectedIds.delete(k);
       else state.selectedIds.add(k);
+      renderPrefetchResults();
+    });
+    const check = row.querySelector(".result-row-check");
+    if (check) check.addEventListener("change", () => {
+      const k = row.dataset.key;
+      if (check.checked) state.selectedIds.add(k);
+      else state.selectedIds.delete(k);
       renderPrefetchResults();
     });
     row.addEventListener("mouseenter", () => highlightDiscoverPin(row.dataset.key));
@@ -2809,6 +3163,9 @@ function renderPrefetchResults() {
   });
 
   syncDiscoverMap(visible);
+  _restoreFocusKey(tbody, _focusKey);
+  syncPressedStates();
+  labelIconOnlyButtons(tbody);
 }
 
 _wireTriStateChipBar("#discover-chips", discoverFilterState, renderPrefetchResults);
@@ -2818,6 +3175,7 @@ let discoverMap = null;
 let discoverMapLoaded = false;
 
 function ensureDiscoverMap() {
+  if (!MAPLIBRE_AVAILABLE) { showMapUnavailable("discover-map"); return; }
   if (discoverMap) return;
   discoverMap = new maplibregl.Map({
     container: "discover-map",
@@ -2927,9 +3285,9 @@ function syncDiscoverMap(visible, hoveredKey = null) {
       maxLat = Math.max(maxLat, Number(p.lat));
     }
     if (minLon === maxLon && minLat === maxLat) {
-      discoverMap.easeTo({ center: [minLon, minLat], zoom: 12, duration: 500 });
+      discoverMap.easeTo({ center: [minLon, minLat], zoom: 12, duration: motionDuration(500) });
     } else {
-      discoverMap.fitBounds([[minLon, minLat], [maxLon, maxLat]], { padding: 45, maxZoom: 13, duration: 500 });
+      discoverMap.fitBounds([[minLon, minLat], [maxLon, maxLat]], { padding: 45, maxZoom: 13, duration: motionDuration(500) });
     }
   }
 }
@@ -3013,7 +3371,15 @@ async function runPrefetch() {
     state.selectedIds.clear();
     document.getElementById("results-filter").value = "";
     renderPrefetchResults();
-    toast(`Pre-fetched ${res.count} trail option(s)`);
+    const failedSources = (res.source_summary || []).filter((x) => x.error);
+    if (!res.count && failedSources.length && failedSources.length === (res.source_summary || []).length) {
+      toast(`All trail sources failed (${failedSources[0].error}) — check your connection and try again.`, "err");
+      document.getElementById("results-tbody").innerHTML =
+        `<tr><td colspan="7" class="empty-cell">⚠ Every trail source failed to respond — this is a connection/source problem, not "no trails". Check your internet and search again.</td></tr>`;
+    } else {
+      toast(`Pre-fetched ${res.count} trail option(s)${failedSources.length ? ` (${failedSources.length} source(s) failed)` : ""}`,
+        failedSources.length ? "warn" : "ok");
+    }
   } catch (err) {
     if (err?.name === "AbortError") {
       document.getElementById("results-tbody").innerHTML =
@@ -3154,7 +3520,9 @@ function renderQueueStatus(q) {
     bgTaskEnd("downloads");
   }
 
-  document.getElementById("queue-progress").style.width = `${pct}%`;
+  const _qp = document.getElementById("queue-progress");
+  _qp.style.width = `${pct}%`;
+  _qp.setAttribute("aria-valuenow", String(Math.round(pct)));
   document.getElementById("queue-stats").innerHTML = `
     <span>Imported: <b>${c.imported}</b></span>
     <span>Duplicates: <b>${c.duplicates}</b></span>
@@ -3259,92 +3627,113 @@ function renderQueueStatus(q) {
 
 document.getElementById("btn-queue-pause").addEventListener("click", async (e) => {
   const paused = e.target.textContent === "Resume";
-  const res = await api(paused ? "/api/downloads/resume" : "/api/downloads/pause", { method: "POST" });
-  renderQueueStatus(res);
+  try {
+    const res = await api(paused ? "/api/downloads/resume" : "/api/downloads/pause", { method: "POST" });
+    renderQueueStatus(res);
+  } catch (err) { toast(`Queue ${paused ? "resume" : "pause"} failed: ${err.message}`, "err"); }
 });
 document.getElementById("btn-queue-cancel").addEventListener("click", async () => {
-  const res = await api("/api/downloads/cancel", { method: "POST" });
-  renderQueueStatus(res);
+  if (!confirm("Cancel all pending downloads in the queue?")) return;
+  try {
+    const res = await api("/api/downloads/cancel", { method: "POST" });
+    renderQueueStatus(res);
+  } catch (err) { toast(`Queue cancel failed: ${err.message}`, "err"); }
 });
 document.getElementById("btn-queue-clear").addEventListener("click", async () => {
-  const res = await api("/api/downloads/clear", { method: "POST" });
-  state.lastImportedCount = res.counts.imported;
-  renderQueueStatus(res);
+  try {
+    const res = await api("/api/downloads/clear", { method: "POST" });
+    state.lastImportedCount = res.counts.imported;
+    renderQueueStatus(res);
+  } catch (err) { toast(`Queue clear failed: ${err.message}`, "err"); }
 });
 
+/* Server health: one failed poll = non-blocking "reconnecting" banner;
+   only 3 consecutive failures (~6s+) raise the full-screen overlay.
+   Heartbeat and queue poll share one tracker so neither can single-
+   handedly declare the app closed, and any success recovers. */
+const serverHealth = createServerHealthTracker(3);
 let serverIsOnline = true;
+let userInitiatedShutdown = false;
 
-function setServerStatus(online, shuttingDown = false) {
-  serverIsOnline = online;
+function _applyServerHealth(status, shuttingDown = false) {
+  serverIsOnline = status !== "offline";
   const pill = document.getElementById("server-pill");
   const exitBtn = document.getElementById("btn-shutdown");
   const overlay = document.getElementById("offline-overlay");
+  const banner = document.getElementById("reconnecting-banner");
   const titleEl = document.getElementById("offline-title");
   const subEl = document.getElementById("offline-subtitle");
   if (!pill) return;
-  if (online) {
-    userInitiatedShutdown = false;
+  if (status === "online") {
+    if (!shuttingDown) userInitiatedShutdown = false;
     pill.textContent = "● Server: Online";
     pill.classList.add("online");
     pill.classList.remove("offline");
     if (exitBtn) exitBtn.disabled = false;
     if (overlay) overlay.classList.add("hidden");
+    if (banner) banner.classList.add("hidden");
+  } else if (status === "reconnecting") {
+    pill.textContent = "● Server: Reconnecting…";
+    pill.classList.remove("online");
+    pill.classList.add("offline");
+    if (overlay) overlay.classList.add("hidden");
+    if (banner) banner.classList.remove("hidden");
   } else {
     pill.textContent = "● Server: Offline";
     pill.classList.remove("online");
     pill.classList.add("offline");
     if (exitBtn) exitBtn.disabled = true;
+    if (banner) banner.classList.add("hidden");
     if (titleEl && subEl) {
       if (shuttingDown || userInitiatedShutdown) {
         titleEl.textContent = "FindTrails App Is Closed";
         subEl.textContent = "The local FindTrails server has shut down. You can safely close this browser tab.";
       } else {
-        titleEl.textContent = "FindTrails App Is Closed";
-        subEl.textContent = "The local FindTrails server is no longer running.";
+        titleEl.textContent = "Can't Reach FindTrails";
+        subEl.textContent = "The local FindTrails server isn't responding. It may have closed or crashed.";
       }
     }
-    if (overlay) overlay.classList.remove("hidden");
+    if (overlay) {
+      overlay.classList.remove("hidden");
+      const retry = document.getElementById("btn-retry-server");
+      if (retry) setTimeout(() => retry.focus(), 0);
+    }
   }
 }
 
-let heartbeatMisses = 0;
+function setServerStatus(online, shuttingDown = false) {
+  if (online) _applyServerHealth(serverHealth.record(true), shuttingDown);
+  else if (shuttingDown) _applyServerHealth(serverHealth.forceOffline(), true);
+  else _applyServerHealth(serverHealth.record(false));
+}
+
 let heartbeatInFlight = false;
 
 async function checkServerHeartbeat() {
-  if (heartbeatInFlight) return;
+  if (heartbeatInFlight || userInitiatedShutdown) return;
   heartbeatInFlight = true;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 4000);
   try {
     const res = await fetch("/api/health", { cache: "no-store", signal: ctrl.signal });
-    clearTimeout(timer);
-    if (res.ok) {
-      heartbeatMisses = 0;
-      const wasOffline = !serverIsOnline;
-      setServerStatus(true);
-      if (wasOffline) {
-        refreshLibrary();
-        loadSources();
-      }
-    } else {
-      heartbeatMisses++;
-      if (heartbeatMisses >= 3) setServerStatus(false);
+    const wasOffline = !serverIsOnline;
+    _applyServerHealth(serverHealth.record(res.ok));
+    if (res.ok && wasOffline) {
+      refreshLibrary();
+      loadSources();
     }
   } catch {
-    clearTimeout(timer);
-    heartbeatMisses++;
-    if (heartbeatMisses >= 3 || userInitiatedShutdown) {
-      setServerStatus(false);
-    }
+    _applyServerHealth(serverHealth.record(false));
   } finally {
+    clearTimeout(timer);
     heartbeatInFlight = false;
   }
 }
 
 document.getElementById("btn-retry-server").addEventListener("click", async () => {
   try {
-    await api("/api/health");
-    setServerStatus(true);
+    await api("/api/health", { timeoutMs: 5000 });
+    _applyServerHealth(serverHealth.record(true));
     refreshLibrary();
     toast("Reconnected to FindTrails server!");
   } catch {
@@ -3352,32 +3741,33 @@ document.getElementById("btn-retry-server").addEventListener("click", async () =
   }
 });
 
-let userInitiatedShutdown = false;
-
 document.getElementById("btn-shutdown").addEventListener("click", async () => {
+  if (!confirm("Exit FindTrails? The local server will stop and this tab will disconnect.")) return;
   userInitiatedShutdown = true;
-  setServerStatus(false, true);
   try {
     await saveUiStateNow(false);
   } catch {}
   try {
-    await api("/api/shutdown", { method: "POST" });
+    await api("/api/shutdown", { method: "POST", timeoutMs: 5000 });
   } catch (err) {
     // Server may close the connection immediately as it exits
   }
+  _applyServerHealth(serverHealth.forceOffline(), true);
   try {
     window.close();
   } catch {}
 });
 
+let _pollQueueInFlight = false;
 async function pollQueue() {
-  if (!serverIsOnline) return;
+  if (!serverIsOnline || _pollQueueInFlight || userInitiatedShutdown) return;
+  _pollQueueInFlight = true;
   try {
     const [q, settingsRes] = await Promise.all([
-      api("/api/downloads/status"),
-      api("/api/settings"),
+      api("/api/downloads/status", { timeoutMs: 10000 }),
+      api("/api/settings", { timeoutMs: 10000 }),
     ]);
-    setServerStatus(true);
+    _applyServerHealth(serverHealth.record(true));
     renderQueueStatus(q);
     state.currentSettings = settingsRes.settings;
     updateWatcherUI(settingsRes.watcher);
@@ -3397,7 +3787,10 @@ async function pollQueue() {
       state.lastWatcherEventTs = latest.timestamp;
     }
   } catch {
-    setServerStatus(false);
+    // One failed poll only starts the reconnecting grace period.
+    _applyServerHealth(serverHealth.record(false));
+  } finally {
+    _pollQueueInFlight = false;
   }
 }
 
@@ -3522,7 +3915,7 @@ async function loadSettingsUI() {
   updateWatcherUI(res.watcher);
 }
 
-document.getElementById("btn-save-settings").addEventListener("click", async () => {
+async function saveSettingsFromForm() {
   const payload = {
     trails_dir: document.getElementById("set-trails-dir").value.trim(),
     watch_enabled: document.getElementById("set-watch-enabled").checked,
@@ -3564,10 +3957,13 @@ document.getElementById("btn-save-settings").addEventListener("click", async () 
     document.getElementById("discover-max").value = res.settings.max_prefetch_results;
     renderTrailList();
     toast("Settings saved");
+    return true;
   } catch (err) {
     toast(`Save failed: ${err.message}`, "err");
+    return false;
   }
-});
+}
+document.getElementById("btn-save-settings").addEventListener("click", () => saveSettingsFromForm());
 
 document.getElementById("btn-rescan").addEventListener("click", async () => {
   try {
@@ -3581,6 +3977,7 @@ document.getElementById("btn-rescan").addEventListener("click", async () => {
 });
 
 document.getElementById("btn-clear-cache").addEventListener("click", async () => {
+  if (!confirm("Clear all cached Explore trails? Your saved My Trails GPX files are not deleted, but Explore will re-download trail data next scan.")) return;
   try {
     const res = await api("/api/cache", { method: "DELETE" });
     toast(`Cleared ${res.cleared} cached trail(s) from Discovery Cache`);
@@ -3847,19 +4244,30 @@ if (_btnExpSaveChecked) {
         name: f.properties.name,
         url: f.properties.url || "",
       }));
-    if (!chosen.length) return;
+    if (!chosen.length || _btnExpSaveChecked.disabled) return;
+    const chosenKeys = chosen.map((c) => `${c.source}:${c.source_id}`);
+    _btnExpSaveChecked.disabled = true;
+    _btnExpSaveChecked.textContent = "⏳ Saving...";
     try {
       const res = await api("/api/downloads/enqueue", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ items: chosen }),
       });
-      toast(`Saving ${res.added} trail(s) to My Trails in the background`);
-      exploreCheckedKeys.clear();
+      toast(res.added
+        ? `Saving ${res.added} trail(s) to My Trails in the background`
+        : "Those trails are already saved or queued");
+      for (const f of exploreFeatures) {
+        if (chosenKeys.includes(`${f.properties.source}:${f.properties.source_id}`)) {
+          exploreCheckedKeys.delete(f.properties.cache_key);
+        }
+      }
       renderExploreLayer();
       renderQueueStatus(res.status);
     } catch (err) {
       toast(`Save failed: ${err.message}`, "err");
+    } finally {
+      updateExploreBulkBar(getVisibleExploreFeatures().length);
     }
   });
 }
@@ -3961,7 +4369,7 @@ function difficultyBadgeHtml(diff) {
     fg = "#4ade80";
     bd = "rgba(34,197,94,0.45)";
   }
-  return `<span style="display:inline-block;padding:0 5px;margin-left:4px;border-radius:4px;font-size:10.5px;font-weight:600;background:${bg};color:${fg};border:1px solid ${bd};vertical-align:middle;">${sym}${escapeHtml(raw)}</span>`;
+  return `<span style="display:inline-block;padding:0 5px;margin-left:4px;border-radius:4px;font-size:11.5px;font-weight:600;background:${bg};color:${fg};border:1px solid ${bd};vertical-align:middle;">${sym}${escapeHtml(raw)}</span>`;
 }
 
 function renderExploreSidebarList(decorated) {
@@ -3971,7 +4379,9 @@ function renderExploreSidebarList(decorated) {
   if (cntEl) cntEl.textContent = `(${decorated.length})`;
   updateExploreBulkBar(decorated.length);
   if (!decorated.length) {
-    listEl.innerHTML = `<div class="empty-state small">No trails in view yet. Zoom in closer to auto-discover trails.</div>`;
+    listEl.innerHTML = exploreFeatures.length
+      ? `<div class="empty-state small">No trails match the current filter (${exploreFeatures.length} discovered in view). Clear the filter/chips to see them.</div>`
+      : `<div class="empty-state small">No trails in view yet. Zoom in closer to auto-discover trails.</div>`;
     return;
   }
   const EXPLORE_LIST_CAP = 300;
@@ -3986,10 +4396,10 @@ function renderExploreSidebarList(decorated) {
       const tag = p.already_downloaded ? " • ★" : "";
       const typeIcons = activityIconsHtml(p.activities, p.name);
       return `
-        <div class="explore-trail-row ${isFoc ? "focused" : ""}" data-explore-key="${safeKey}" style="border-left-color:${col};" data-action="focus-explore" data-key="${safeKey}">
+        <div class="explore-trail-row ${isFoc ? "focused" : ""}" data-explore-key="${safeKey}" style="border-left-color:${col};" data-action="focus-explore" data-key="${safeKey}" tabindex="0" role="button" aria-label="${escapeHtml(p.name)} — focus on map" aria-pressed="${isFoc}">
           <div class="explore-row-top">
-            <input type="checkbox" class="explore-row-check" ${isChk ? "checked" : ""} data-action="toggle-explore-check" data-key="${safeKey}" title="Check to save to My Trails" />
-            <span class="explore-num-pill" style="background:${col};color:#ffffff;">#${p._num}</span>
+            <input type="checkbox" class="explore-row-check" ${isChk ? "checked" : ""} data-action="toggle-explore-check" data-key="${safeKey}" title="Check to save to My Trails" aria-label="Select ${escapeHtml(p.name)} to save to My Trails" />
+            <span class="explore-num-pill" style="background:${col};color:${pillTextColor(col)};">#${p._num}</span>
             <span class="explore-row-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
             ${typeIcons}
           </div>
@@ -4162,12 +4572,12 @@ window.focusExploreTrail = (key) => {
     exploreMap.fitBounds(bounds, {
       padding: { top: 130, left: 70, right: 70, bottom: 90 },
       maxZoom: 15.2,
-      duration: 600,
+      duration: motionDuration(600),
     });
   } else {
     const mid = _exploreFeatureMidpoint(f.geometry);
     if (mid && mid.length >= 2) {
-      exploreMap.easeTo({ center: [mid[0], mid[1]], zoom: Math.max(exploreMap.getZoom(), 13.8), duration: 600 });
+      exploreMap.easeTo({ center: [mid[0], mid[1]], zoom: Math.max(exploreMap.getZoom(), 13.8), duration: motionDuration(600) });
     }
   }
 
@@ -4177,7 +4587,7 @@ window.focusExploreTrail = (key) => {
     const num = _getStableExploreNum(key);
     const col = p.already_downloaded ? "#ff6b2b" : EXPLORE_PALETTE[(num - 1) % EXPLORE_PALETTE.length];
     const badgeHtml = num
-      ? `<span style="display:inline-block;background:${col};color:#fff;border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${num}</span>`
+      ? `<span style="display:inline-block;background:${col};color:${pillTextColor(col)};border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${num}</span>`
       : "";
     exploreFocusPopup = new maplibregl.Popup({ maxWidth: "330px", closeOnClick: false })
       .setLngLat([mid[0], mid[1]])
@@ -4667,7 +5077,9 @@ async function runExploreScan(refresh = false) {
   }
 }
 
+const _exploreSaveInFlight = new Set();
 window.downloadExploreSingle = async (key, btnEl = null) => {
+  if (_exploreSaveInFlight.has(key)) return;
   const f = exploreFeatures.find((x) => x.properties.cache_key === key);
   if (!f) return;
   const p = f.properties;
@@ -4675,6 +5087,7 @@ window.downloadExploreSingle = async (key, btnEl = null) => {
     toast(`'${p.name}' is already saved in My Trails.`);
     return;
   }
+  _exploreSaveInFlight.add(key);
   const origHtml = btnEl ? btnEl.innerHTML : null;
   if (btnEl) {
     btnEl.disabled = true;
@@ -4688,14 +5101,18 @@ window.downloadExploreSingle = async (key, btnEl = null) => {
         items: [{ source: p.source, source_id: p.source_id, name: p.name, url: p.url || "" }],
       }),
     });
-    toast(`Saving '${p.name}' to My Trails in the background...`);
+    toast(res.added
+      ? `Saving '${p.name}' to My Trails in the background...`
+      : `'${p.name}' is already saved or queued`);
     renderQueueStatus(res.status);
   } catch (err) {
-    if (btnEl && origHtml != null) {
+    toast(err.message, "err");
+  } finally {
+    _exploreSaveInFlight.delete(key);
+    if (btnEl && origHtml != null && document.contains(btnEl)) {
       btnEl.disabled = false;
       btnEl.innerHTML = origHtml;
     }
-    toast(err.message, "err");
   }
 };
 
@@ -4774,7 +5191,7 @@ function attachExploreBoxZoom(map) {
       if (nw && se) {
         map.fitBounds(
           [[Math.min(nw.lng, se.lng), Math.min(nw.lat, se.lat)], [Math.max(nw.lng, se.lng), Math.max(nw.lat, se.lat)]],
-          { padding: 24, duration: 700 }
+          { padding: 24, duration: motionDuration(700) }
         );
       }
     }
@@ -4783,6 +5200,7 @@ function attachExploreBoxZoom(map) {
 }
 
 function ensureExploreMap() {
+  if (!MAPLIBRE_AVAILABLE) { showMapUnavailable("explore-map"); return; }
   if (exploreMap) return;
   let initCenter = [-111.48, 33.46];
   let initZoom = 4.6;
@@ -4984,12 +5402,12 @@ function ensureExploreMap() {
         try {
           const expZoom = await exploreMap.getSource("explore-cluster-pts").getClusterExpansionZoom(cid);
           const targetZoom = Math.min(12.2, Math.max(expZoom + 1.0, exploreMap.getZoom() + 2.5));
-          exploreMap.easeTo({ center: coords, zoom: targetZoom, duration: 650 });
+          exploreMap.easeTo({ center: coords, zoom: targetZoom, duration: motionDuration(650) });
         } catch {
-          exploreMap.easeTo({ center: coords, zoom: Math.min(12.2, exploreMap.getZoom() + 2.5), duration: 650 });
+          exploreMap.easeTo({ center: coords, zoom: Math.min(12.2, exploreMap.getZoom() + 2.5), duration: motionDuration(650) });
         }
       } else {
-        exploreMap.easeTo({ center: coords, zoom: 12.2, duration: 650 });
+        exploreMap.easeTo({ center: coords, zoom: 12.2, duration: motionDuration(650) });
       }
     });
 
@@ -5109,9 +5527,9 @@ function ensureExploreMap() {
         "text-allow-overlap": false,
       },
       paint: {
-        "text-color": "#ffffff",
-        "text-halo-color": "#0b1116",
-        "text-halo-width": 0.8,
+        "text-color": "#000000",
+        "text-halo-color": "rgba(255,255,255,0.55)",
+        "text-halo-width": 0.6,
       },
     });
 
@@ -5147,7 +5565,7 @@ function ensureExploreMap() {
       }
       const badgeColor = p._color || "#38bdf8";
       const badgeHtml = p._num
-        ? `<span style="display:inline-block;background:${badgeColor};color:#fff;border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${p._num}</span>`
+        ? `<span style="display:inline-block;background:${badgeColor};color:${pillTextColor(badgeColor)};border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${p._num}</span>`
         : "";
       hoverPop
         .setHTML(
@@ -5193,7 +5611,7 @@ function ensureExploreMap() {
 
       const badgeColor = p._color || "#38bdf8";
       const badgeHtml = p._num
-        ? `<span style="display:inline-block;background:${badgeColor};color:#fff;border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${p._num}</span>`
+        ? `<span style="display:inline-block;background:${badgeColor};color:${pillTextColor(badgeColor)};border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${p._num}</span>`
         : "";
       exploreFocusPopup = new maplibregl.Popup({ maxWidth: "330px" })
         .setLngLat(lngLat)
@@ -5314,7 +5732,7 @@ document.getElementById("explore-hide-saved").addEventListener("change", () => {
   let timer = null;
   let lastResults = [];
 
-  const hideDropdown = () => dropdown.classList.add("hidden");
+  const hideDropdown = () => { dropdown.classList.add("hidden"); input.setAttribute("aria-expanded", "false"); };
 
   const jumpToPlace = (place) => {
     if (!place || !exploreMap) return;
@@ -5340,7 +5758,7 @@ document.getElementById("explore-hide-saved").addEventListener("change", () => {
       try { exploreMap.stop(); } catch {}
       exploreMap.fitBounds(
         [[west, south], [east, north]],
-        { padding: { top: 145, left: 45, right: 45, bottom: 55 }, maxZoom: 12.6, duration: 750 }
+        { padding: { top: 145, left: 45, right: 45, bottom: 55 }, maxZoom: 12.6, duration: motionDuration(750) }
       );
       toast(`Jumped to ${place.name || "location"}`, "ok");
     };
@@ -5352,12 +5770,13 @@ document.getElementById("explore-hide-saved").addEventListener("change", () => {
     if (!lastResults.length) {
       dropdown.innerHTML = `<div class="explore-place-item muted" style="cursor:default;">No matching places found</div>`;
       dropdown.classList.remove("hidden");
+      input.setAttribute("aria-expanded", "true");
       return;
     }
     dropdown.innerHTML = lastResults
       .map(
         (r, i) => `
-        <button type="button" class="explore-place-item" data-idx="${i}">
+        <button type="button" class="explore-place-item" data-idx="${i}" role="option">
           <b>${escapeHtml(r.name)}</b>${r.type ? ` <span class="muted" style="font-size:10px;">(${escapeHtml(r.type)})</span>` : ""}
           <span class="explore-place-item-sub">${escapeHtml(r.display_name)}</span>
         </button>`
@@ -5370,6 +5789,7 @@ document.getElementById("explore-hide-saved").addEventListener("change", () => {
       });
     });
     dropdown.classList.remove("hidden");
+    input.setAttribute("aria-expanded", "true");
   };
 
   const fetchPlaces = async (q, autoJumpFirst = false) => {
@@ -5408,6 +5828,12 @@ document.getElementById("explore-hide-saved").addEventListener("change", () => {
       fetchPlaces(input.value, true);
     } else if (e.key === "Escape") {
       hideDropdown();
+    } else if (e.key === "ArrowDown") {
+      const first = dropdown.querySelector(".explore-place-item[data-idx]");
+      if (first && !dropdown.classList.contains("hidden")) {
+        e.preventDefault();
+        first.focus();
+      }
     }
   });
 
@@ -5450,7 +5876,7 @@ document.getElementById("btn-explore-projection").addEventListener("click", (e) 
       const tBtn = document.getElementById("btn-explore-terrain");
       if (tBtn) tBtn.classList.remove("active");
       exploreMap.setTerrain(null);
-      exploreMap.easeTo({ pitch: 0, bearing: 0, duration: 300 });
+      exploreMap.easeTo({ pitch: 0, bearing: 0, duration: motionDuration(300) });
     }
     try { exploreMap.setProjection({ type: exploreIsGlobe ? "globe" : "mercator" }); } catch {}
   }
@@ -5486,7 +5912,7 @@ document.getElementById("btn-explore-terrain").addEventListener("click", (e) => 
     } else {
       exploreMap.setTerrain(null);
       exploreSuppressNextAutoScan = true;
-      exploreMap.easeTo({ pitch: 0, bearing: 0, duration: 500 });
+      exploreMap.easeTo({ pitch: 0, bearing: 0, duration: motionDuration(500) });
     }
   }
 });
@@ -5651,8 +6077,10 @@ let previewMap = null;
 let previewMapLoaded = false;
 let previewItem = null;
 let pendingPreviewData = null;
+const _previewGuard = createLatestRequestGuard();
 
 function ensurePreviewMap() {
+  if (!MAPLIBRE_AVAILABLE) { showMapUnavailable("preview-map"); return; }
   if (previewMap) return;
   previewMap = new maplibregl.Map({
     container: "preview-map",
@@ -5730,7 +6158,7 @@ function ensurePreviewMap() {
       type: "symbol",
       source: "preview-endpoints",
       layout: { "text-field": ["get", "kind"], "text-size": 10.5 },
-      paint: { "text-color": "#ffffff" },
+      paint: { "text-color": "#000000" },
     });
     previewMap.addLayer({
       id: "preview-hover-dot-layer",
@@ -5776,7 +6204,7 @@ function applyPreviewData(data) {
       [data.min_lon, data.min_lat],
       [data.max_lon, data.max_lat],
     ],
-    { padding: 55, maxZoom: 15, duration: 500 }
+    { padding: 55, maxZoom: 15, duration: motionDuration(500) }
   );
 }
 
@@ -5880,6 +6308,7 @@ window.exploreSearchResult = async (key) => {
     const data = await api(
       `/api/discover/preview?source=${encodeURIComponent(item.source)}&source_id=${encodeURIComponent(item.source_id)}&name=${encodeURIComponent(item.name)}`
     );
+    if (!_previewGuard.isCurrent(token)) return; // superseded by a newer preview
     const lat = data.start?.lat ?? ((data.min_lat + data.max_lat) / 2);
     const lon = data.start?.lon ?? ((data.min_lon + data.max_lon) / 2);
     window.jumpToExploreAt(lat, lon, 13.0);
@@ -5891,7 +6320,9 @@ window.exploreSearchResult = async (key) => {
 window.previewSearchResult = async (key) => {
   const item = state.prefetchResults.find((r) => itemKey(r) === key);
   if (!item) return;
+  const token = _previewGuard.begin();
   previewItem = item;
+  pendingPreviewData = null;
 
   document.getElementById("preview-title").textContent = item.name;
   document.getElementById("preview-meta").textContent = "Loading route geometry & elevation profile...";
@@ -5940,12 +6371,15 @@ window.previewSearchResult = async (key) => {
       setMapHoverDot(previewMap, previewMapLoaded, "preview-hover-dot", pt);
     });
   } catch (err) {
+    if (!_previewGuard.isCurrent(token)) return;
     document.getElementById("preview-meta").textContent = `Preview failed: ${err.message}`;
     toast(err.message, "err");
   }
 };
 
 function closePreviewModal() {
+  _previewGuard.invalidate();
+  pendingPreviewData = null;
   document.getElementById("preview-modal").classList.add("hidden");
   previewItem = null;
 }
@@ -5976,6 +6410,7 @@ document.getElementById("btn-preview-explore").addEventListener("click", () => {
 
 document.getElementById("btn-preview-download").addEventListener("click", async () => {
   if (!previewItem) return;
+  const item = previewItem;
   try {
     const res = await api("/api/downloads/enqueue", {
       method: "POST",
@@ -5983,15 +6418,15 @@ document.getElementById("btn-preview-download").addEventListener("click", async 
       body: JSON.stringify({
         items: [
           {
-            source: previewItem.source,
-            source_id: previewItem.source_id,
-            name: previewItem.name,
-            url: previewItem.url,
+            source: item.source,
+            source_id: item.source_id,
+            name: item.name,
+            url: item.url,
           },
         ],
       }),
     });
-    toast(`Queued '${previewItem.name}' for download`);
+    toast(`Queued '${item.name}' for download`);
     renderQueueStatus(res.status);
     closePreviewModal();
   } catch (err) {
@@ -6214,6 +6649,7 @@ let editorMode = "move"; // move | shift | add-seg | waypoint
 let editorVertexMarkers = [];
 let editorWptMarkers = [];
 let editorShiftDrag = null;
+let _editorCleanSnapshot = null;
 
 function haversineKmJs(lat1, lon1, lat2, lon2) {
   const R = 6371.0;
@@ -6522,12 +6958,13 @@ function setEditorView(viewKey) {
     });
   } else {
     editorMap.setTerrain(null);
-    editorMap.easeTo({ pitch: 0, bearing: 0, duration: 450 });
+    editorMap.easeTo({ pitch: 0, bearing: 0, duration: motionDuration(450) });
   }
   updateSatelliteDateBadge(editorMap, "editor-sat-date-badge", isSat);
 }
 
 function ensureEditorMap() {
+  if (!MAPLIBRE_AVAILABLE) { showMapUnavailable("editor-map"); return; }
   if (editorMap) return;
   editorMap = new maplibregl.Map({
     container: "editor-map",
@@ -6807,7 +7244,7 @@ function fitEditorBounds() {
     }
   }
   if (minLon < maxLon || minLat < maxLat) {
-    editorMap.fitBounds([[minLon, minLat], [maxLon, maxLat]], { padding: 48, maxZoom: 16.5, duration: 500 });
+    editorMap.fitBounds([[minLon, minLat], [maxLon, maxLat]], { padding: 48, maxZoom: 16.5, duration: motionDuration(500) });
   }
 }
 
@@ -6827,6 +7264,7 @@ window.openGpxEditor = async (trailId) => {
     document.getElementById("editor-new-name").value = `${data.name} (Edited)`;
     syncEditorTrimSliders();
     validateEditorNewName();
+    _editorCleanSnapshot = _editorSnapshot();
 
     document.getElementById("editor-modal").classList.remove("hidden");
     ensureEditorMap();
@@ -6846,7 +7284,21 @@ window.openGpxEditor = async (trailId) => {
   }
 };
 
+function _editorSnapshot() {
+  return JSON.stringify({
+    seg: editorSegments, wpt: editorWaypoints, draft: editorDraftSeg,
+    trimStart: document.getElementById("ed-trim-start")?.value,
+    trimEnd: document.getElementById("ed-trim-end")?.value,
+  });
+}
+function _editorIsDirty() {
+  return _editorCleanSnapshot !== null && _editorSnapshot() !== _editorCleanSnapshot;
+}
 function closeEditorModal() {
+  if (_editorIsDirty() &&
+      !confirm("Discard unsaved GPX edits? The original trail file is untouched either way.")) {
+    return;
+  }
   document.getElementById("editor-modal").classList.add("hidden");
   clearEditorMarkers();
   editorDraftSeg = [];
@@ -6914,6 +7366,7 @@ document.getElementById("btn-ed-del-seg").addEventListener("click", () => {
 
 document.getElementById("btn-ed-reset").addEventListener("click", () => {
   if (!editorOriginal) return;
+  if (_editorIsDirty() && !confirm("Reset all edits back to the original trail?")) return;
   editorSegments = editorOriginal.segments.map((seg) => seg.map((p) => ({ ...p })));
   editorSegmentOrigins = (editorOriginal.segment_origins && editorOriginal.segment_origins.length === editorOriginal.segments.length)
     ? [...editorOriginal.segment_origins]
@@ -6921,6 +7374,7 @@ document.getElementById("btn-ed-reset").addEventListener("click", () => {
   editorWaypoints = (editorOriginal.waypoints || []).map((w) => ({ ...w }));
   editorDraftSeg = [];
   syncEditorTrimSliders();
+  _editorCleanSnapshot = _editorSnapshot();
   renderEditorGeometry();
   toast("Reset edits to original");
 });
@@ -6949,6 +7403,7 @@ document.getElementById("btn-ed-save").addEventListener("click", async () => {
       }),
     });
     toast(`Saved new GPX: ${res.message}`);
+    _editorCleanSnapshot = _editorSnapshot();
     closeEditorModal();
     refreshLibrary();
   } catch (err) {
@@ -7023,8 +7478,10 @@ function renderDeviceFolderFilters() {
   });
 }
 
+let _deviceFocusKey = null;
 function renderDeviceTrailsList() {
   const listEl = document.getElementById("device-trails-list");
+  _deviceFocusKey = _captureFocusKey(listEl);
   const totalAll = deviceScannedTrails.length;
   const visible = getFilteredDeviceTrails();
   const total = visible.length;
@@ -7055,12 +7512,10 @@ function renderDeviceTrailsList() {
     .map((t) => {
       const checked = deviceSelectedPaths.has(t.file_path);
       const dateStr =
-        t.mtime && t.mtime > 0
-          ? new Date(t.mtime * 1000).toISOString().slice(0, 10)
-          : "";
+        t.mtime && t.mtime > 0 ? formatLocalDate(new Date(t.mtime * 1000)) : "";
       return `
-        <div class="device-trail-row ${checked ? "selected-row" : ""}" data-fpath="${escapeHtml(t.file_path)}">
-          <input type="checkbox" ${checked ? "checked" : ""} />
+        <div class="device-trail-row ${checked ? "selected-row" : ""}" data-fpath="${escapeHtml(t.file_path)}" tabindex="0" role="button" aria-pressed="${checked}" aria-label="${escapeHtml(t.name)}">
+          <input type="checkbox" class="device-row-check" ${checked ? "checked" : ""} aria-label="Select ${escapeHtml(t.name)} for import" />
           <div style="flex:1;">
             <b>${escapeHtml(t.name)}</b>
             <div class="muted small">${escapeHtml(t.device_name)} • ${escapeHtml(t.folder)}${dateStr ? ` • ${dateStr}` : ""} • .${escapeHtml(t.ext)}${t.size_kb > 0 ? ` (${t.size_kb} KB)` : ""}</div>
@@ -7072,13 +7527,22 @@ function renderDeviceTrailsList() {
     .join("");
 
   listEl.querySelectorAll(".device-trail-row").forEach((row) => {
-    row.addEventListener("click", () => {
+    row.addEventListener("click", (event) => {
+      if (event.target.closest("input, button, a")) return;
       const fp = row.dataset.fpath;
       if (deviceSelectedPaths.has(fp)) deviceSelectedPaths.delete(fp);
       else deviceSelectedPaths.add(fp);
       renderDeviceTrailsList();
     });
+    const check = row.querySelector(".device-row-check");
+    if (check) check.addEventListener("change", () => {
+      const fp = row.dataset.fpath;
+      if (check.checked) deviceSelectedPaths.add(fp);
+      else deviceSelectedPaths.delete(fp);
+      renderDeviceTrailsList();
+    });
   });
+  _restoreFocusKey(listEl, _deviceFocusKey);
 }
 
 async function runDeviceScan() {
@@ -7145,6 +7609,7 @@ if (_toggleImportBtn) {
     if (!body) return;
     const collapsed = body.classList.toggle("hidden");
     _toggleImportBtn.textContent = collapsed ? "▸" : "▾";
+    _toggleImportBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
   });
 }
 document.getElementById("btn-close-device-sync").addEventListener("click", () => {
@@ -7449,23 +7914,27 @@ function updateStravaStatusUI(s) {
 const _btnConnectStrava = document.getElementById("btn-connect-strava");
 if (_btnConnectStrava) {
   _btnConnectStrava.addEventListener("click", async () => {
-    // Save settings first so Client ID & Secret are persisted before requesting auth URL
-    const saveBtn = document.getElementById("btn-save-settings");
-    if (saveBtn) saveBtn.click();
-    setTimeout(async () => {
-      try {
-        const res = await api("/api/strava/auth-url");
-        if (res.auth_url) window.location.href = res.auth_url;
-      } catch (err) {
-        toast(err.message, "err");
-      }
-    }, 350);
+    // Save settings first (awaited, not a fixed timer) so Client ID &
+    // Secret are persisted before requesting the auth URL.
+    if (_btnConnectStrava.disabled) return;
+    _btnConnectStrava.disabled = true;
+    try {
+      const saved = await saveSettingsFromForm();
+      if (!saved) return;
+      const res = await api("/api/strava/auth-url");
+      if (res.auth_url) window.location.href = res.auth_url;
+    } catch (err) {
+      toast(err.message, "err");
+    } finally {
+      _btnConnectStrava.disabled = false;
+    }
   });
 }
 
 const _btnDisconnectStrava = document.getElementById("btn-disconnect-strava");
 if (_btnDisconnectStrava) {
   _btnDisconnectStrava.addEventListener("click", async () => {
+    if (!confirm("Disconnect Strava? You will need to reconnect to import routes/activities again.")) return;
     try {
       await api("/api/strava/disconnect", { method: "POST" });
       toast("Disconnected from Strava");
@@ -7519,8 +7988,10 @@ function renderStravaKindFilters() {
   });
 }
 
+let _stravaFocusKey = null;
 function renderStravaList() {
   const listEl = document.getElementById("strava-trails-list");
+  _stravaFocusKey = _captureFocusKey(listEl);
   const visible = getFilteredStravaItems();
   document.getElementById("strava-trails-counter").textContent = stravaItems.length
     ? `Showing ${visible.length} of ${stravaItems.length} item(s) • ${stravaSelectedKeys.size} selected`
@@ -7543,11 +8014,11 @@ function renderStravaList() {
     .map((it) => {
       const checked = stravaSelectedKeys.has(it.item_key);
       return `
-        <div class="device-trail-row ${checked ? "selected-row" : ""}" data-skey="${escapeHtml(it.item_key)}">
-          <input type="checkbox" ${checked ? "checked" : ""} />
+        <div class="device-trail-row ${checked ? "selected-row" : ""}" data-skey="${escapeHtml(it.item_key)}" tabindex="0" role="button" aria-pressed="${checked}" aria-label="${escapeHtml(it.name)}">
+          <input type="checkbox" class="strava-row-check" ${checked ? "checked" : ""} aria-label="Select ${escapeHtml(it.name)} for import" />
           <div style="flex:1;">
             <b>${escapeHtml(it.name)}</b>
-            <div class="muted small">${escapeHtml(it.kind)} • ${escapeHtml(it.sport)}${it.date ? ` • ${it.date}` : ""} • ${fmtDist(it.distance_km)}${it.elevation_gain_m > 0 ? ` • ↗ ${fmtElev(it.elevation_gain_m)}` : ""}</div>
+            <div class="muted small">${escapeHtml(it.kind)} • ${escapeHtml(it.sport)}${it.date ? ` • ${escapeHtml(it.date)}` : ""} • ${fmtDist(it.distance_km)}${it.elevation_gain_m > 0 ? ` • ↗ ${fmtElev(it.elevation_gain_m)}` : ""}</div>
           </div>
           <span class="mini-tag" style="background:rgba(252,76,2,0.16);color:#fb923c;">Strava</span>
         </div>
@@ -7555,13 +8026,22 @@ function renderStravaList() {
     })
     .join("");
   listEl.querySelectorAll(".device-trail-row").forEach((row) => {
-    row.addEventListener("click", () => {
+    row.addEventListener("click", (event) => {
+      if (event.target.closest("input, button, a")) return;
       const k = row.dataset.skey;
       if (stravaSelectedKeys.has(k)) stravaSelectedKeys.delete(k);
       else stravaSelectedKeys.add(k);
       renderStravaList();
     });
+    const check = row.querySelector(".strava-row-check");
+    if (check) check.addEventListener("change", () => {
+      const k = row.dataset.skey;
+      if (check.checked) stravaSelectedKeys.add(k);
+      else stravaSelectedKeys.delete(k);
+      renderStravaList();
+    });
   });
+  _restoreFocusKey(listEl, _stravaFocusKey);
 }
 
 async function loadStravaItems() {
@@ -7748,7 +8228,7 @@ function renderAttentionModal() {
         .map((iss) => `<li>${escapeHtml(iss.message)}</li>`)
         .join("");
       return `
-        <div class="attention-row ${isErr ? "is-error" : ""}">
+        <div class="attention-row ${isErr ? "is-error" : ""}" data-trail-id="${Number(item.trail_id)}" data-trail-name="${escapeHtml(item.name)}">
           <div style="flex:1;min-width:0;">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               ${badge}
@@ -7782,7 +8262,10 @@ function renderAttentionModal() {
     .join("");
 }
 
+let _gpxHealthInFlight = false;
 async function pollGpxHealth() {
+  if (_gpxHealthInFlight) return;
+  _gpxHealthInFlight = true;
   try {
     const res = await api("/api/health/gpx");
     gpxHealthIssues = res.issues || [];
@@ -7796,10 +8279,13 @@ async function pollGpxHealth() {
       }
     }
     const modal = document.getElementById("attention-modal");
-    if (modal && !modal.classList.contains("hidden")) {
+    // Don't rebuild the list under the user's focus/click.
+    if (modal && !modal.classList.contains("hidden") && !modal.contains(document.activeElement)) {
       renderAttentionModal();
     }
-  } catch {}
+  } catch {} finally {
+    _gpxHealthInFlight = false;
+  }
 }
 
 function _setAttentionBanner(msg, level = "ok") {
@@ -7875,8 +8361,10 @@ window.editGpxFromAttention = (trailId) => {
 };
 
 window.deleteFromAttention = (trailId) => {
+  const row = document.querySelector(`.attention-row[data-trail-id="${trailId}"]`);
+  const name = row ? row.dataset.trailName : undefined;
   document.getElementById("attention-modal").classList.add("hidden");
-  window.openDeleteTrailModal(trailId);
+  window.openDeleteTrailModal(trailId, name);
 };
 
 const _btnOpenAttention = document.getElementById("btn-open-attention");
@@ -7931,13 +8419,13 @@ setTimeout(() => {
 /* ==================== DELETE TRAIL MODAL ==================== */
 let pendingDeleteTrailId = null;
 
-window.openDeleteTrailModal = (id) => {
+window.openDeleteTrailModal = (id, fallbackName) => {
   const t = (state.trails || []).find((x) => x.id === id);
-  if (!t) return;
   pendingDeleteTrailId = id;
-  document.getElementById("delete-trail-name").textContent = t.name || "this trail";
+  document.getElementById("delete-trail-name").textContent =
+    (t && t.name) || fallbackName || "this trail";
   document.getElementById("delete-trail-subtitle").textContent =
-    [t.state, t.country].filter(Boolean).join(", ") || "Saved trail";
+    (t && [t.state, t.country].filter(Boolean).join(", ")) || "Saved trail";
   document.getElementById("delete-trail-from-disk").checked = true;
   document.getElementById("delete-trail-modal").classList.remove("hidden");
 };
@@ -8373,9 +8861,9 @@ document.getElementById("map-context-menu").addEventListener("click", async (e) 
   hideMapContextMenu();
 
   if (act === "zoom-in") {
-    m.easeTo({ center: lngLat, zoom: Math.min(18, m.getZoom() + 1.5), duration: 320 });
+    m.easeTo({ center: lngLat, zoom: Math.min(18, m.getZoom() + 1.5), duration: motionDuration(320) });
   } else if (act === "zoom-out") {
-    m.easeTo({ center: lngLat, zoom: Math.max(1.5, m.getZoom() - 1.5), duration: 320 });
+    m.easeTo({ center: lngLat, zoom: Math.max(1.5, m.getZoom() - 1.5), duration: motionDuration(320) });
   } else if (act === "box-zoom") {
     const bzBtn = document.getElementById(mode === "explore" ? "btn-explore-box-zoom" : "btn-box-zoom");
     if (bzBtn) bzBtn.click();
@@ -8397,7 +8885,7 @@ document.getElementById("map-context-menu").addEventListener("click", async (e) 
         exploreFocusPopup = null;
       }
       exploreSuppressNextAutoScan = true;
-      m.easeTo({ center: [-98.5, 39.5], zoom: 2.6, pitch: 0, bearing: 0, duration: 750 });
+      m.easeTo({ center: [-98.5, 39.5], zoom: 2.6, pitch: 0, bearing: 0, duration: motionDuration(750) });
     } else {
       if (state.isTerrain3D) {
         state.isTerrain3D = false;
@@ -8411,11 +8899,11 @@ document.getElementById("map-context-menu").addEventListener("click", async (e) 
       const projBtn = document.getElementById("btn-projection");
       if (projBtn) projBtn.textContent = "3D Globe";
       try { m.setProjection({ type: "globe" }); } catch {}
-      m.easeTo({ center: [-98.5, 39.5], zoom: 2.4, pitch: 0, bearing: 0, duration: 750 });
+      m.easeTo({ center: [-98.5, 39.5], zoom: 2.4, pitch: 0, bearing: 0, duration: motionDuration(750) });
     }
   } else if (act === "explore-here") {
     if (mode === "explore") {
-      m.easeTo({ center: lngLat, zoom: Math.max(12.2, m.getZoom()), duration: 400 });
+      m.easeTo({ center: lngLat, zoom: Math.max(12.2, m.getZoom()), duration: motionDuration(400) });
       exploreLastAutoBbox = "";
       setTimeout(() => runExploreScan(false), 450);
     } else {
@@ -8457,22 +8945,22 @@ document.addEventListener("keydown", (e) => {
 
   if (e.key === "+" || e.key === "=") {
     e.preventDefault();
-    activeMap.zoomIn({ duration: 220 });
+    activeMap.zoomIn({ duration: motionDuration(220) });
   } else if (e.key === "-" || e.key === "_") {
     e.preventDefault();
-    activeMap.zoomOut({ duration: 220 });
+    activeMap.zoomOut({ duration: motionDuration(220) });
   } else if (e.key === "ArrowUp") {
     e.preventDefault();
-    activeMap.panBy([0, -140], { duration: 180 });
+    activeMap.panBy([0, -140], { duration: motionDuration(180) });
   } else if (e.key === "ArrowDown") {
     e.preventDefault();
-    activeMap.panBy([0, 140], { duration: 180 });
+    activeMap.panBy([0, 140], { duration: motionDuration(180) });
   } else if (e.key === "ArrowLeft") {
     e.preventDefault();
-    activeMap.panBy([-140, 0], { duration: 180 });
+    activeMap.panBy([-140, 0], { duration: motionDuration(180) });
   } else if (e.key === "ArrowRight") {
     e.preventDefault();
-    activeMap.panBy([140, 0], { duration: 180 });
+    activeMap.panBy([140, 0], { duration: motionDuration(180) });
   }
 });
 
@@ -8672,7 +9160,8 @@ function collectUiState() {
       sortAsc: state.sortAsc !== false,
       expandedGroups: [...(state.expandedGroups || [])],
       results: Array.isArray(state.prefetchResults) ? state.prefetchResults.slice(0, 1000) : [],
-      webLinks: Array.isArray(state.webLinks) ? state.webLinks.slice(0, 50) : [],
+      webResults: state.webResults || null,
+      webLinksOpen: !!state.webLinksOpen,
     },
     ideas: {
       query: document.getElementById("ideas-query")?.value || "",
@@ -8684,7 +9173,12 @@ function collectUiState() {
   };
 }
 
-async function saveUiStateNow(useBeacon = false) {
+let _uiStateSaveChain = Promise.resolve();
+function saveUiStateNow(useBeacon = false) {
+  _uiStateSaveChain = _uiStateSaveChain.then(() => _saveUiStateNowImpl(useBeacon));
+  return _uiStateSaveChain;
+}
+async function _saveUiStateNowImpl(useBeacon = false) {
   if (_uiStateRestoring) return;
   if (_uiStateSaveTimer) {
     clearTimeout(_uiStateSaveTimer);
@@ -8756,9 +9250,15 @@ function applyRestoredUiState(saved) {
       if (Array.isArray(d.expandedGroups)) {
         state.expandedGroups = new Set(d.expandedGroups);
       }
+      if (d.webResults && !(Array.isArray(d.results) && d.results.length)) {
+        state.webResults = d.webResults;
+        state.webLinksOpen = !!d.webLinksOpen;
+        renderWebLinksPanel();
+      }
       if (Array.isArray(d.results) && d.results.length) {
         state.prefetchResults = d.results;
-        state.webLinks = Array.isArray(d.webLinks) ? d.webLinks : [];
+        state.webResults = d.webResults || null;
+        state.webLinksOpen = !!d.webLinksOpen;
         renderPrefetchResults();
       }
     }
@@ -8805,7 +9305,21 @@ window.addEventListener("beforeunload", () => saveUiStateNow(true));
   applyPlatformLabels();
   hydrateTrailTypeChipIcons();
   initDraggableBgWindow();
+  initModalDialogs();
+  labelIconOnlyButtons();
+  syncPressedStates();
   initMap();
+  // Library loads independently of the map so a CDN failure can't
+  // strand the app on "Loading library...".
+  refreshLibrary();
+  api("/api/health", { timeoutMs: 5000 }).then((h) => {
+    if (h && h.version) {
+      const verEl = document.getElementById("app-version-label");
+      if (verEl) verEl.textContent = `v${h.version}`;
+      const cornerVer = document.getElementById("version-corner-badge");
+      if (cornerVer) cornerVer.textContent = `FindTrails v${h.version}`;
+    }
+  }).catch(() => {});
   setInterval(checkServerHeartbeat, 2000);
   setInterval(pollQueue, 2500);
   try {
@@ -8816,7 +9330,8 @@ window.addEventListener("beforeunload", () => saveUiStateNow(true));
     ]);
     applyRestoredUiState(savedUi);
   } catch {
-    setServerStatus(false);
+    // One failed boot load is a reconnecting hiccup, not "app closed".
+    _applyServerHealth(serverHealth.record(false));
   }
   setTimeout(() => checkAppUpdate(false, false), 3000);
 })();
