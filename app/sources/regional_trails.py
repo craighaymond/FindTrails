@@ -6,8 +6,10 @@ from typing import Any
 import gpxpy.gpx
 import httpx
 
+from app.bounded_cache import BoundedTTLCache
 from app.geocoder import reverse_geocode_offline
 from app.gpx_utils import haversine_m
+from app.http_client import get_async_client
 from app.sources.base import USER_AGENT, SearchResult, SourceAdapter, meaningful_terms
 
 _NZ_DOC_QUERY_URL = (
@@ -71,7 +73,7 @@ class NZDOCTrailsAdapter(SourceAdapter):
     website = "https://www.doc.govt.nz"
 
     def __init__(self) -> None:
-        self._cache: dict[str, dict[str, Any]] = {}
+        self._cache: BoundedTTLCache[str, dict[str, Any]] = BoundedTTLCache(maxsize=500, ttl_seconds=3600.0)
 
     async def search(self, query: str, max_results: int = 250) -> list[SearchResult]:
         terms = [t.replace("'", "''") for t in meaningful_terms(query) if len(t) >= 3]
@@ -84,24 +86,22 @@ class NZDOCTrailsAdapter(SourceAdapter):
         clauses = [f"UPPER(TechObjectName) LIKE UPPER('%{t}%')" for t in use_terms[:3]]
         where = " AND ".join(clauses)
 
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=20.0,
-            follow_redirects=True,
-        ) as client:
-            resp = await client.get(
-                _NZ_DOC_QUERY_URL,
-                params={
-                    "where": where,
-                    "outFields": "OBJECTID,TechObjectName,SubObjectType,CharValue2,CharValue3,CharValue5,CharValue6",
-                    "returnGeometry": "true",
-                    "outSR": "4326",
-                    "resultRecordCount": str(min(max_results * 2, 400)),
-                    "f": "json",
-                },
-            )
-            resp.raise_for_status()
-            data = resp.json()
+        client = get_async_client()  # shared keep-alive client
+        resp = await client.get(
+            _NZ_DOC_QUERY_URL,
+            params={
+                "where": where,
+                "outFields": "OBJECTID,TechObjectName,SubObjectType,CharValue2,CharValue3,CharValue5,CharValue6",
+                "returnGeometry": "true",
+                "maxAllowableOffset": "0.00005",  # ~5 m server-side simplification
+                "geometryPrecision": "6",
+                "outSR": "4326",
+                "resultRecordCount": str(min(max_results * 2, 400)),
+                "f": "json",
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
 
         grouped: dict[str, dict[str, Any]] = {}
         for feat in data.get("features") or []:
@@ -172,23 +172,19 @@ class NZDOCTrailsAdapter(SourceAdapter):
             return _paths_to_gpx(cached["paths"], name, "FindTrails (NZ DOC)"), f"{name}.gpx"
 
         oid = re.sub(r"^nzdoc_", "", str(item_id))
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=20.0,
-            follow_redirects=True,
-        ) as client:
-            resp = await client.get(
-                _NZ_DOC_QUERY_URL,
-                params={
-                    "where": f"OBJECTID={int(oid)}" if oid.isdigit() else "1=0",
-                    "outFields": "OBJECTID,TechObjectName",
-                    "returnGeometry": "true",
-                    "outSR": "4326",
-                    "f": "json",
-                },
-            )
-            resp.raise_for_status()
-            feats = resp.json().get("features") or []
+        client = get_async_client()  # shared keep-alive client
+        resp = await client.get(
+            _NZ_DOC_QUERY_URL,
+            params={
+                "where": f"OBJECTID={int(oid)}" if oid.isdigit() else "1=0",
+                "outFields": "OBJECTID,TechObjectName",
+                "returnGeometry": "true",
+                "outSR": "4326",
+                "f": "json",
+            },
+        )
+        resp.raise_for_status()
+        feats = resp.json().get("features") or []
         if not feats:
             raise ValueError(f"NZ DOC track {item_id} not found.")
         attrs = feats[0].get("attributes") or {}
@@ -204,7 +200,7 @@ class BCRecTrailsAdapter(SourceAdapter):
     website = "https://www.sitesandtrailsbc.ca"
 
     def __init__(self) -> None:
-        self._cache: dict[str, dict[str, Any]] = {}
+        self._cache: BoundedTTLCache[str, dict[str, Any]] = BoundedTTLCache(maxsize=500, ttl_seconds=3600.0)
 
     async def search(self, query: str, max_results: int = 250) -> list[SearchResult]:
         terms = [t.replace("'", "''") for t in meaningful_terms(query) if len(t) >= 3]
@@ -219,26 +215,22 @@ class BCRecTrailsAdapter(SourceAdapter):
         ]
         cql = " AND ".join(clauses)
 
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=20.0,
-            follow_redirects=True,
-        ) as client:
-            resp = await client.get(
-                _BC_WFS_URL,
-                params={
-                    "service": "WFS",
-                    "version": "1.1.0",
-                    "request": "GetFeature",
-                    "typeName": "pub:WHSE_FOREST_TENURE.FTEN_RECREATION_LINES_SVW",
-                    "outputFormat": "json",
-                    "srsName": "EPSG:4326",
-                    "maxFeatures": str(min(max_results * 2, 300)),
-                    "CQL_FILTER": cql,
-                },
-            )
-            resp.raise_for_status()
-            data = resp.json()
+        client = get_async_client()  # shared keep-alive client
+        resp = await client.get(
+            _BC_WFS_URL,
+            params={
+                "service": "WFS",
+                "version": "1.1.0",
+                "request": "GetFeature",
+                "typeName": "pub:WHSE_FOREST_TENURE.FTEN_RECREATION_LINES_SVW",
+                "outputFormat": "json",
+                "srsName": "EPSG:4326",
+                "maxFeatures": str(min(max_results * 2, 300)),
+                "CQL_FILTER": cql,
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
 
         grouped: dict[str, dict[str, Any]] = {}
         for feat in data.get("features") or []:
@@ -304,26 +296,22 @@ class BCRecTrailsAdapter(SourceAdapter):
             return _paths_to_gpx(cached["paths"], name, "FindTrails (BC Rec Trails)"), f"{name}.gpx"
 
         oid = re.sub(r"^bc_", "", str(item_id))
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=20.0,
-            follow_redirects=True,
-        ) as client:
-            resp = await client.get(
-                _BC_WFS_URL,
-                params={
-                    "service": "WFS",
-                    "version": "1.1.0",
-                    "request": "GetFeature",
-                    "typeName": "pub:WHSE_FOREST_TENURE.FTEN_RECREATION_LINES_SVW",
-                    "outputFormat": "json",
-                    "srsName": "EPSG:4326",
-                    "maxFeatures": "5",
-                    "CQL_FILTER": f"OBJECTID={int(oid)}" if oid.isdigit() else "1=0",
-                },
-            )
-            resp.raise_for_status()
-            feats = resp.json().get("features") or []
+        client = get_async_client()  # shared keep-alive client
+        resp = await client.get(
+            _BC_WFS_URL,
+            params={
+                "service": "WFS",
+                "version": "1.1.0",
+                "request": "GetFeature",
+                "typeName": "pub:WHSE_FOREST_TENURE.FTEN_RECREATION_LINES_SVW",
+                "outputFormat": "json",
+                "srsName": "EPSG:4326",
+                "maxFeatures": "5",
+                "CQL_FILTER": f"OBJECTID={int(oid)}" if oid.isdigit() else "1=0",
+            },
+        )
+        resp.raise_for_status()
+        feats = resp.json().get("features") or []
         if not feats:
             raise ValueError(f"BC trail {item_id} not found.")
         props = feats[0].get("properties") or {}
@@ -341,7 +329,7 @@ class SwissMobilTrailsAdapter(SourceAdapter):
     website = "https://schweizmobil.ch"
 
     def __init__(self) -> None:
-        self._cache: dict[str, dict[str, Any]] = {}
+        self._cache: BoundedTTLCache[str, dict[str, Any]] = BoundedTTLCache(maxsize=500, ttl_seconds=3600.0)
 
     async def search(self, query: str, max_results: int = 250) -> list[SearchResult]:
         terms = [t for t in meaningful_terms(query) if len(t) >= 3]
@@ -357,80 +345,76 @@ class SwissMobilTrailsAdapter(SourceAdapter):
         results: list[SearchResult] = []
         seen: set[str] = set()
 
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=15.0,
-            follow_redirects=True,
-        ) as client:
-            for layer_id, activity, cat_label in layers:
-                try:
-                    resp = await client.get(
-                        _SWISSTOPO_FIND_URL,
-                        params={
-                            "layer": layer_id,
-                            "searchText": search_text,
-                            "searchField": "chmobil_title",
-                            "returnGeometry": "true",
-                            "sr": "4326",
-                            "geometryFormat": "geojson",
-                        },
-                    )
-                    if resp.status_code != 200:
-                        continue
-                    items = resp.json().get("results") or []
-                except Exception:
+        client = get_async_client()  # shared keep-alive client
+        for layer_id, activity, cat_label in layers:
+            try:
+                resp = await client.get(
+                    _SWISSTOPO_FIND_URL,
+                    params={
+                        "layer": layer_id,
+                        "searchText": search_text,
+                        "searchField": "chmobil_title",
+                        "returnGeometry": "true",
+                        "sr": "4326",
+                        "geometryFormat": "geojson",
+                    },
+                )
+                if resp.status_code != 200:
+                    continue
+                items = resp.json().get("results") or []
+            except Exception:
+                continue
+
+            for feat in items:
+                fid = str(feat.get("featureId") or feat.get("id") or "").strip()
+                if not fid:
+                    continue
+                sid = f"ch_{layer_id.split('.')[-1]}_{fid}"
+                if sid in seen:
+                    continue
+                seen.add(sid)
+
+                props = feat.get("properties") or {}
+                geom = feat.get("geometry") or {}
+                gtype = geom.get("type")
+                coords = geom.get("coordinates") or []
+                if gtype == "LineString" and len(coords) >= 2:
+                    paths = [coords]
+                elif gtype == "MultiLineString" and coords:
+                    paths = [c for c in coords if len(c) >= 2]
+                else:
+                    continue
+                if not paths:
                     continue
 
-                for feat in items:
-                    fid = str(feat.get("featureId") or feat.get("id") or "").strip()
-                    if not fid:
-                        continue
-                    sid = f"ch_{layer_id.split('.')[-1]}_{fid}"
-                    if sid in seen:
-                        continue
-                    seen.add(sid)
+                name = str(props.get("chmobil_title") or props.get("label") or f"Swiss Route {fid}").strip()
+                rnum = props.get("chmobil_route_number")
+                first_pt = paths[0][0]
+                lat, lon = float(first_pt[1]), float(first_pt[0])
+                country, state = reverse_geocode_offline(lat, lon)
+                self._cache[sid] = {"name": name, "paths": paths, "layer": layer_id, "fid": fid}
+                dist_km = _paths_distance_km(paths)
 
-                    props = feat.get("properties") or {}
-                    geom = feat.get("geometry") or {}
-                    gtype = geom.get("type")
-                    coords = geom.get("coordinates") or []
-                    if gtype == "LineString" and len(coords) >= 2:
-                        paths = [coords]
-                    elif gtype == "MultiLineString" and coords:
-                        paths = [c for c in coords if len(c) >= 2]
-                    else:
-                        continue
-                    if not paths:
-                        continue
-
-                    name = str(props.get("chmobil_title") or props.get("label") or f"Swiss Route {fid}").strip()
-                    rnum = props.get("chmobil_route_number")
-                    first_pt = paths[0][0]
-                    lat, lon = float(first_pt[1]), float(first_pt[0])
-                    country, state = reverse_geocode_offline(lat, lon)
-                    self._cache[sid] = {"name": name, "paths": paths, "layer": layer_id, "fid": fid}
-                    dist_km = _paths_distance_km(paths)
-
-                    results.append(
-                        SearchResult(
-                            source=self.source_id,
-                            source_id=sid,
-                            name=name,
-                            region=f"{cat_label} #{rnum}" if rnum else cat_label,
-                            country=country or "Switzerland",
-                            state=state or "",
-                            distance_km=round(dist_km, 2) if dist_km > 0 else None,
-                            category=cat_label,
-                            route_type="Trail",
-                            activities=[activity],
-                            description=f"Official SwitzerlandMobility {cat_label} route",
-                            lat=round(lat, 5),
-                            lon=round(lon, 5),
-                            url=self.website,
-                        )
+                results.append(
+                    SearchResult(
+                        source=self.source_id,
+                        source_id=sid,
+                        name=name,
+                        region=f"{cat_label} #{rnum}" if rnum else cat_label,
+                        country=country or "Switzerland",
+                        state=state or "",
+                        distance_km=round(dist_km, 2) if dist_km > 0 else None,
+                        category=cat_label,
+                        route_type="Trail",
+                        activities=[activity],
+                        description=f"Official SwitzerlandMobility {cat_label} route",
+                        lat=round(lat, 5),
+                        lon=round(lon, 5),
+                        url=self.website,
                     )
-                    if len(results) >= max_results:
-                        return results
+                )
+                if len(results) >= max_results:
+                    return results
         return results
 
     async def download_gpx(self, item_id: str, fallback_name: str = "Swiss Trail") -> tuple[bytes, str]:
@@ -444,17 +428,13 @@ class SwissMobilTrailsAdapter(SourceAdapter):
             raise ValueError(f"Unknown SwitzerlandMobility route ID: {item_id}")
         layer_id = f"ch.astra.{m.group(1)}"
         fid = m.group(2)
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=15.0,
-            follow_redirects=True,
-        ) as client:
-            resp = await client.get(
-                f"https://api3.geo.admin.ch/rest/services/api/MapServer/{layer_id}/{fid}",
-                params={"sr": "4326", "geometryFormat": "geojson"},
-            )
-            resp.raise_for_status()
-            feat = resp.json().get("feature") or {}
+        client = get_async_client()  # shared keep-alive client
+        resp = await client.get(
+            f"https://api3.geo.admin.ch/rest/services/api/MapServer/{layer_id}/{fid}",
+            params={"sr": "4326", "geometryFormat": "geojson"},
+        )
+        resp.raise_for_status()
+        feat = resp.json().get("feature") or {}
         props = feat.get("properties") or {}
         geom = feat.get("geometry") or {}
         coords = geom.get("coordinates") or []
@@ -472,7 +452,7 @@ class ParksCanadaTrailsAdapter(SourceAdapter):
     website = "https://parks.canada.ca"
 
     def __init__(self) -> None:
-        self._cache: dict[str, dict[str, Any]] = {}
+        self._cache: BoundedTTLCache[str, dict[str, Any]] = BoundedTTLCache(maxsize=500, ttl_seconds=3600.0)
 
     async def search(self, query: str, max_results: int = 250) -> list[SearchResult]:
         terms = [t.replace("'", "''") for t in meaningful_terms(query) if len(t) >= 3]
@@ -487,24 +467,22 @@ class ParksCanadaTrailsAdapter(SourceAdapter):
         ]
         where = " AND ".join(clauses)
 
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=20.0,
-            follow_redirects=True,
-        ) as client:
-            resp = await client.get(
-                _PARKS_CANADA_QUERY_URL,
-                params={
-                    "where": where,
-                    "outFields": "OBJECTID,Name_Official_e,Nom_Officiel_f,URL_e,General_Activity",
-                    "returnGeometry": "true",
-                    "outSR": "4326",
-                    "resultRecordCount": str(min(max_results * 2, 400)),
-                    "f": "json",
-                },
-            )
-            resp.raise_for_status()
-            data = resp.json()
+        client = get_async_client()  # shared keep-alive client
+        resp = await client.get(
+            _PARKS_CANADA_QUERY_URL,
+            params={
+                "where": where,
+                "outFields": "OBJECTID,Name_Official_e,Nom_Officiel_f,URL_e,General_Activity",
+                "returnGeometry": "true",
+                "maxAllowableOffset": "0.00005",  # ~5 m server-side simplification
+                "geometryPrecision": "6",
+                "outSR": "4326",
+                "resultRecordCount": str(min(max_results * 2, 400)),
+                "f": "json",
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
 
         grouped: dict[str, dict[str, Any]] = {}
         for feat in data.get("features") or []:
@@ -563,23 +541,19 @@ class ParksCanadaTrailsAdapter(SourceAdapter):
             return _paths_to_gpx(cached["paths"], name, "FindTrails (Parks Canada)"), f"{name}.gpx"
 
         oid = re.sub(r"^pc_", "", str(item_id))
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=20.0,
-            follow_redirects=True,
-        ) as client:
-            resp = await client.get(
-                _PARKS_CANADA_QUERY_URL,
-                params={
-                    "where": f"OBJECTID={int(oid)}" if oid.isdigit() else "1=0",
-                    "outFields": "OBJECTID,Name_Official_e,Nom_Officiel_f",
-                    "returnGeometry": "true",
-                    "outSR": "4326",
-                    "f": "json",
-                },
-            )
-            resp.raise_for_status()
-            feats = resp.json().get("features") or []
+        client = get_async_client()  # shared keep-alive client
+        resp = await client.get(
+            _PARKS_CANADA_QUERY_URL,
+            params={
+                "where": f"OBJECTID={int(oid)}" if oid.isdigit() else "1=0",
+                "outFields": "OBJECTID,Name_Official_e,Nom_Officiel_f",
+                "returnGeometry": "true",
+                "outSR": "4326",
+                "f": "json",
+            },
+        )
+        resp.raise_for_status()
+        feats = resp.json().get("features") or []
         if not feats:
             raise ValueError(f"Parks Canada trail {item_id} not found.")
         attrs = feats[0].get("attributes") or {}
@@ -595,7 +569,7 @@ class QLDParksTrailsAdapter(SourceAdapter):
     website = "https://parks.desi.qld.gov.au"
 
     def __init__(self) -> None:
-        self._cache: dict[str, dict[str, Any]] = {}
+        self._cache: BoundedTTLCache[str, dict[str, Any]] = BoundedTTLCache(maxsize=500, ttl_seconds=3600.0)
 
     async def search(self, query: str, max_results: int = 250) -> list[SearchResult]:
         terms = [t.replace("'", "''") for t in meaningful_terms(query) if len(t) >= 3]
@@ -607,24 +581,22 @@ class QLDParksTrailsAdapter(SourceAdapter):
         clauses = [f"UPPER(name) LIKE UPPER('%{t}%')" for t in use_terms[:3]]
         where = " AND ".join(clauses)
 
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=20.0,
-            follow_redirects=True,
-        ) as client:
-            resp = await client.get(
-                _QLD_PARKS_QUERY_URL,
-                params={
-                    "where": where,
-                    "outFields": "objectid,name,subcat,material,status,ped,mtb,horse,traffic",
-                    "returnGeometry": "true",
-                    "outSR": "4326",
-                    "resultRecordCount": str(min(max_results * 2, 300)),
-                    "f": "json",
-                },
-            )
-            resp.raise_for_status()
-            data = resp.json()
+        client = get_async_client()  # shared keep-alive client
+        resp = await client.get(
+            _QLD_PARKS_QUERY_URL,
+            params={
+                "where": where,
+                "outFields": "objectid,name,subcat,material,status,ped,mtb,horse,traffic",
+                "returnGeometry": "true",
+                "maxAllowableOffset": "0.00005",  # ~5 m server-side simplification
+                "geometryPrecision": "6",
+                "outSR": "4326",
+                "resultRecordCount": str(min(max_results * 2, 300)),
+                "f": "json",
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
 
         grouped: dict[str, dict[str, Any]] = {}
         for feat in data.get("features") or []:
@@ -694,23 +666,19 @@ class QLDParksTrailsAdapter(SourceAdapter):
             return _paths_to_gpx(cached["paths"], name, "FindTrails (QLD Parks)"), f"{name}.gpx"
 
         oid = re.sub(r"^qld_", "", str(item_id))
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=20.0,
-            follow_redirects=True,
-        ) as client:
-            resp = await client.get(
-                _QLD_PARKS_QUERY_URL,
-                params={
-                    "where": f"objectid={int(oid)}" if oid.isdigit() else "1=0",
-                    "outFields": "objectid,name",
-                    "returnGeometry": "true",
-                    "outSR": "4326",
-                    "f": "json",
-                },
-            )
-            resp.raise_for_status()
-            feats = resp.json().get("features") or []
+        client = get_async_client()  # shared keep-alive client
+        resp = await client.get(
+            _QLD_PARKS_QUERY_URL,
+            params={
+                "where": f"objectid={int(oid)}" if oid.isdigit() else "1=0",
+                "outFields": "objectid,name",
+                "returnGeometry": "true",
+                "outSR": "4326",
+                "f": "json",
+            },
+        )
+        resp.raise_for_status()
+        feats = resp.json().get("features") or []
         if not feats:
             raise ValueError(f"QLD track {item_id} not found.")
         attrs = feats[0].get("attributes") or {}
@@ -726,7 +694,7 @@ class UKNationalTrailsAdapter(SourceAdapter):
     website = "https://www.nationaltrail.co.uk"
 
     def __init__(self) -> None:
-        self._cache: dict[str, dict[str, Any]] = {}
+        self._cache: BoundedTTLCache[str, dict[str, Any]] = BoundedTTLCache(maxsize=500, ttl_seconds=3600.0)
 
     async def search(self, query: str, max_results: int = 250) -> list[SearchResult]:
         terms = [t.replace("'", "''") for t in meaningful_terms(query) if len(t) >= 3]
@@ -738,23 +706,21 @@ class UKNationalTrailsAdapter(SourceAdapter):
         clauses = [f"(UPPER(Name) LIKE UPPER('%{t}%') OR UPPER(Start) LIKE UPPER('%{t}%') OR UPPER(End_) LIKE UPPER('%{t}%'))" for t in use_terms[:3]]
         where = " AND ".join(clauses)
 
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=20.0,
-            follow_redirects=True,
-        ) as client:
-            resp = await client.get(
-                _UK_NATIONAL_TRAILS_QUERY_URL,
-                params={
-                    "where": where,
-                    "outFields": "OBJECTID,Name,Start,End_,Length_Km",
-                    "returnGeometry": "true",
-                    "outSR": "4326",
-                    "f": "json",
-                },
-            )
-            resp.raise_for_status()
-            data = resp.json()
+        client = get_async_client()  # shared keep-alive client
+        resp = await client.get(
+            _UK_NATIONAL_TRAILS_QUERY_URL,
+            params={
+                "where": where,
+                "outFields": "OBJECTID,Name,Start,End_,Length_Km",
+                "returnGeometry": "true",
+                "maxAllowableOffset": "0.00005",  # ~5 m server-side simplification
+                "geometryPrecision": "6",
+                "outSR": "4326",
+                "f": "json",
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
 
         results: list[SearchResult] = []
         for feat in data.get("features") or []:
@@ -801,23 +767,19 @@ class UKNationalTrailsAdapter(SourceAdapter):
             return _paths_to_gpx(cached["paths"], name, "FindTrails (Natural England)"), f"{name}.gpx"
 
         oid = re.sub(r"^uknt_", "", str(item_id))
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=20.0,
-            follow_redirects=True,
-        ) as client:
-            resp = await client.get(
-                _UK_NATIONAL_TRAILS_QUERY_URL,
-                params={
-                    "where": f"OBJECTID={int(oid)}" if oid.isdigit() else "1=0",
-                    "outFields": "OBJECTID,Name",
-                    "returnGeometry": "true",
-                    "outSR": "4326",
-                    "f": "json",
-                },
-            )
-            resp.raise_for_status()
-            feats = resp.json().get("features") or []
+        client = get_async_client()  # shared keep-alive client
+        resp = await client.get(
+            _UK_NATIONAL_TRAILS_QUERY_URL,
+            params={
+                "where": f"OBJECTID={int(oid)}" if oid.isdigit() else "1=0",
+                "outFields": "OBJECTID,Name",
+                "returnGeometry": "true",
+                "outSR": "4326",
+                "f": "json",
+            },
+        )
+        resp.raise_for_status()
+        feats = resp.json().get("features") or []
         if not feats:
             raise ValueError(f"UK National Trail {item_id} not found.")
         attrs = feats[0].get("attributes") or {}
@@ -833,7 +795,7 @@ class NorwayKartverketAdapter(SourceAdapter):
     website = "https://www.geonorge.no"
 
     def __init__(self) -> None:
-        self._cache: dict[str, dict[str, Any]] = {}
+        self._cache: BoundedTTLCache[str, dict[str, Any]] = BoundedTTLCache(maxsize=500, ttl_seconds=3600.0)
 
     async def search(self, query: str, max_results: int = 250) -> list[SearchResult]:
         # Turrutebasen WFS is spatial-first (best used in Explore); keyword search is covered by OSM + Waymarked.
