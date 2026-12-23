@@ -2231,6 +2231,33 @@ input:focus, select:focus {
   gap: 6px;
   line-height: 1.35;
 }
+.bg-activity-item-label {
+  flex: 1;
+  min-width: 0;
+}
+.bg-stop-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  border-radius: 5px;
+  background: rgba(239, 68, 68, 0.12);
+  color: #f87171;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, transform 0.1s;
+}
+.bg-stop-btn:hover {
+  background: rgba(239, 68, 68, 0.28);
+  border-color: #ef4444;
+  color: #ffffff;
+}
+.bg-stop-btn:active {
+  transform: scale(0.93);
+}
 .bg-activity-dot {
   width: 6px;
   height: 6px;

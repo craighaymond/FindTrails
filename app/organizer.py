@@ -11,6 +11,7 @@ from app.config import AppSettings, load_settings
 from app.database import (
     delete_trail_record,
     get_spatial_candidates,
+    get_trail_by_id,
     get_trail_by_sha256,
     insert_trail,
     list_trails,
@@ -295,6 +296,36 @@ def _enrich_single_trail(t: dict[str, Any]) -> tuple[int, Any, bool] | None:
         return (t["id"], parsed, did_ele)
     except Exception:
         return None
+
+
+def enrich_trail_by_id(trail_id: int) -> dict[str, Any] | None:
+    """Fetch DEM elevation for a single library trail and persist it to disk + SQLite."""
+    t = get_trail_by_id(trail_id, include_geojson=False)
+    if not t:
+        return None
+    res = _enrich_single_trail(t)
+    if res is None:
+        return {
+            "enriched": False,
+            "elevation_gain_m": t["elevation_gain_m"],
+            "elevation_loss_m": t["elevation_loss_m"],
+            "route_type": t["route_type"],
+        }
+    _, parsed, did_ele = res
+    update_trail_stats(
+        trail_id,
+        parsed.elevation_gain_m,
+        parsed.elevation_loss_m,
+        parsed.route_type,
+        parsed.sha256,
+        parsed.gpx_date,
+    )
+    return {
+        "enriched": did_ele,
+        "elevation_gain_m": parsed.elevation_gain_m,
+        "elevation_loss_m": parsed.elevation_loss_m,
+        "route_type": parsed.route_type,
+    }
 
 
 def enrich_library_trails() -> dict[str, int]:

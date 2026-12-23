@@ -6,7 +6,7 @@
   <title>FindTrails</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=1.0.4" />
+  <link rel="stylesheet" href="/static/styles.css?v=1.0.5" />
 </head>
 <body>
   <header class="topbar">
@@ -59,7 +59,7 @@
       <aside class="sidebar">
         <div class="dropzone" id="dropzone">
           <input type="file" id="file-input" accept=".gpx,.kml,.kmz,.geojson,.json,.fit,.tcx" multiple hidden />
-          <strong>Drop trail files here</strong> or <button class="link-btn" id="browse-btn" type="button">browse</button>
+          <strong>Import: Drop trail files here</strong> or <button class="link-btn" id="browse-btn" type="button">browse</button>
           <div class="muted small">GPX, KML, KMZ, GeoJSON, FIT, TCX → auto-filed to Country / State</div>
         </div>
 
@@ -353,12 +353,6 @@
           <button class="map-btn" id="btn-explore-camp-water" type="button" title="Show public/free campsites & water sources">⛺ Camp &amp; Water</button>
           <button class="map-btn" id="btn-explore-snapshot" type="button" title="Capture a shareable image or printable map of this view">📷 Snapshot</button>
         </div>
-        <div class="public-lands-legend hidden" id="explore-public-lands-legend" style="top:138px;">
-          <span><i class="legend-dot" style="background:#facc15;"></i>BLM</span>
-          <span><i class="legend-dot" style="background:#4ade80;"></i>USFS</span>
-          <span><i class="legend-dot" style="background:#c084fc;"></i>NPS</span>
-          <span><i class="legend-dot" style="background:#60a5fa;"></i>State</span>
-        </div>
 
         <div class="explore-top-bar">
           <div class="explore-action-row">
@@ -386,6 +380,12 @@
               Hide saved
             </label>
           </div>
+          <div class="public-lands-legend hidden" id="explore-public-lands-legend" style="position:static;width:fit-content;pointer-events:auto;">
+            <span><i class="legend-dot" style="background:#facc15;"></i>BLM</span>
+            <span><i class="legend-dot" style="background:#4ade80;"></i>USFS</span>
+            <span><i class="legend-dot" style="background:#c084fc;"></i>NPS</span>
+            <span><i class="legend-dot" style="background:#60a5fa;"></i>State</span>
+          </div>
         </div>
 
         <div class="explore-zoom-notice hidden" id="explore-zoom-notice">
@@ -393,22 +393,10 @@
         </div>
         <div class="explore-legend">
           <span><i class="legend-dot" style="background:linear-gradient(135deg,#06b6d4,#ec4899,#22c55e);"></i> Discovered</span>
-          <span><i class="legend-dot" style="background:#facc15;"></i> Selected</span>
           <span><i class="legend-dot" style="background:#ff6b2b;"></i> In Library</span>
         </div>
         <div class="sat-date-badge hidden" id="explore-sat-date-badge"></div>
         <div class="weather-card hidden" id="explore-weather-card"></div>
-
-        <div class="explore-bottom-bar hidden" id="explore-bottom-bar">
-          <span class="small" id="explore-counts">0 trails in view • 0 selected</span>
-          <div class="queue-actions">
-            <button class="btn btn-sm" id="btn-explore-select-all" type="button">Select All Visible</button>
-            <button class="btn btn-sm btn-ghost" id="btn-explore-clear-sel" type="button">Clear</button>
-            <button class="btn btn-sm btn-primary" id="btn-explore-download" type="button" disabled>
-              Download Selected (0)
-            </button>
-          </div>
-        </div>
         </div>
       </div>
     </section>
@@ -538,7 +526,7 @@
             <div class="settings-actions">
               <button class="btn btn-primary" id="btn-save-settings" type="button">Save Settings</button>
               <button class="btn" id="btn-rescan" type="button">Rescan Library Folder</button>
-              <button class="btn" id="btn-check-update" type="button">⬆ Check for Updates (<span id="app-version-label">v1.0.4</span>)</button>
+              <button class="btn" id="btn-check-update" type="button">⬆ Check for Updates (<span id="app-version-label">v1.0.5</span>)</button>
               <button class="btn btn-danger" id="btn-clear-cache" type="button" title="Clear all cached Explore trails (does not delete your saved My Trails GPX files)">Clear Cached Trails (<span id="cache-count">0</span>)</button>
             </div>
           </div>
@@ -879,7 +867,7 @@
     </div>
   </div>
 
-  <div id="version-corner-badge" class="version-corner-badge">FindTrails v1.0.4</div>
+  <div id="version-corner-badge" class="version-corner-badge">FindTrails v1.0.5</div>
 
   <!-- MAP RIGHT-CLICK CONTEXT MENU -->
   <div id="map-context-menu" class="map-context-menu hidden" role="menu">
@@ -904,6 +892,6 @@
   </div>
 
   <script src="https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.js"></script>
-  <script src="/static/app.js?v=1.0.4"></script>
+  <script src="/static/app.js?v=1.0.5"></script>
 </body>
 </html>

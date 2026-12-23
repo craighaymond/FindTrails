@@ -1012,6 +1012,28 @@ def api_enrich_library() -> dict[str, Any]:
     return {"status": "ok", "counts": counts}
 
 
+@app.post("/api/trails/{trail_id}/enrich-elevation")
+async def api_enrich_single_trail(trail_id: int) -> dict[str, Any]:
+    import asyncio
+    from app.gpx_utils import extract_elevation_profile
+    from app.organizer import enrich_trail_by_id
+
+    loop = asyncio.get_running_loop()
+    result = await loop.run_in_executor(get_worker_pool(), enrich_trail_by_id, trail_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Trail not found")
+    trail = get_trail_by_id(trail_id, include_geojson=False)
+    prof = None
+    if trail:
+        p = Path(trail["file_path"])
+        if p.exists():
+            prof = await loop.run_in_executor(get_worker_pool(), extract_elevation_profile, p.read_bytes())
+    return {
+        **result,
+        "profile": prof,
+    }
+
+
 @app.patch("/api/trails/{trail_id}/meta")
 def api_update_trail_meta(trail_id: int, req: TrailMetaRequest) -> dict[str, Any]:
     updated = update_trail_meta(trail_id, user_rating=req.user_rating, notes=req.notes)
@@ -1035,6 +1057,19 @@ async def api_ideas_search(
     return await search_trail_ideas(query=query, recency=recency, settings=load_settings())
 
 
+@app.get("/api/explore/plan")
+def api_explore_plan(
+    south: float = Query(...),
+    north: float = Query(...),
+    west: float = Query(...),
+    east: float = Query(...),
+    refresh: bool = Query(default=False),
+) -> dict[str, Any]:
+    from app.explore import plan_explore_tiles
+
+    return plan_explore_tiles(south, north, west, east, refresh=refresh)
+
+
 @app.get("/api/explore/bbox")
 async def api_explore_bbox(
     south: float = Query(...),
@@ -1042,11 +1077,12 @@ async def api_explore_bbox(
     west: float = Query(...),
     east: float = Query(...),
     refresh: bool = Query(default=False),
+    tile_key: str | None = Query(default=None),
 ) -> dict[str, Any]:
     from app.explore import explore_bbox
 
     try:
-        return await explore_bbox(south, north, west, east, refresh=refresh)
+        return await explore_bbox(south, north, west, east, refresh=refresh, tile_key=tile_key)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:

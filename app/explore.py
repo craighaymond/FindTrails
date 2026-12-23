@@ -2,20 +2,28 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
+import time
 from typing import Any
 
 import httpx
 
 from app.database import (
     get_all_existing_source_keys,
+    get_fresh_scanned_tiles,
     list_trails,
+    mark_tile_scanned,
     query_discovered_in_bbox,
     upsert_discovered_trails,
 )
 from app.geocoder import reverse_geocode_offline
 from app.gpx_utils import _downsample_coords, chain_segments, haversine_m
-from app.http_client import fetch_osm_bbox_elements, get_async_client
+from app.http_client import (
+    fetch_osm_bbox_elements,
+    fetch_overpass_trail_elements,
+    get_async_client,
+)
 from app.sources import SOURCES
 from app.threading_pool import get_worker_pool
 from app.sources.federal_trails import (
@@ -27,7 +35,55 @@ from app.sources.federal_trails import (
 )
 from app.sources.osm_park import _SAC_LABELS, _TRAIL_HIGHWAYS
 
-MAX_BBOX_SPAN_DEG = 0.24  # ~25 km max scan window per click
+MAX_BBOX_SPAN_DEG = 0.24  # ~25 km max scan window per chunk
+TILE_SIZE_DEG = 0.08  # Fixed world-grid tile size (~8-9 km) for cache-friendly panning
+TILE_CACHE_TTL_DAYS = 30
+MAX_PLAN_TILES = 25
+
+# Per-host concurrency caps so parallel chunk workers keep distinct servers busy
+# without flooding any single upstream API.
+_HOST_LIMITS: dict[str, int] = {
+    "osm": 2,
+    "usfs": 2,
+    "nps": 2,
+    "usgs": 2,
+    "blm": 2,
+}
+_HOST_SEMAPHORES: dict[tuple[int, str], asyncio.Semaphore] = {}
+_HOST_COOLDOWN_UNTIL: dict[str, tuple[float, int]] = {}  # host_key -> (monotonic_until, status_code)
+
+
+class _SourceThrottledError(Exception):
+    def __init__(self, host_key: str, status_code: int) -> None:
+        super().__init__(f"{host_key} HTTP {status_code}")
+        self.host_key = host_key
+        self.status_code = status_code
+
+
+def _check_host_cooldown(host_key: str) -> None:
+    entry = _HOST_COOLDOWN_UNTIL.get(host_key)
+    if entry and time.monotonic() < entry[0]:
+        raise _SourceThrottledError(host_key, entry[1])
+
+
+def _record_host_throttle(host_key: str, status_code: int, retry_after_hdr: str | None = None) -> None:
+    if retry_after_hdr and retry_after_hdr.isdigit():
+        wait_s = min(max(float(retry_after_hdr), 10.0), 120.0)
+    elif status_code == 403:
+        wait_s = 60.0
+    else:
+        wait_s = 25.0
+    _HOST_COOLDOWN_UNTIL[host_key] = (time.monotonic() + wait_s, status_code)
+
+
+def _get_host_semaphore(host_key: str) -> asyncio.Semaphore:
+    loop_id = id(asyncio.get_running_loop())
+    key = (loop_id, host_key)
+    sem = _HOST_SEMAPHORES.get(key)
+    if sem is None:
+        sem = asyncio.Semaphore(_HOST_LIMITS.get(host_key, 2))
+        _HOST_SEMAPHORES[key] = sem
+    return sem
 
 
 def _build_cache_record(
@@ -246,19 +302,25 @@ async def _fetch_osm_elements_adaptive(
     depth: int = 0,
 ) -> list[dict[str, Any]]:
     """
-    Fetch OSM elements for a bbox; if OSM rejects a dense city-adjacent box
-    (HTTP 400 / 50,000-node limit), gently subdivide into 2x2 quadrants.
+    Fallback OSM /api/0.6/map.json fetcher: ONLY subdivides on HTTP 400 (50k-node limit),
+    never on 429/403/503 throttling, and caps recursion at depth=1 to avoid long stalls.
     """
     try:
         async with sem:
-            elements = await fetch_osm_bbox_elements(south, north, west, east)
+            return await fetch_osm_bbox_elements(south, north, west, east)
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        if code in (429, 403, 503):
+            _record_host_throttle("osm", code, exc.response.headers.get("Retry-After"))
+            raise _SourceThrottledError("osm", code) from exc
+        if code != 400 or depth >= 1:
+            return []
     except Exception:
-        elements = []
-    if elements or depth >= 2:
-        return elements
+        return []
+
     lat_span = north - south
     lon_span = east - west
-    if lat_span < 0.02 and lon_span < 0.02:
+    if lat_span < 0.025 and lon_span < 0.025:
         return []
     mid_lat = (south + north) / 2.0
     mid_lon = (west + east) / 2.0
@@ -274,6 +336,8 @@ async def _fetch_osm_elements_adaptive(
     )
     merged: dict[tuple[str, Any], dict[str, Any]] = {}
     for res in sub_results:
+        if isinstance(res, _SourceThrottledError):
+            raise res
         if isinstance(res, list):
             for el in res:
                 merged[(str(el.get("type", "")), el.get("id"))] = el
@@ -289,8 +353,25 @@ async def _scan_osm_bbox(
     country: str,
     state: str,
 ) -> list[dict[str, Any]]:
-    sem = asyncio.Semaphore(2)
-    elements = await _fetch_osm_elements_adaptive(south, north, west, east, sem)
+    _check_host_cooldown("osm")
+    sem = _get_host_semaphore("osm")
+    elements: list[dict[str, Any]] | None = None
+
+    # Fast path: Overpass API filters to named trails server-side (1-2s even next to big cities)
+    try:
+        async with sem:
+            elements = await fetch_overpass_trail_elements(south, north, west, east)
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        if code in (429, 403, 503):
+            _record_host_throttle("osm", code, exc.response.headers.get("Retry-After"))
+            raise _SourceThrottledError("osm", code) from exc
+        elements = None
+    except Exception:
+        elements = None
+
+    if elements is None:
+        elements = await _fetch_osm_elements_adaptive(south, north, west, east, sem)
     if not elements:
         return []
     loop = asyncio.get_running_loop()
@@ -299,39 +380,14 @@ async def _scan_osm_bbox(
     )
 
 
-async def _scan_arcgis_bbox(
-    client: httpx.AsyncClient,
-    url: str,
+def _parse_arcgis_features(
+    features: list[dict[str, Any]],
     source: str,
     source_label: str,
     prefix: str,
-    out_fields: str,
-    where: str,
-    south: float,
-    north: float,
-    west: float,
-    east: float,
     country: str,
     state: str,
 ) -> list[dict[str, Any]]:
-    params = {
-        "where": where,
-        "geometry": f"{west:.5f},{south:.5f},{east:.5f},{north:.5f}",
-        "geometryType": "esriGeometryEnvelope",
-        "inSR": "4326",
-        "spatialRel": "esriSpatialRelIntersects",
-        "outFields": out_fields,
-        "returnGeometry": "true",
-        "outSR": "4326",
-        "resultRecordCount": "350",
-        "f": "json",
-    }
-    resp = await client.get(url, params=params)
-    resp.raise_for_status()
-    features = resp.json().get("features") or []
-    if not features:
-        return []
-
     grouped: dict[str, dict[str, Any]] = {}
     for feat in features:
         attrs = feat.get("attributes") or {}
@@ -443,6 +499,57 @@ async def _scan_arcgis_bbox(
     return records
 
 
+async def _scan_arcgis_bbox(
+    client: httpx.AsyncClient,
+    url: str,
+    source: str,
+    source_label: str,
+    prefix: str,
+    out_fields: str,
+    where: str,
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    country: str,
+    state: str,
+) -> list[dict[str, Any]]:
+    params = {
+        "where": where,
+        "geometry": f"{west:.5f},{south:.5f},{east:.5f},{north:.5f}",
+        "geometryType": "esriGeometryEnvelope",
+        "inSR": "4326",
+        "spatialRel": "esriSpatialRelIntersects",
+        "outFields": out_fields,
+        "returnGeometry": "true",
+        "outSR": "4326",
+        "resultRecordCount": "350",
+        "f": "json",
+    }
+    _check_host_cooldown(prefix)
+    sem = _get_host_semaphore(prefix)
+    async with sem:
+        resp = await client.get(url, params=params)
+        if resp.status_code in (429, 403, 503):
+            _record_host_throttle(prefix, resp.status_code, resp.headers.get("Retry-After"))
+            raise _SourceThrottledError(prefix, resp.status_code)
+        resp.raise_for_status()
+        features = resp.json().get("features") or []
+    if not features:
+        return []
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        get_worker_pool(),
+        _parse_arcgis_features,
+        features,
+        source,
+        source_label,
+        prefix,
+        country,
+        state,
+    )
+
+
 def _rows_to_geojson(
     rows: list[dict[str, Any]],
     saved_keys: set[str],
@@ -493,7 +600,7 @@ def _rows_to_geojson(
                 or t["min_lon"] > east
             ):
                 continue
-            src_key = f"{t.get('source') or ''}:{t.get('source_id') or ''}"
+            src_key = f"{t.get('source') or ''}::{t.get('source_id') or ''}"
             if src_key in seen_keys:
                 continue
             gj = t.get("geojson")
@@ -547,12 +654,97 @@ def get_cached_explore_bbox(south: float, north: float, west: float, east: float
     }
 
 
+def plan_explore_tiles(
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    refresh: bool = False,
+) -> dict[str, Any]:
+    """
+    Snap a viewport to fixed 0.08 deg world-grid tiles (ordered center-outward),
+    return all currently cached/library trails in one instant shot, and identify
+    which tiles still need live scanning.
+    """
+    step = TILE_SIZE_DEG
+    min_ty = math.floor(south / step)
+    max_ty = math.floor((north - 1e-9) / step)
+    min_tx = math.floor(west / step)
+    max_tx = math.floor((east - 1e-9) / step)
+    if max_ty < min_ty:
+        max_ty = min_ty
+    if max_tx < min_tx:
+        max_tx = min_tx
+
+    mid_lat = (south + north) / 2.0
+    mid_lon = (west + east) / 2.0
+
+    raw_tiles: list[dict[str, Any]] = []
+    for ty in range(min_ty, max_ty + 1):
+        ts = round(ty * step, 5)
+        tn = round((ty + 1) * step, 5)
+        c_lat = (ts + tn) / 2.0
+        for tx in range(min_tx, max_tx + 1):
+            tw = round(tx * step, 5)
+            te = round((tx + 1) * step, 5)
+            c_lon = (tw + te) / 2.0
+            dist2 = (c_lat - mid_lat) ** 2 + (c_lon - mid_lon) ** 2
+            raw_tiles.append(
+                {
+                    "tile_key": f"g8:{tx}:{ty}",
+                    "south": ts,
+                    "north": tn,
+                    "west": tw,
+                    "east": te,
+                    "_dist2": dist2,
+                }
+            )
+
+    raw_tiles.sort(key=lambda t: t["_dist2"])
+    if len(raw_tiles) > MAX_PLAN_TILES:
+        raw_tiles = raw_tiles[:MAX_PLAN_TILES]
+
+    fresh = (
+        set()
+        if refresh
+        else get_fresh_scanned_tiles([t["tile_key"] for t in raw_tiles], ttl_days=TILE_CACHE_TTL_DAYS)
+    )
+
+    tiles: list[dict[str, Any]] = []
+    cached_count = 0
+    for t in raw_tiles:
+        is_cached = t["tile_key"] in fresh
+        if is_cached:
+            cached_count += 1
+        tiles.append(
+            {
+                "tile_key": t["tile_key"],
+                "south": t["south"],
+                "north": t["north"],
+                "west": t["west"],
+                "east": t["east"],
+                "cached": is_cached,
+            }
+        )
+
+    cached_bundle = get_cached_explore_bbox(south, north, west, east)
+    return {
+        "tile_size_deg": step,
+        "total_tiles": len(tiles),
+        "cached_tiles": cached_count,
+        "missing_tiles": len(tiles) - cached_count,
+        "tiles": tiles,
+        "cached_geojson": cached_bundle["geojson"],
+    }
+
+
 async def explore_bbox(
     south: float,
     north: float,
     west: float,
     east: float,
     refresh: bool = False,
+    tile_key: str | None = None,
 ) -> dict[str, Any]:
     lat_span = abs(north - south)
     lon_span = abs(east - west)
@@ -561,112 +753,146 @@ async def explore_bbox(
             "Selected area is too large. Zoom in closer (to roughly a 15–20 km window) before exploring."
         )
 
-    # Check local SQLite discovery cache first unless user explicitly requested Refresh
+    # Check local SQLite tile/discovery cache first unless user explicitly requested Refresh
     if not refresh:
-        cached = query_discovered_in_bbox(south, north, west, east, limit=600)
-        if cached:
-            saved_keys = get_all_existing_source_keys()
-            gj = _rows_to_geojson(cached, saved_keys, bbox=(south, north, west, east))
-            return {
-                "count": len(gj["features"]),
-                "from_cache": True,
-                "newly_cached": 0,
-                "source_counts": {},
-                "geojson": gj,
-            }
+        if tile_key:
+            if tile_key in get_fresh_scanned_tiles([tile_key], ttl_days=TILE_CACHE_TTL_DAYS):
+                cached = query_discovered_in_bbox(south, north, west, east, limit=600)
+                saved_keys = get_all_existing_source_keys()
+                gj = _rows_to_geojson(cached, saved_keys, bbox=(south, north, west, east))
+                return {
+                    "count": len(gj["features"]),
+                    "from_cache": True,
+                    "newly_cached": 0,
+                    "source_counts": {},
+                    "tile_key": tile_key,
+                    "geojson": gj,
+                }
+        else:
+            cached = query_discovered_in_bbox(south, north, west, east, limit=600)
+            if cached:
+                saved_keys = get_all_existing_source_keys()
+                gj = _rows_to_geojson(cached, saved_keys, bbox=(south, north, west, east))
+                return {
+                    "count": len(gj["features"]),
+                    "from_cache": True,
+                    "newly_cached": 0,
+                    "source_counts": {},
+                    "geojson": gj,
+                }
 
     mid_lat = (south + north) / 2.0
     mid_lon = (west + east) / 2.0
     country, state = reverse_geocode_offline(mid_lat, mid_lon)
 
     client = get_async_client()
-    tasks = [
+    tasks: list[tuple[str, Any]] = [
         ("OpenStreetMap", _scan_osm_bbox(client, south, north, west, east, country, state)),
-        (
-            "USFS",
-            _scan_arcgis_bbox(
-                client,
-                _USFS_QUERY_URL,
-                "usfs_trails",
-                "U.S. Forest Service",
-                "usfs",
-                "objectid,trail_name,trail_no,trail_class,trail_surface,allowed_terra_use",
-                "trail_name IS NOT NULL AND trail_name <> ''",
-                south,
-                north,
-                west,
-                east,
-                country,
-                state,
-            ),
-        ),
-        (
-            "NPS",
-            _scan_arcgis_bbox(
-                client,
-                _NPS_QUERY_URL,
-                "nps_trails",
-                "National Park Service",
-                "nps",
-                "OBJECTID,TRLNAME,TRLALTNAME,TRLCLASS,TRLSURFACE,TRLUSE",
-                "TRLNAME IS NOT NULL AND TRLNAME <> ''",
-                south,
-                north,
-                west,
-                east,
-                country,
-                state,
-            ),
-        ),
-        (
-            "USGS",
-            _scan_arcgis_bbox(
-                client,
-                _USGS_QUERY_URL,
-                "usgs_trails",
-                "USGS Trails",
-                "usgs",
-                "objectid,name,namealternate,trailnumber,trailsurface,pets,ebike,livestock",
-                "name IS NOT NULL AND name <> ''",
-                south,
-                north,
-                west,
-                east,
-                country,
-                state,
-            ),
-        ),
-        (
-            "BLM",
-            _scan_arcgis_bbox(
-                client,
-                _BLM_QUERY_URL,
-                "blm_trails",
-                "BLM Public Lands",
-                "blm",
-                "OBJECTID,ROUTE_PRMRY_NM,OBSRVE_SRFCE_TYPE,PLAN_MODE_TRNSPRT",
-                "ROUTE_PRMRY_NM IS NOT NULL AND ROUTE_PRMRY_NM <> ''",
-                south,
-                north,
-                west,
-                east,
-                country,
-                state,
-            ),
-        ),
     ]
+    # Skip US-only federal GIS endpoints when exploring outside the United States
+    if country in ("United States", "", "Unknown"):
+        tasks.extend(
+            [
+                (
+                    "USFS",
+                    _scan_arcgis_bbox(
+                        client,
+                        _USFS_QUERY_URL,
+                        "usfs_trails",
+                        "U.S. Forest Service",
+                        "usfs",
+                        "objectid,trail_name,trail_no,trail_class,trail_surface,allowed_terra_use",
+                        "trail_name IS NOT NULL AND trail_name <> ''",
+                        south,
+                        north,
+                        west,
+                        east,
+                        country,
+                        state,
+                    ),
+                ),
+                (
+                    "NPS",
+                    _scan_arcgis_bbox(
+                        client,
+                        _NPS_QUERY_URL,
+                        "nps_trails",
+                        "National Park Service",
+                        "nps",
+                        "OBJECTID,TRLNAME,TRLALTNAME,TRLCLASS,TRLSURFACE,TRLUSE",
+                        "TRLNAME IS NOT NULL AND TRLNAME <> ''",
+                        south,
+                        north,
+                        west,
+                        east,
+                        country,
+                        state,
+                    ),
+                ),
+                (
+                    "USGS",
+                    _scan_arcgis_bbox(
+                        client,
+                        _USGS_QUERY_URL,
+                        "usgs_trails",
+                        "USGS Trails",
+                        "usgs",
+                        "objectid,name,namealternate,trailnumber,trailsurface,pets,ebike,livestock",
+                        "name IS NOT NULL AND name <> ''",
+                        south,
+                        north,
+                        west,
+                        east,
+                        country,
+                        state,
+                    ),
+                ),
+                (
+                    "BLM",
+                    _scan_arcgis_bbox(
+                        client,
+                        _BLM_QUERY_URL,
+                        "blm_trails",
+                        "BLM Public Lands",
+                        "blm",
+                        "OBJECTID,ROUTE_PRMRY_NM,OBSRVE_SRFCE_TYPE,PLAN_MODE_TRNSPRT",
+                        "ROUTE_PRMRY_NM IS NOT NULL AND ROUTE_PRMRY_NM <> ''",
+                        south,
+                        north,
+                        west,
+                        east,
+                        country,
+                        state,
+                    ),
+                ),
+            ]
+        )
     results = await asyncio.gather(*(t[1] for t in tasks), return_exceptions=True)
 
     all_records: list[dict[str, Any]] = []
     source_counts: dict[str, int] = {}
+    throttled_sources: list[str] = []
+    osm_ok = False
+    any_succeeded = False
     for (label, _), res in zip(tasks, results):
+        if isinstance(res, _SourceThrottledError):
+            source_counts[label] = 0
+            throttled_sources.append(f"{label} ({res.status_code})")
+            continue
         if isinstance(res, Exception):
             source_counts[label] = 0
             continue
+        any_succeeded = True
+        if label == "OpenStreetMap":
+            osm_ok = True
         source_counts[label] = len(res)
         all_records.extend(res)
 
     newly_cached = upsert_discovered_trails(all_records)
+    # Only cache tile as scanned when OpenStreetMap succeeded so throttled OSM scans
+    # don't permanently lock missing trails into the tile cache.
+    if tile_key and osm_ok and any_succeeded:
+        mark_tile_scanned(tile_key, south, north, west, east, len(all_records))
     rows = query_discovered_in_bbox(south, north, west, east, limit=600)
     saved_keys = get_all_existing_source_keys()
     gj = _rows_to_geojson(rows, saved_keys, bbox=(south, north, west, east))
@@ -676,5 +902,7 @@ async def explore_bbox(
         "from_cache": False,
         "newly_cached": newly_cached,
         "source_counts": source_counts,
+        "throttled_sources": throttled_sources,
+        "tile_key": tile_key,
         "geojson": gj,
     }

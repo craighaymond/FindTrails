@@ -7,6 +7,7 @@ import httpx
 
 from app.geocoder import reverse_geocode_offline
 from app.gpx_utils import chain_segments, haversine_m
+from app.http_client import fetch_overpass_trail_elements
 from app.sources.base import USER_AGENT, SearchResult, SourceAdapter
 
 _TRAIL_HIGHWAYS = {"path", "footway", "track", "bridleway"}
@@ -137,12 +138,15 @@ class OSMParkTrailsAdapter(SourceAdapter):
             area_label = place.get("display_name", q)
             short_area = ", ".join(p.strip() for p in area_label.split(",")[:3])
 
-            resp = await client.get(
-                "https://api.openstreetmap.org/api/0.6/map.json",
-                params={"bbox": f"{west},{south},{east},{north}"},
-            )
-            resp.raise_for_status()
-            elements = resp.json().get("elements") or []
+            try:
+                elements = await fetch_overpass_trail_elements(south, north, west, east)
+            except Exception:
+                resp = await client.get(
+                    "https://api.openstreetmap.org/api/0.6/map.json",
+                    params={"bbox": f"{west},{south},{east},{north}"},
+                )
+                resp.raise_for_status()
+                elements = resp.json().get("elements") or []
 
         nodes: dict[int, tuple[float, float]] = {}
         for el in elements:

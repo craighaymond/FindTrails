@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from app.http_client import fetch_osm_bbox_elements, get_async_client
+from app.http_client import fetch_osm_bbox_elements, fetch_overpass_poi_elements, get_async_client
 from app.threading_pool import get_worker_pool
 
 _BLM_CAMP_URL = (
@@ -119,7 +119,10 @@ def _parse_osm_poi_elements(elements: list[dict[str, Any]]) -> list[dict[str, An
 async def _scan_osm_pois(
     south: float, north: float, west: float, east: float
 ) -> list[dict[str, Any]]:
-    elements = await fetch_osm_bbox_elements(south, north, west, east)
+    try:
+        elements = await fetch_overpass_poi_elements(south, north, west, east)
+    except Exception:
+        elements = await fetch_osm_bbox_elements(south, north, west, east)
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(get_worker_pool(), _parse_osm_poi_elements, elements)
 

@@ -49,6 +49,7 @@ function escapeHtml(s) {
 
 /* ==================== MOVABLE BACKGROUND ACTIVITY WINDOW ==================== */
 const bgTasks = new Map();
+const STOP_SIGN_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2" fill="rgba(239,68,68,0.22)"/><rect x="9" y="9" width="6" height="6" rx="0.8" fill="currentColor" stroke="none"/></svg>`;
 
 function _renderBgActivityWindow() {
   const win = document.getElementById("bg-activity-window");
@@ -63,20 +64,24 @@ function _renderBgActivityWindow() {
     heading.textContent =
       bgTasks.size === 1 ? "Working in Background" : `Working in Background (${bgTasks.size})`;
   }
-  list.innerHTML = [...bgTasks.values()]
-    .map((label) => `<div class="bg-activity-item"><span class="bg-activity-dot"></span><span>${escapeHtml(label)}</span></div>`)
+  list.innerHTML = [...bgTasks.entries()]
+    .map(([id, entry]) => {
+      const safeId = escapeHtml(id);
+      return `<div class="bg-activity-item"><span class="bg-activity-dot"></span><span class="bg-activity-item-label">${escapeHtml(entry.label)}</span><button type="button" class="bg-stop-btn" title="Stop this background task" onclick="event.stopPropagation();window.cancelBgTask('${safeId}')">${STOP_SIGN_SVG}</button></div>`;
+    })
     .join("");
   win.classList.remove("hidden");
 }
 
-function bgTaskStart(id, label) {
-  bgTasks.set(id, label);
+function bgTaskStart(id, label, onCancel = null) {
+  bgTasks.set(id, { label, onCancel });
   _renderBgActivityWindow();
 }
 
 function bgTaskUpdate(id, label) {
-  if (!bgTasks.has(id)) return;
-  bgTasks.set(id, label);
+  const existing = bgTasks.get(id);
+  if (!existing) return;
+  bgTasks.set(id, { label, onCancel: existing.onCancel });
   _renderBgActivityWindow();
 }
 
@@ -85,6 +90,17 @@ function bgTaskEnd(id) {
     _renderBgActivityWindow();
   }
 }
+
+window.cancelBgTask = (id) => {
+  const entry = bgTasks.get(id);
+  bgTasks.delete(id);
+  _renderBgActivityWindow();
+  if (entry && typeof entry.onCancel === "function") {
+    try {
+      entry.onCancel();
+    } catch {}
+  }
+};
 
 function initDraggableBgWindow() {
   const win = document.getElementById("bg-activity-window");
@@ -969,7 +985,7 @@ function showTrailPopup(props, lngLat) {
     <div class="popup-loc">${escapeHtml(props.country)} / ${escapeHtml(props.state)} • <b>${escapeHtml(rt)}</b></div>
     <div class="popup-stats">
       Distance: <b>${fmtDistWithType(props.distance_km, rt)}</b><br/>
-      Elev Gain: <b>${props.elevation_gain_m > 0 ? "↗ " + fmtElev(props.elevation_gain_m) : "— (click Enrich Elev)"}</b><br/>
+      Elev Gain: <b>${props.elevation_gain_m > 0 ? "↗ " + fmtElev(props.elevation_gain_m) : "—"}</b><br/>
       Source: ${escapeHtml(props.source)}${props.gpx_date ? ` • 📅 ${escapeHtml(props.gpx_date)}` : ""}
     </div>
     <div class="popup-actions">
@@ -1587,7 +1603,7 @@ function syncMapHoverToChart(lngLat, profData, chartCtrl, targetMap, loaded, dot
 function renderElevationChart(containerEl, profData, onHoverPoint) {
   const pts = (profData.profile || []).filter((p) => p.ele_m != null);
   if (!profData.has_elevation || pts.length < 2) {
-    containerEl.innerHTML = `<div class="muted small" style="padding:36px 0;text-align:center;">No elevation data in this GPX. Click <b>Enrich Elev</b> in My Trails to add DEM elevation.</div>`;
+    containerEl.innerHTML = `<div class="muted small" style="padding:36px 0;text-align:center;">No elevation data available for this trail.</div>`;
     return null;
   }
 
@@ -1814,6 +1830,36 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
   return { highlightPoint, clear };
 }
 
+const autoEnrichAttemptedIds = new Set();
+
+function _renderMainElevationContent(trail, prof) {
+  const parts = [];
+  if (prof.est_hike_min) {
+    parts.push(`<span style="color:#7dd3fc;font-weight:600;">⏱ ${escapeHtml(fmtDuration(prof.est_hike_min))}</span>`);
+  }
+  if (trail.elevation_gain_m > 0) {
+    parts.push(`<span style="color:#fb923c;font-weight:600;">↗ ${escapeHtml(fmtElev(trail.elevation_gain_m))} gain</span>`);
+  }
+  if (prof.min_ele_m != null && prof.max_ele_m != null) {
+    parts.push(
+      `Elev: <span style="color:#38bdf8;font-weight:600;">${escapeHtml(fmtElev(prof.min_ele_m))}</span> → <span style="color:#fbbf24;font-weight:600;">${escapeHtml(fmtElev(prof.max_ele_m))}</span>`
+    );
+  }
+  if (prof.avg_grade_pct != null) {
+    const maxG = Number(prof.max_grade_pct || 0);
+    const maxColor = maxG >= 15 ? "#f87171" : maxG >= 8 ? "#fbbf24" : "#4ade80";
+    parts.push(
+      `Grade: <span style="color:#cbd5e1;font-weight:600;">${prof.avg_grade_pct}% avg</span> / <span style="color:${maxColor};font-weight:700;">${prof.max_grade_pct}% max</span>`
+    );
+  }
+  document.getElementById("elev-stats").innerHTML = parts.join(` <span class="muted">•</span> `);
+  setMapEndpoints(state.map, state.mapLoaded, "selected-endpoints", prof.start, prof.end);
+  activeMainProfile = prof;
+  activeMainChartCtrl = renderElevationChart(document.getElementById("elev-chart-container"), prof, (pt) => {
+    setMapHoverDot(state.map, state.mapLoaded, "elev-hover-dot", pt);
+  });
+}
+
 async function openMainElevationDrawer(trail) {
   const drawer = document.getElementById("elev-drawer");
   document.getElementById("elev-trail-name").textContent = trail.name;
@@ -1824,32 +1870,50 @@ async function openMainElevationDrawer(trail) {
 
   try {
     const prof = await api(`/api/trails/${trail.id}/profile`);
-    const parts = [];
-    if (prof.est_hike_min) {
-      parts.push(`<span style="color:#7dd3fc;font-weight:600;">⏱ ${escapeHtml(fmtDuration(prof.est_hike_min))}</span>`);
-    }
-    if (trail.elevation_gain_m > 0) {
-      parts.push(`<span style="color:#fb923c;font-weight:600;">↗ ${escapeHtml(fmtElev(trail.elevation_gain_m))} gain</span>`);
-    }
-    if (prof.min_ele_m != null && prof.max_ele_m != null) {
-      parts.push(
-        `Elev: <span style="color:#38bdf8;font-weight:600;">${escapeHtml(fmtElev(prof.min_ele_m))}</span> → <span style="color:#fbbf24;font-weight:600;">${escapeHtml(fmtElev(prof.max_ele_m))}</span>`
-      );
-    }
-    if (prof.avg_grade_pct != null) {
-      const maxG = Number(prof.max_grade_pct || 0);
-      const maxColor = maxG >= 15 ? "#f87171" : maxG >= 8 ? "#fbbf24" : "#4ade80";
-      parts.push(
-        `Grade: <span style="color:#cbd5e1;font-weight:600;">${prof.avg_grade_pct}% avg</span> / <span style="color:${maxColor};font-weight:700;">${prof.max_grade_pct}% max</span>`
-      );
-    }
-    document.getElementById("elev-stats").innerHTML = parts.join(` <span class="muted">•</span> `);
+    if (state.selectedTrailId !== trail.id) return;
 
-    setMapEndpoints(state.map, state.mapLoaded, "selected-endpoints", prof.start, prof.end);
-    activeMainProfile = prof;
-    activeMainChartCtrl = renderElevationChart(document.getElementById("elev-chart-container"), prof, (pt) => {
-      setMapHoverDot(state.map, state.mapLoaded, "elev-hover-dot", pt);
-    });
+    const elevPts = (prof.profile || []).filter((p) => p.ele_m != null);
+    if ((!prof.has_elevation || elevPts.length < 2) && !autoEnrichAttemptedIds.has(trail.id)) {
+      autoEnrichAttemptedIds.add(trail.id);
+      setMapEndpoints(state.map, state.mapLoaded, "selected-endpoints", prof.start, prof.end);
+      document.getElementById("elev-stats").innerHTML = `<span class="muted">⏳ Searching online for elevation data...</span>`;
+      document.getElementById("elev-chart-container").innerHTML =
+        `<div class="muted small" style="padding:36px 0;text-align:center;">This trail doesn't have elevation info — searching online to find it...</div>`;
+      bgTaskStart("auto-elev", `Fetching elevation for "${trail.name}"...`);
+      try {
+        const res = await api(`/api/trails/${trail.id}/enrich-elevation`, { method: "POST" });
+        if (res.elevation_gain_m != null) trail.elevation_gain_m = res.elevation_gain_m;
+        if (res.elevation_loss_m != null) trail.elevation_loss_m = res.elevation_loss_m;
+        if (res.route_type) trail.route_type = res.route_type;
+        const stored = state.trails.find((x) => x.id === trail.id);
+        if (stored) {
+          stored.elevation_gain_m = trail.elevation_gain_m;
+          stored.elevation_loss_m = trail.elevation_loss_m;
+          stored.route_type = trail.route_type;
+          renderTrailList();
+        }
+        if (state.selectedTrailId !== trail.id) return;
+        const freshProf = res.profile || prof;
+        const freshPts = (freshProf.profile || []).filter((p) => p.ele_m != null);
+        if (freshProf.has_elevation && freshPts.length >= 2) {
+          _renderMainElevationContent(trail, freshProf);
+        } else {
+          document.getElementById("elev-stats").textContent = "";
+          document.getElementById("elev-chart-container").innerHTML =
+            `<div class="muted small" style="padding:36px 0;text-align:center;">No elevation data was found online for this trail.</div>`;
+        }
+      } catch {
+        if (state.selectedTrailId !== trail.id) return;
+        document.getElementById("elev-stats").textContent = "";
+        document.getElementById("elev-chart-container").innerHTML =
+          `<div class="muted small" style="padding:36px 0;text-align:center;">Could not fetch elevation data online right now.</div>`;
+      } finally {
+        bgTaskEnd("auto-elev");
+      }
+      return;
+    }
+
+    _renderMainElevationContent(trail, prof);
   } catch (err) {
     document.getElementById("elev-stats").textContent = `Could not load profile: ${err.message}`;
   }
@@ -2583,15 +2647,20 @@ async function runPrefetch() {
   }
 
   const btn = document.getElementById("btn-prefetch");
+  const ctrl = new AbortController();
   btn.disabled = true;
   btn.textContent = "Searching...";
-  bgTaskStart("search", `Searching trail sources for "${query}"...`);
+  bgTaskStart("search", `Searching trail sources for "${query}"...`, () => {
+    ctrl.abort();
+    toast("Stopped trail search");
+  });
   document.getElementById("results-tbody").innerHTML =
     `<tr><td colspan="7" class="empty-cell">Searching trail sources...</td></tr>`;
 
   try {
     const res = await api(
-      `/api/discover/search?source=${encodeURIComponent(source)}&query=${encodeURIComponent(query)}&max_results=${maxResults}`
+      `/api/discover/search?source=${encodeURIComponent(source)}&query=${encodeURIComponent(query)}&max_results=${maxResults}`,
+      { signal: ctrl.signal }
     );
     state.prefetchResults = res.results;
     state.sourceSummary = res.source_summary || [];
@@ -2604,9 +2673,14 @@ async function runPrefetch() {
     renderPrefetchResults();
     toast(`Pre-fetched ${res.count} trail option(s)`);
   } catch (err) {
-    toast(`Pre-fetch failed: ${err.message}`, "err");
-    document.getElementById("results-tbody").innerHTML =
-      `<tr><td colspan="7" class="empty-cell">Search failed: ${escapeHtml(err.message)}</td></tr>`;
+    if (err?.name === "AbortError") {
+      document.getElementById("results-tbody").innerHTML =
+        `<tr><td colspan="7" class="empty-cell">Search stopped.</td></tr>`;
+    } else {
+      toast(`Pre-fetch failed: ${err.message}`, "err");
+      document.getElementById("results-tbody").innerHTML =
+        `<tr><td colspan="7" class="empty-cell">Search failed: ${escapeHtml(err.message)}</td></tr>`;
+    }
   } finally {
     bgTaskEnd("search");
     btn.disabled = false;
@@ -2721,7 +2795,13 @@ function renderQueueStatus(q) {
   const pct = c.total ? Math.round((done / c.total) * 100) : 0;
   const bgActiveDl = (c.pending || 0) + (c.downloading || 0);
   if (bgActiveDl > 0 && !q.paused) {
-    bgTaskStart("downloads", `Downloading trails (${done}/${c.total} done)...`);
+    bgTaskStart("downloads", `Downloading trails (${done}/${c.total} done)...`, async () => {
+      try {
+        const res = await api("/api/downloads/cancel", { method: "POST" });
+        renderQueueStatus(res.status);
+        toast("Stopped trail downloads");
+      } catch {}
+    });
   } else {
     bgTaskEnd("downloads");
   }
@@ -3062,7 +3142,7 @@ document.getElementById("btn-clear-cache").addEventListener("click", async () =>
     const res = await api("/api/cache", { method: "DELETE" });
     toast(`Cleared ${res.cleared} cached trail(s) from Discovery Cache`);
     exploreFeatures = [];
-    exploreSelectedKeys.clear();
+    exploreFocusedKey = null;
     renderExploreLayer();
     refreshLibrary();
   } catch (err) {
@@ -3081,7 +3161,6 @@ let exploreIsPublicLands = false;
 let exploreIsCampWater = false;
 let exploreChip = "all";
 let exploreFeatures = [];
-const exploreSelectedKeys = new Set();
 
 function exploreBboxInfo() {
   if (!exploreMap) return null;
@@ -3208,14 +3287,12 @@ function renderExploreLayer() {
   const badgeFeatures = [];
   const decorated = visible.map((f) => {
     const num = _getStableExploreNum(f.properties.cache_key);
-    const isSel = exploreSelectedKeys.has(f.properties.cache_key);
     const isFoc = hasFocus && f.properties.cache_key === exploreFocusedKey;
     const baseColor = f.properties.already_downloaded
       ? "#ff6b2b"
       : EXPLORE_PALETTE[(num - 1) % EXPLORE_PALETTE.length];
     const props = {
       ...f.properties,
-      _selected: isSel,
       _focused: isFoc,
       _dimmed: hasFocus && !isFoc,
       _num: num,
@@ -3236,18 +3313,6 @@ function renderExploreLayer() {
     exploreMap.getSource("explore-badges").setData({ type: "FeatureCollection", features: badgeFeatures });
   }
   renderExploreSidebarList(decorated);
-
-  const bar = document.getElementById("explore-bottom-bar");
-  if (exploreFeatures.length > 0) {
-    bar.classList.remove("hidden");
-  } else {
-    bar.classList.add("hidden");
-  }
-  document.getElementById("explore-counts").textContent =
-    `${visible.length} trail(s) visible • ${exploreSelectedKeys.size} selected`;
-  const dlBtn = document.getElementById("btn-explore-download");
-  dlBtn.disabled = exploreSelectedKeys.size === 0;
-  dlBtn.textContent = `Download Selected (${exploreSelectedKeys.size})`;
 }
 
 function renderExploreSidebarList(decorated) {
@@ -3262,24 +3327,21 @@ function renderExploreSidebarList(decorated) {
   listEl.innerHTML = decorated
     .map((f) => {
       const p = f.properties;
-      const isSel = !!p._selected;
       const isFoc = !!p._focused;
-      const col = isSel ? "#facc15" : (p._color || "#38bdf8");
-      const txtCol = isSel ? "#0b1116" : "#ffffff";
+      const col = p._color || "#38bdf8";
       const safeKey = escapeHtml(p.cache_key);
       const tag = p.already_downloaded ? " • ★" : "";
       const typeIcons = activityIconsHtml(p.activities, p.name);
       return `
-        <div class="explore-trail-row ${isSel ? "selected" : ""} ${isFoc ? "focused" : ""}" style="border-left-color:${col};" onclick="window.focusExploreTrail('${safeKey}')">
+        <div class="explore-trail-row ${isFoc ? "focused" : ""}" data-explore-key="${safeKey}" style="border-left-color:${col};" onclick="window.focusExploreTrail('${safeKey}')">
           <div class="explore-row-top">
-            <span class="explore-num-pill" style="background:${col};color:${txtCol};">#${p._num}</span>
+            <span class="explore-num-pill" style="background:${col};color:#ffffff;">#${p._num}</span>
             <span class="explore-row-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
             ${typeIcons}
           </div>
           <div class="explore-row-bottom">
             <span>${fmtDist(p.distance_km)} • ${escapeHtml(p.route_type || "")}${tag}</span>
             <span class="explore-row-btns" onclick="event.stopPropagation()">
-              <button class="btn btn-sm ${isSel ? "btn-primary" : "btn-ghost"}" type="button" title="${isSel ? "Unselect" : "Select for download"}" onclick="window.toggleExploreSelect('${safeKey}')">${isSel ? "✓" : "+"}</button>
               <button class="btn btn-sm btn-ghost" type="button" title="Preview elevation" onclick="window.previewExploreTrail('${safeKey}')">🗺</button>
               <button class="btn btn-sm btn-ghost" type="button" title="Save GPX to library" onclick="window.downloadExploreSingle('${safeKey}')">⬇</button>
             </span>
@@ -3328,11 +3390,10 @@ window.focusExploreTrail = (key) => {
   const mid = _exploreFeatureMidpoint(f.geometry);
   if (mid && mid.length >= 2) {
     const p = f.properties;
-    const isSel = exploreSelectedKeys.has(key);
     const num = _getStableExploreNum(key);
-    const col = isSel ? "#facc15" : (p.already_downloaded ? "#ff6b2b" : EXPLORE_PALETTE[(num - 1) % EXPLORE_PALETTE.length]);
+    const col = p.already_downloaded ? "#ff6b2b" : EXPLORE_PALETTE[(num - 1) % EXPLORE_PALETTE.length];
     const badgeHtml = num
-      ? `<span style="display:inline-block;background:${col};color:${isSel ? "#0b1116" : "#fff"};border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${num}</span>`
+      ? `<span style="display:inline-block;background:${col};color:#fff;border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${num}</span>`
       : "";
     exploreFocusPopup = new maplibregl.Popup({ maxWidth: "330px", closeOnClick: false })
       .setLngLat([mid[0], mid[1]])
@@ -3345,8 +3406,7 @@ window.focusExploreTrail = (key) => {
           ${p.already_downloaded ? '<span class="status-tag tag-saved">Already in Library</span>' : '<span class="status-tag tag-new">Available</span>'}
         </div>
         <div class="popup-actions">
-          <button class="btn btn-sm ${isSel ? "" : "btn-primary"}" onclick="window.toggleExploreSelect('${escapeHtml(key)}')">${isSel ? "Unselect" : "Select"}</button>
-          <button class="btn btn-sm" onclick="window.downloadExploreSingle('${escapeHtml(key)}')">${DOWNLOAD_SVG} Save GPX</button>
+          <button class="btn btn-sm ${p.already_downloaded ? "" : "btn-primary"}" onclick="window.downloadExploreSingle('${escapeHtml(key)}')">${DOWNLOAD_SVG} Save GPX</button>
           <button class="btn btn-sm" onclick="window.previewExploreTrail('${escapeHtml(key)}')">🗺 Elev</button>
           <a class="btn btn-sm" href="${drivingDirectionsUrl(p.start_lat, p.start_lon)}" target="_blank" rel="noopener" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
         </div>
@@ -3393,34 +3453,104 @@ let exploreAutoScanTimer = null;
 let exploreScanInFlight = false;
 let exploreLastAutoBbox = "";
 let exploreScanToken = 0;
+let exploreAbortController = null;
+const exploreActiveTiles = new Map();
+let exploreScanAntsTimer = null;
+let exploreScanAntsStep = 0;
+const EXPLORE_ANTS_FRAMES = [
+  [0, 0.5, 2.5, 2],
+  [0, 1.5, 2.5, 1],
+  [0.5, 2.5, 2, 0],
+  [1.5, 2.5, 1, 0],
+];
+
+function _syncExploreScanAnts() {
+  if (exploreActiveTiles.size > 0 && exploreMap && exploreMapLoaded) {
+    if (!exploreScanAntsTimer) {
+      exploreScanAntsTimer = setInterval(() => {
+        if (!exploreMap || !exploreMapLoaded || exploreActiveTiles.size === 0) {
+          clearInterval(exploreScanAntsTimer);
+          exploreScanAntsTimer = null;
+          return;
+        }
+        exploreScanAntsStep = (exploreScanAntsStep + 1) % EXPLORE_ANTS_FRAMES.length;
+        try {
+          exploreMap.setPaintProperty(
+            "explore-scan-tiles-outline",
+            "line-dasharray",
+            EXPLORE_ANTS_FRAMES[exploreScanAntsStep]
+          );
+        } catch {}
+      }, 110);
+    }
+  } else if (exploreScanAntsTimer) {
+    clearInterval(exploreScanAntsTimer);
+    exploreScanAntsTimer = null;
+  }
+}
+
+function renderExploreActiveTiles() {
+  if (!exploreMap || !exploreMapLoaded || !exploreMap.getSource("explore-scan-tiles")) return;
+  const b = exploreMap.getBounds();
+  const padLat = (b.getNorth() - b.getSouth()) * 0.012;
+  const padLon = (b.getEast() - b.getWest()) * 0.012;
+  const vS = b.getSouth() + padLat;
+  const vN = b.getNorth() - padLat;
+  const vW = b.getWest() + padLon;
+  const vE = b.getEast() - padLon;
+
+  const features = [];
+  for (const ch of exploreActiveTiles.values()) {
+    // Clamp to visible viewport so even when zoomed inside a single 0.08 deg tile,
+    // its dotted scanning outline stays clearly visible on screen.
+    const s = Math.max(ch.south, vS);
+    const n = Math.min(ch.north, vN);
+    const w = Math.max(ch.west, vW);
+    const e = Math.min(ch.east, vE);
+    if (n <= s || e <= w) continue;
+    features.push({
+      type: "Feature",
+      properties: { tile_key: ch.tile_key },
+      geometry: {
+        type: "Polygon",
+        coordinates: [[
+          [w, s],
+          [e, s],
+          [e, n],
+          [w, n],
+          [w, s],
+        ]],
+      },
+    });
+  }
+  exploreMap.getSource("explore-scan-tiles").setData({
+    type: "FeatureCollection",
+    features,
+  });
+  _syncExploreScanAnts();
+}
 
 function _exploreBboxKey(info) {
   return `${info.south.toFixed(2)},${info.west.toFixed(2)},${info.north.toFixed(2)},${info.east.toFixed(2)}`;
 }
 
-function _buildExploreChunks(info) {
-  // Split wider regions into <= 0.08 deg tiles (max 4x4 = 16 chunks) ordered center-outward
-  // so dense city-adjacent parks stay under OSM's 50k-node cap and stream onto the map live.
-  const maxChunk = 0.08;
-  const rows = Math.min(4, Math.max(1, Math.ceil(info.latSpan / maxChunk)));
-  const cols = Math.min(4, Math.max(1, Math.ceil(info.lonSpan / maxChunk)));
-  const dLat = (info.north - info.south) / rows;
-  const dLon = (info.east - info.west) / cols;
-  const midLat = (info.south + info.north) / 2;
-  const midLon = (info.west + info.east) / 2;
-  const chunks = [];
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const s = info.south + r * dLat;
-      const n = r === rows - 1 ? info.north : s + dLat;
-      const w = info.west + c * dLon;
-      const e = c === cols - 1 ? info.east : w + dLon;
-      const dist2 = Math.pow((s + n) / 2 - midLat, 2) + Math.pow((w + e) / 2 - midLon, 2);
-      chunks.push({ south: s, north: n, west: w, east: e, dist2 });
-    }
+function cancelActiveExploreScan() {
+  exploreScanToken++;
+  if (exploreAbortController) {
+    try {
+      exploreAbortController.abort();
+    } catch {}
+    exploreAbortController = null;
   }
-  chunks.sort((a, b) => a.dist2 - b.dist2);
-  return chunks;
+  if (exploreActiveTiles.size > 0) {
+    exploreActiveTiles.clear();
+    renderExploreActiveTiles();
+  }
+  if (exploreScanInFlight) {
+    exploreScanInFlight = false;
+    bgTaskEnd("explore");
+    updateExploreScanButton();
+  }
 }
 
 async function refreshExploreClusterPoints() {
@@ -3464,87 +3594,160 @@ async function runExploreScan(refresh = false) {
     toast("Zoom in closer before scanning this area.", "warn");
     return;
   }
+  if (exploreAbortController) {
+    try {
+      exploreAbortController.abort();
+    } catch {}
+  }
+  const abortCtrl = new AbortController();
+  exploreAbortController = abortCtrl;
+  const { signal } = abortCtrl;
+
   const myToken = ++exploreScanToken;
   exploreScanInFlight = true;
   exploreLastAutoBbox = _exploreBboxKey(info);
   const scanBtn = document.getElementById("btn-explore-scan");
   const refBtn = document.getElementById("btn-explore-refresh");
   const badge = document.getElementById("explore-status-badge");
-  const chunks = _buildExploreChunks(info);
 
   scanBtn.disabled = true;
   refBtn.disabled = true;
-  scanBtn.textContent = chunks.length > 1 ? `⏳ Scanning ${chunks.length} chunks...` : "⏳ Scanning 5 GIS sources...";
-  badge.textContent =
-    chunks.length > 1
-      ? `⏳ Scanning region in ${chunks.length} chunks (center outward)...`
-      : "⏳ Querying OSM, USFS, NPS, USGS & BLM...";
-  bgTaskStart(
-    "explore",
-    chunks.length > 1 ? `Explore: scanning chunk 1/${chunks.length}...` : "Explore: scanning 5 GIS trail sources..."
-  );
+  scanBtn.textContent = "⏳ Checking cache...";
+  badge.textContent = "⏳ Checking local tile cache...";
+  bgTaskStart("explore", "Explore: checking cached tiles...", () => {
+    cancelActiveExploreScan();
+    if (badge) badge.textContent = "Scan stopped — pan/zoom or click Scan to search again";
+    toast("Stopped Explore background scan");
+  });
 
   const mergedByKey = new Map();
   let allFromCache = true;
   const aggSources = {};
+  const throttledSet = new Set();
 
   try {
-    for (let i = 0; i < chunks.length; i++) {
-      if (myToken !== exploreScanToken) return; // cancelled by newer pan/zoom
-      const ch = chunks[i];
-      if (chunks.length > 1) {
-        const msg = `Explore: chunk ${i + 1}/${chunks.length} (${mergedByKey.size} trails found)`;
-        badge.textContent = `⏳ Scanning chunk ${i + 1}/${chunks.length} • ${mergedByKey.size} trail(s) found so far...`;
-        bgTaskUpdate("explore", msg);
-      }
-      const res = await api(
-        `/api/explore/bbox?south=${ch.south.toFixed(5)}&north=${ch.north.toFixed(5)}&west=${ch.west.toFixed(5)}&east=${ch.east.toFixed(5)}&refresh=${refresh}`
+    // Step 1: Snap viewport to fixed 0.08 deg grid, immediately render cached + library trails,
+    // and get the exact list of uncached tiles ordered center-outward.
+    const plan = await api(
+      `/api/explore/plan?south=${info.south.toFixed(5)}&north=${info.north.toFixed(5)}&west=${info.west.toFixed(5)}&east=${info.east.toFixed(5)}&refresh=${refresh}`,
+      { signal }
+    );
+    if (myToken !== exploreScanToken) return;
+
+    for (const f of plan.cached_geojson?.features || []) {
+      const k = f.properties?.cache_key;
+      if (k) mergedByKey.set(k, f);
+    }
+    exploreFeatures = [...mergedByKey.values()];
+    renderExploreLayer();
+
+    const missingTiles = (plan.tiles || []).filter((t) => !t.cached);
+    const totalTiles = (plan.tiles || []).length;
+    const cachedTiles = plan.cached_tiles || 0;
+
+    if (missingTiles.length > 0) {
+      allFromCache = false;
+      const concurrency = Math.min(3, missingTiles.length);
+      let nextIdx = 0;
+      let doneCount = 0;
+
+      scanBtn.textContent =
+        missingTiles.length > 1
+          ? `⏳ Scanning ${missingTiles.length} tile${missingTiles.length === 1 ? "" : "s"}...`
+          : "⏳ Scanning GIS sources...";
+      badge.textContent =
+        cachedTiles > 0
+          ? `⏳ ${cachedTiles}/${totalTiles} tiles cached • scanning ${missingTiles.length} new tile(s) (${concurrency} parallel)...`
+          : `⏳ Scanning ${missingTiles.length} tile(s) (${concurrency} parallel, center outward)...`;
+      bgTaskUpdate(
+        "explore",
+        `Explore: 0/${missingTiles.length} new tiles (${mergedByKey.size} cached trails)`
       );
-      if (myToken !== exploreScanToken) return;
-      if (!res.from_cache) allFromCache = false;
-      for (const [k, cnt] of Object.entries(res.source_counts || {})) {
-        aggSources[k] = (aggSources[k] || 0) + (cnt || 0);
-      }
-      for (const f of res.geojson?.features || []) {
-        const k = f.properties?.cache_key;
-        if (k) mergedByKey.set(k, f);
-      }
-      // Stream each chunk's discovered trails onto the map & sidebar immediately!
-      exploreFeatures = [...mergedByKey.values()];
-      renderExploreLayer();
+
+      const worker = async () => {
+        while (true) {
+          if (myToken !== exploreScanToken || signal.aborted) return;
+          const idx = nextIdx++;
+          if (idx >= missingTiles.length) return;
+          const ch = missingTiles[idx];
+          exploreActiveTiles.set(ch.tile_key, ch);
+          renderExploreActiveTiles();
+          let res;
+          try {
+            res = await api(
+              `/api/explore/bbox?south=${ch.south.toFixed(5)}&north=${ch.north.toFixed(5)}&west=${ch.west.toFixed(5)}&east=${ch.east.toFixed(5)}&tile_key=${encodeURIComponent(ch.tile_key)}&refresh=${refresh}`,
+              { signal }
+            );
+          } finally {
+            exploreActiveTiles.delete(ch.tile_key);
+            renderExploreActiveTiles();
+          }
+          if (myToken !== exploreScanToken || signal.aborted) return;
+          doneCount++;
+          for (const [k, cnt] of Object.entries(res.source_counts || {})) {
+            aggSources[k] = (aggSources[k] || 0) + (cnt || 0);
+          }
+          for (const ts of res.throttled_sources || []) {
+            throttledSet.add(ts);
+          }
+          let addedAny = false;
+          for (const f of res.geojson?.features || []) {
+            const k = f.properties?.cache_key;
+            if (k && !mergedByKey.has(k)) addedAny = true;
+            if (k) mergedByKey.set(k, f);
+          }
+          if (addedAny || doneCount === missingTiles.length) {
+            exploreFeatures = [...mergedByKey.values()];
+            renderExploreLayer();
+          }
+          badge.textContent = `⏳ Scanned ${doneCount}/${missingTiles.length} new tile(s) • ${mergedByKey.size} trail(s) found...`;
+          bgTaskUpdate(
+            "explore",
+            `Explore: ${doneCount}/${missingTiles.length} tiles (${mergedByKey.size} trails found)`
+          );
+        }
+      };
+
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
     }
 
     if (myToken !== exploreScanToken) return;
     if (exploreFeatures.length === 0) {
-      badge.textContent = "No public trails found in this view — pan/zoom or click ↻ Refresh";
+      badge.textContent = allFromCache
+        ? "No public trails in this cached area — pan/zoom or click ↻ Refresh"
+        : "No public trails found in this view — pan/zoom or click ↻ Refresh";
     } else if (allFromCache) {
       badge.textContent = `Showing ${exploreFeatures.length} trail(s) from local cache (click ↻ Refresh to re-scan)`;
     } else {
       const parts = Object.entries(aggSources)
         .filter(([, cnt]) => cnt > 0)
         .map(([k, cnt]) => `${k}: ${cnt}`);
-      badge.textContent = `Found ${exploreFeatures.length} trail(s) (${parts.join(", ") || "cached"})`;
+      const cacheNote = cachedTiles > 0 ? ` • ${cachedTiles} tile(s) from cache` : "";
+      const throttleNote =
+        throttledSet.size > 0 ? ` • ⚠ Throttled: ${[...throttledSet].join(", ")}` : "";
+      badge.textContent = `Found ${exploreFeatures.length} trail(s) (${parts.join(", ") || "cached"}${cacheNote})${throttleNote}`;
+      if (throttledSet.size > 0) {
+        toast(`Rate-limited / blocked by: ${[...throttledSet].join(", ")} (auto-paused briefly)`, "warn");
+      }
       refreshExploreClusterPoints();
     }
   } catch (err) {
-    if (myToken === exploreScanToken) {
-      toast(`Explore failed: ${err.message}`, "err");
-      badge.textContent = `Scan failed: ${err.message}`;
-    }
+    if (err?.name === "AbortError" || myToken !== exploreScanToken) return;
+    toast(`Explore failed: ${err.message}`, "err");
+    badge.textContent = `Scan failed: ${err.message}`;
   } finally {
     if (myToken === exploreScanToken) {
       exploreScanInFlight = false;
+      if (exploreAbortController === abortCtrl) exploreAbortController = null;
+      if (exploreActiveTiles.size > 0) {
+        exploreActiveTiles.clear();
+        renderExploreActiveTiles();
+      }
       bgTaskEnd("explore");
       updateExploreScanButton();
     }
   }
 }
-
-window.toggleExploreSelect = (key) => {
-  if (exploreSelectedKeys.has(key)) exploreSelectedKeys.delete(key);
-  else exploreSelectedKeys.add(key);
-  renderExploreLayer();
-};
 
 window.downloadExploreSingle = async (key) => {
   const f = exploreFeatures.find((x) => x.properties.cache_key === key);
@@ -3832,11 +4035,11 @@ function ensureExploreMap() {
       layout: {
         "line-join": "round",
         "line-cap": "round",
-        "line-sort-key": ["case", ["get", "_focused"], 20, ["get", "_selected"], 10, 0],
+        "line-sort-key": ["case", ["get", "_focused"], 20, 0],
       },
       paint: {
         "line-color": ["case", ["get", "_focused"], "#ffffff", "#0b1116"],
-        "line-width": ["case", ["get", "_focused"], 9.0, ["get", "_selected"], 6.0, ["get", "_dimmed"], 2.4, 4.2],
+        "line-width": ["case", ["get", "_focused"], 9.0, ["get", "_dimmed"], 2.4, 4.2],
         "line-opacity": ["case", ["get", "_focused"], 0.95, ["get", "_dimmed"], 0.22, 0.72],
       },
     });
@@ -3848,19 +4051,52 @@ function ensureExploreMap() {
       layout: {
         "line-join": "round",
         "line-cap": "round",
-        "line-sort-key": ["case", ["get", "_focused"], 20, ["get", "_selected"], 10, 0],
+        "line-sort-key": ["case", ["get", "_focused"], 20, 0],
       },
       paint: {
         "line-color": [
           "case",
           ["get", "_focused"],
           "#ff2e97",
-          ["get", "_selected"],
-          "#facc15",
           ["coalesce", ["get", "_color"], "#38bdf8"],
         ],
-        "line-width": ["case", ["get", "_focused"], 5.0, ["get", "_selected"], 3.8, ["get", "_dimmed"], 1.8, 2.4],
+        "line-width": ["case", ["get", "_focused"], 5.0, ["get", "_dimmed"], 1.8, 2.4],
         "line-opacity": ["case", ["get", "_focused"], 1.0, ["get", "_dimmed"], 0.25, 0.95],
+      },
+    });
+
+    exploreMap.addSource("explore-scan-tiles", {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    });
+    exploreMap.addLayer({
+      id: "explore-scan-tiles-fill",
+      type: "fill",
+      source: "explore-scan-tiles",
+      paint: {
+        "fill-color": "#facc15",
+        "fill-opacity": 0.11,
+      },
+    });
+    exploreMap.addLayer({
+      id: "explore-scan-tiles-casing",
+      type: "line",
+      source: "explore-scan-tiles",
+      paint: {
+        "line-color": "#0b1116",
+        "line-width": 4.0,
+        "line-opacity": 0.65,
+      },
+    });
+    exploreMap.addLayer({
+      id: "explore-scan-tiles-outline",
+      type: "line",
+      source: "explore-scan-tiles",
+      paint: {
+        "line-color": "#facc15",
+        "line-width": 2.4,
+        "line-opacity": 0.95,
+        "line-dasharray": [2, 2],
       },
     });
 
@@ -3874,13 +4110,11 @@ function ensureExploreMap() {
       type: "circle",
       source: "explore-badges",
       paint: {
-        "circle-radius": ["case", ["get", "_focused"], 14.0, ["get", "_selected"], 11.5, ["get", "_dimmed"], 7.0, 9.5],
+        "circle-radius": ["case", ["get", "_focused"], 14.0, ["get", "_dimmed"], 7.0, 9.5],
         "circle-color": [
           "case",
           ["get", "_focused"],
           "#ff2e97",
-          ["get", "_selected"],
-          "#facc15",
           ["coalesce", ["get", "_color"], "#38bdf8"],
         ],
         "circle-opacity": ["case", ["get", "_dimmed"], 0.3, 1.0],
@@ -3899,8 +4133,8 @@ function ensureExploreMap() {
         "text-allow-overlap": false,
       },
       paint: {
-        "text-color": ["case", ["get", "_selected"], "#0b1116", "#ffffff"],
-        "text-halo-color": ["case", ["get", "_selected"], "#facc15", "#0b1116"],
+        "text-color": "#ffffff",
+        "text-halo-color": "#0b1116",
         "text-halo-width": 0.8,
       },
     });
@@ -3919,9 +4153,9 @@ function ensureExploreMap() {
       if (typeof acts === "string") {
         try { acts = JSON.parse(acts); } catch { acts = []; }
       }
-      const badgeColor = p._selected ? "#facc15" : (p._color || "#38bdf8");
+      const badgeColor = p._color || "#38bdf8";
       const badgeHtml = p._num
-        ? `<span style="display:inline-block;background:${badgeColor};color:${p._selected ? "#0b1116" : "#fff"};border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${p._num}</span>`
+        ? `<span style="display:inline-block;background:${badgeColor};color:#fff;border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${p._num}</span>`
         : "";
       hoverPop
         .setHTML(
@@ -3932,7 +4166,7 @@ function ensureExploreMap() {
             <b>${fmtDist(p.distance_km)}</b>${p.surface ? ` • ${escapeHtml(p.surface)}` : ""}${p.difficulty ? `<br/>${escapeHtml(p.difficulty)}` : ""}<br/>
             ${Array.isArray(acts) && acts.length ? escapeHtml(acts.join(", ")) : ""}
           </div>
-          <div class="muted" style="font-size:11px;">Click to select, preview elevation, or download</div>
+          <div class="muted" style="font-size:11px;">Click to highlight, preview elevation, or save GPX</div>
         `
         )
         .addTo(exploreMap);
@@ -3953,12 +4187,20 @@ function ensureExploreMap() {
       if (!f) return;
       const p = f.properties;
       const key = p.cache_key;
-      const isSel = exploreSelectedKeys.has(key);
-      const badgeColor = isSel ? "#facc15" : (p._color || "#38bdf8");
+      if (exploreFocusPopup) {
+        exploreFocusPopup.remove();
+        exploreFocusPopup = null;
+      }
+      exploreFocusedKey = key;
+      renderExploreLayer();
+      const listRow = document.querySelector(`#explore-trail-list .explore-trail-row[data-explore-key="${CSS.escape(key)}"]`);
+      if (listRow) listRow.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+      const badgeColor = p._color || "#38bdf8";
       const badgeHtml = p._num
-        ? `<span style="display:inline-block;background:${badgeColor};color:${isSel ? "#0b1116" : "#fff"};border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${p._num}</span>`
+        ? `<span style="display:inline-block;background:${badgeColor};color:#fff;border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${p._num}</span>`
         : "";
-      new maplibregl.Popup({ maxWidth: "330px" })
+      exploreFocusPopup = new maplibregl.Popup({ maxWidth: "330px" })
         .setLngLat(e.lngLat)
         .setHTML(
           `
@@ -3969,14 +4211,19 @@ function ensureExploreMap() {
             ${p.already_downloaded ? '<span class="status-tag tag-saved">Already in Library</span>' : '<span class="status-tag tag-new">Available</span>'}
           </div>
           <div class="popup-actions">
-            <button class="btn btn-sm ${isSel ? "" : "btn-primary"}" onclick="window.toggleExploreSelect('${escapeHtml(key)}')">${isSel ? "Unselect" : "Select"}</button>
-            <button class="btn btn-sm" onclick="window.downloadExploreSingle('${escapeHtml(key)}')">${DOWNLOAD_SVG} Save GPX</button>
+            <button class="btn btn-sm ${p.already_downloaded ? "" : "btn-primary"}" onclick="window.downloadExploreSingle('${escapeHtml(key)}')">${DOWNLOAD_SVG} Save GPX</button>
             <button class="btn btn-sm" onclick="window.previewExploreTrail('${escapeHtml(key)}')">🗺 Elev</button>
             <a class="btn btn-sm" href="${drivingDirectionsUrl(p.start_lat, p.start_lon)}" target="_blank" rel="noopener" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
           </div>
         `
         )
         .addTo(exploreMap);
+      exploreFocusPopup.on("close", () => {
+        if (exploreFocusedKey === key) {
+          exploreFocusedKey = null;
+          renderExploreLayer();
+        }
+      });
     };
     exploreMap.on("click", "explore-lines-main", openExploreClick);
     exploreMap.on("click", "explore-badges-circle", openExploreClick);
@@ -3992,6 +4239,7 @@ function ensureExploreMap() {
         if (info && info.ok) {
           scheduleExploreAutoScan();
         } else {
+          cancelActiveExploreScan();
           loadCachedInExploreView();
         }
       }
@@ -4094,42 +4342,7 @@ document.getElementById("btn-explore-camp-water").addEventListener("click", (e) 
   syncCampWaterOverlay(exploreMap, exploreMapLoaded, exploreIsCampWater, "explore-pois-source", "explore-pois-circle", "explore-pois-label", "btn-explore-camp-water", true);
 });
 
-document.getElementById("btn-explore-select-all").addEventListener("click", () => {
-  for (const f of getVisibleExploreFeatures()) {
-    exploreSelectedKeys.add(f.properties.cache_key);
-  }
-  renderExploreLayer();
-});
 
-document.getElementById("btn-explore-clear-sel").addEventListener("click", () => {
-  exploreSelectedKeys.clear();
-  renderExploreLayer();
-});
-
-document.getElementById("btn-explore-download").addEventListener("click", async () => {
-  const chosen = exploreFeatures
-    .filter((f) => exploreSelectedKeys.has(f.properties.cache_key))
-    .map((f) => ({
-      source: f.properties.source,
-      source_id: f.properties.source_id,
-      name: f.properties.name,
-      url: f.properties.url || "",
-    }));
-  if (!chosen.length) return;
-  try {
-    const res = await api("/api/downloads/enqueue", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ items: chosen }),
-    });
-    toast(`Queued ${res.added} trail(s) from Globe Explore for download`);
-    exploreSelectedKeys.clear();
-    renderExploreLayer();
-    renderQueueStatus(res.status);
-  } catch (err) {
-    toast(`Download failed: ${err.message}`, "err");
-  }
-});
 
 /* ==================== SEND TO DEVICE MODAL ==================== */
 let sendModalTrail = null;
@@ -4661,14 +4874,19 @@ async function runIdeasSearch() {
   const btn = document.getElementById("btn-ideas-search");
   const grid = document.getElementById("ideas-grid");
   const statusEl = document.getElementById("ideas-status");
+  const ctrl = new AbortController();
   btn.disabled = true;
   btn.textContent = "Searching...";
-  bgTaskStart("ideas", `Finding trail ideas for "${q}"...`);
+  bgTaskStart("ideas", `Finding trail ideas for "${q}"...`, () => {
+    ctrl.abort();
+    toast("Stopped trail ideas search");
+  });
   grid.innerHTML = `<div class="empty-state">Searching for recent trail ideas...</div>`;
 
   try {
     const res = await api(
-      `/api/ideas/search?query=${encodeURIComponent(q)}&recency=${encodeURIComponent(recency)}`
+      `/api/ideas/search?query=${encodeURIComponent(q)}&recency=${encodeURIComponent(recency)}`,
+      { signal: ctrl.signal }
     );
     const activeList = (res.sources_active || []).join(" • ");
     const tip =
@@ -4682,8 +4900,12 @@ async function runIdeasSearch() {
     document.getElementById("ideas-filter").value = "";
     renderIdeasResults();
   } catch (err) {
-    toast(`Ideas search failed: ${err.message}`, "err");
-    grid.innerHTML = `<div class="empty-state">Search failed: ${escapeHtml(err.message)}</div>`;
+    if (err?.name === "AbortError") {
+      grid.innerHTML = `<div class="empty-state">Search stopped.</div>`;
+    } else {
+      toast(`Ideas search failed: ${err.message}`, "err");
+      grid.innerHTML = `<div class="empty-state">Search failed: ${escapeHtml(err.message)}</div>`;
+    }
   } finally {
     bgTaskEnd("ideas");
     btn.disabled = false;

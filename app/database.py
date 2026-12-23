@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator
 
 from app.config import DB_PATH, DATA_DIR
@@ -123,6 +123,19 @@ def init_db() -> None:
         )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_cache_bounds ON discovered_cache(min_lat, max_lat, min_lon, max_lon)"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS scanned_tiles (
+                tile_key TEXT PRIMARY KEY,
+                south REAL NOT NULL,
+                north REAL NOT NULL,
+                west REAL NOT NULL,
+                east REAL NOT NULL,
+                trail_count INTEGER NOT NULL DEFAULT 0,
+                scanned_at TEXT NOT NULL
+            )
+            """
         )
 
 
@@ -422,7 +435,7 @@ def list_all_cluster_points() -> list[dict[str, Any]]:
         for r in conn.execute(
             "SELECT id, source, source_id, name, start_lat, start_lon FROM trails WHERE start_lat IS NOT NULL AND start_lon IS NOT NULL"
         ).fetchall():
-            sk = f"{r['source'] or ''}:{r['source_id'] or ''}"
+            sk = f"{r['source'] or ''}::{r['source_id'] or ''}"
             if sk in seen_keys:
                 continue
             points.append(
@@ -436,7 +449,44 @@ def list_all_cluster_points() -> list[dict[str, Any]]:
     return points
 
 
+def get_fresh_scanned_tiles(tile_keys: list[str], ttl_days: int = 30) -> set[str]:
+    """Return subset of tile_keys that were scanned within ttl_days."""
+    if not tile_keys:
+        return set()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=ttl_days)).isoformat()
+    placeholders = ",".join("?" for _ in tile_keys)
+    with get_db() as conn:
+        rows = conn.execute(
+            f"SELECT tile_key FROM scanned_tiles WHERE tile_key IN ({placeholders}) AND scanned_at >= ?",
+            [*tile_keys, cutoff],
+        ).fetchall()
+        return {str(r["tile_key"]) for r in rows}
+
+
+def mark_tile_scanned(
+    tile_key: str,
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    trail_count: int,
+) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO scanned_tiles (tile_key, south, north, west, east, trail_count, scanned_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(tile_key) DO UPDATE SET
+                trail_count = excluded.trail_count,
+                scanned_at = excluded.scanned_at
+            """,
+            (tile_key, south, north, west, east, int(trail_count), now),
+        )
+
+
 def clear_discovered_cache() -> int:
     with get_db() as conn:
         cur = conn.execute("DELETE FROM discovered_cache")
+        conn.execute("DELETE FROM scanned_tiles")
         return cur.rowcount

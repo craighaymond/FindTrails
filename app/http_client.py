@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import OrderedDict
 from typing import Any
@@ -15,6 +16,80 @@ _SYNC_CLIENT: httpx.Client | None = None
 _OSM_BBOX_CACHE: OrderedDict[str, tuple[float, list[dict[str, Any]]]] = OrderedDict()
 _OSM_BBOX_TTL_SEC = 60.0
 _OSM_BBOX_MAX_ITEMS = 12
+
+_OVERPASS_URLS = (
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+)
+
+
+async def _post_overpass(query: str) -> list[dict[str, Any]]:
+    client = get_async_client()
+    last_exc: Exception | None = None
+    for idx, url in enumerate(_OVERPASS_URLS):
+        try:
+            resp = await client.post(url, data={"data": query}, timeout=16.0)
+            if resp.status_code in (429, 503, 504) and idx + 1 < len(_OVERPASS_URLS):
+                last_exc = httpx.HTTPStatusError(
+                    f"Overpass HTTP {resp.status_code}", request=resp.request, response=resp
+                )
+                continue
+            resp.raise_for_status()
+            return resp.json().get("elements") or []
+        except httpx.HTTPStatusError as exc:
+            last_exc = exc
+            if exc.response.status_code in (429, 403, 503, 504) and idx + 1 < len(_OVERPASS_URLS):
+                continue
+            raise
+        except Exception as exc:
+            last_exc = exc
+            if idx + 1 < len(_OVERPASS_URLS):
+                continue
+            raise
+    if last_exc:
+        raise last_exc
+    return []
+
+
+async def fetch_overpass_trail_elements(
+    south: float, north: float, west: float, east: float
+) -> list[dict[str, Any]]:
+    """
+    Fetch only named trail/piste ways + skeleton nodes from Overpass API.
+    Avoids downloading buildings/roads in dense urban-adjacent areas (20x+ faster than /map.json).
+    """
+    q = (
+        f"[out:json][timeout:14];\n"
+        f"(\n"
+        f'  way["highway"~"^(path|footway|track|bridleway|cycleway|steps)$"]["name"]({south:.5f},{west:.5f},{north:.5f},{east:.5f});\n'
+        f'  way["piste:type"]["name"]({south:.5f},{west:.5f},{north:.5f},{east:.5f});\n'
+        f");\n"
+        f"out body;\n"
+        f">;\n"
+        f"out skel qt;"
+    )
+    return await _post_overpass(q)
+
+
+async def fetch_overpass_poi_elements(
+    south: float, north: float, west: float, east: float
+) -> list[dict[str, Any]]:
+    """Fetch only camp & water POIs (no buildings/roads) from Overpass API."""
+    bb = f"{south:.5f},{west:.5f},{north:.5f},{east:.5f}"
+    q = (
+        f"[out:json][timeout:14];\n"
+        f"(\n"
+        f'  nwr["tourism"~"^(camp_site|camp_pitch)$"]({bb});\n'
+        f'  nwr["backcountry"="yes"]({bb});\n'
+        f'  nwr["natural"~"^(spring|waterfall)$"]({bb});\n'
+        f'  nwr["amenity"="drinking_water"]({bb});\n'
+        f'  nwr["man_made"="water_well"]({bb});\n'
+        f");\n"
+        f"out body;\n"
+        f">;\n"
+        f"out skel qt;"
+    )
+    return await _post_overpass(q)
 
 
 async def fetch_osm_bbox_elements(
@@ -43,6 +118,14 @@ async def fetch_osm_bbox_elements(
         params={"bbox": f"{west:.5f},{south:.5f},{east:.5f},{north:.5f}"},
         timeout=25.0,
     )
+    if resp.status_code == 429:
+        retry_after = float(resp.headers.get("Retry-After") or "1.5")
+        await asyncio.sleep(min(max(retry_after, 0.5), 5.0))
+        resp = await client.get(
+            "https://api.openstreetmap.org/api/0.6/map.json",
+            params={"bbox": f"{west:.5f},{south:.5f},{east:.5f},{north:.5f}"},
+            timeout=25.0,
+        )
     resp.raise_for_status()
     elements = resp.json().get("elements") or []
 
