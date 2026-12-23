@@ -33,6 +33,28 @@ class PoliteDownloadManager:
         self.current_name: str | None = None
         self._task: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
+        # Loop captured while async endpoints run, so sync-context callers
+        # (pause/resume/cancel endpoints) can schedule the worker safely
+        # instead of raising "no running event loop" exactly when resume
+        # is needed (worker already exited).
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def _ensure_worker(self) -> None:
+        if self.running or self.cancelled or self.paused:
+            return
+        if not any(it.status == "pending" for it in self.items):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = self._loop
+            if loop is None or loop.is_closed():
+                return
+            loop.call_soon_threadsafe(self._ensure_worker)
+            return
+        self._loop = loop
+        if self._task is None or self._task.done():
+            self._task = loop.create_task(self._worker())
 
     async def enqueue(self, new_items: list[dict[str, Any]]) -> dict[str, Any]:
         async with self._lock:
@@ -58,8 +80,8 @@ class PoliteDownloadManager:
                 added += 1
 
             self.cancelled = False
-            if not self.running and any(it.status == "pending" for it in self.items):
-                self._task = asyncio.create_task(self._worker())
+            self._loop = asyncio.get_running_loop()
+        self._ensure_worker()
 
         return {"added": added, "status": self.get_status()}
 
@@ -69,9 +91,8 @@ class PoliteDownloadManager:
 
     def resume(self) -> dict[str, Any]:
         self.paused = False
-        if not self.running and any(it.status == "pending" for it in self.items):
-            self.cancelled = False
-            self._task = asyncio.create_task(self._worker())
+        self.cancelled = False
+        self._ensure_worker()
         return self.get_status()
 
     def cancel(self) -> dict[str, Any]:
@@ -81,6 +102,11 @@ class PoliteDownloadManager:
             if it.status == "pending":
                 it.status = "cancelled"
                 it.message = "Cancelled by user"
+            elif it.status == "downloading":
+                # In-flight download cannot always be aborted mid-request;
+                # it is marked now and the worker checks before ingest so
+                # a cancelled trail never imports.
+                it.message = "Cancelling…"
         return self.get_status()
 
     def clear_finished(self) -> dict[str, Any]:
@@ -201,6 +227,10 @@ class PoliteDownloadManager:
                             raise
                         gpx_bytes = gpx.to_xml().encode("utf-8")
                         filename = f"{tname}.gpx"
+                    if self.cancelled:
+                        next_item.status = "cancelled"
+                        next_item.message = "Cancelled by user"
+                        continue
                     result = await asyncio.to_thread(
                         ingest_gpx_bytes,
                         gpx_bytes,
@@ -229,6 +259,9 @@ class PoliteDownloadManager:
             self.running = False
             self.waiting_seconds = None
             self.current_name = None
+            self._task = None
+            # Enqueue during worker shutdown must not strand pending items.
+            self._ensure_worker()
 
 
 download_manager = PoliteDownloadManager()
