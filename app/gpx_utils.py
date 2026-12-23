@@ -270,14 +270,36 @@ def detect_trail_activity(
     source: str = "",
     notes: str = "",
     gpx_type: str = "",
+    activities: str = "",
 ) -> str:
     """Infer primary activity ('hike', 'bike', 'horse', 'ohv', 'ski') from metadata."""
+    act_tokens = {a.strip().lower() for a in str(activities or "").split(",") if a.strip()}
+    if act_tokens:
+        act_map = {
+            "ski": "ski",
+            "snow": "ski",
+            "mtb": "bike",
+            "bike": "bike",
+            "ohv": "ohv",
+            "4wd": "ohv",
+            "horse": "horse",
+            "hike": "hike",
+        }
+        if len(act_tokens) == 1:
+            only = next(iter(act_tokens))
+            if only in act_map:
+                return act_map[only]
+        elif "hike" not in act_tokens:
+            for key in ("ski", "snow", "ohv", "4wd", "mtb", "bike", "horse"):
+                if key in act_tokens:
+                    return act_map[key]
+
     blob = f"{gpx_type} {trail_name} {source} {notes}".lower()
     if any(w in blob for w in ("4wd", "4x4", "jeep", "ohv", "atv", "off-road", "offroad", "motor")):
         return "ohv"
     if any(w in blob for w in ("mtb", "mountain bike", "bike", "biking", "cycling", "cycle", "ridewithgps", "tf:", "trailforks")):
         return "bike"
-    if any(w in blob for w in ("ski", "snowshoe", "nordic", "snowmobile", "backcountry ski")):
+    if any(w in blob for w in ("ski", "piste", "snowshoe", "nordic", "snowmobile", "backcountry ski")):
         return "ski"
     if any(w in blob for w in ("horse", "equestrian", "bridle", "saddle")):
         return "horse"
@@ -375,6 +397,7 @@ def extract_elevation_profile(
     trail_name: str = "",
     source: str = "",
     notes: str = "",
+    activities: str = "",
 ) -> dict[str, Any]:
     """Extract cumulative-distance elevation profile + min/max elevation + grade + est & recorded time."""
     try:
@@ -474,7 +497,13 @@ def extract_elevation_profile(
             }
         )
 
-    activity = detect_trail_activity(trail_name=trail_name, source=source, notes=notes, gpx_type=gpx_type)
+    activity = detect_trail_activity(
+        trail_name=trail_name,
+        source=source,
+        notes=notes,
+        gpx_type=gpx_type,
+        activities=activities,
+    )
     est_min = estimate_activity_minutes(cum_km, gain_m, activity=activity, settings=settings)
 
     return {

@@ -1403,6 +1403,7 @@ async def api_discover_preview(
     source: str = Query(...),
     source_id: str = Query(...),
     name: str = Query(default="Trail"),
+    activities: str = Query(default=""),
 ) -> dict[str, Any]:
     import asyncio
     from app.elevation import enrich_gpx_elevation
@@ -1428,6 +1429,7 @@ async def api_discover_preview(
             settings=load_settings(),
             trail_name=parsed.name,
             source=source,
+            activities=activities,
         )
         return {
             "source": source,

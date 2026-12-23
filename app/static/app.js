@@ -639,9 +639,9 @@ function initMap() {
       },
     },
     layers: [
-      { id: "layer-topo", type: "raster", source: "topo", layout: { visibility: "visible" } },
-      { id: "layer-satellite", type: "raster", source: "satellite", layout: { visibility: "none" } },
-      { id: "layer-osm", type: "raster", source: "osm", layout: { visibility: "none" } },
+      { id: "layer-topo", type: "raster", source: "topo", layout: { visibility: "visible" }, paint: { "raster-fade-duration": 0 } },
+      { id: "layer-satellite", type: "raster", source: "satellite", layout: { visibility: "none" }, paint: { "raster-fade-duration": 0 } },
+      { id: "layer-osm", type: "raster", source: "osm", layout: { visibility: "none" }, paint: { "raster-fade-duration": 0 } },
     ],
   };
 
@@ -1028,6 +1028,39 @@ function showTrailPopup(props, lngLat) {
   new maplibregl.Popup({ maxWidth: "360px" }).setLngLat(lngLat).setHTML(html).addTo(state.map);
 }
 
+function refreshTerrainAfterBasemapSwitch(map, terrainSourceId, chosenSourceId, isTerrainActive) {
+  if (!map || !isTerrainActive()) return;
+  const nudge = () => {
+    if (!map || !isTerrainActive()) return;
+    try {
+      // Force MapLibre's 3D terrain Render-To-Texture drape cache to re-bake with the newly visible raster tiles
+      map.setTerrain(null);
+      map.setTerrain({ source: terrainSourceId, exaggeration: 1.35 });
+    } catch {}
+    map.triggerRepaint();
+  };
+  let nudged = false;
+  const onRasterReady = (ev) => {
+    if (ev.sourceId === chosenSourceId && ev.isSourceLoaded) {
+      map.off("sourcedata", onRasterReady);
+      if (!nudged) {
+        nudged = true;
+        requestAnimationFrame(nudge);
+      }
+    }
+  };
+  map.on("sourcedata", onRasterReady);
+  // Immediate repaint + safety fallback if tiles were already cached or slow
+  map.triggerRepaint();
+  setTimeout(() => {
+    map.off("sourcedata", onRasterReady);
+    if (!nudged) {
+      nudged = true;
+      nudge();
+    }
+  }, 450);
+}
+
 function syncMainBasemapLayers() {
   if (!state.map || !state.mapLoaded) return;
   const chosen = state.currentBasemap || "topo";
@@ -1037,6 +1070,7 @@ function syncMainBasemapLayers() {
       state.map.setLayoutProperty(lid, "visibility", name === chosen ? "visible" : "none");
     }
   });
+  refreshTerrainAfterBasemapSwitch(state.map, "terrain-dem", chosen, () => state.isTerrain3D);
   updateSatelliteDateBadge(state.map, "sat-date-badge", chosen);
 }
 
@@ -1175,9 +1209,9 @@ document.getElementById("btn-terrain").addEventListener("click", (e) => {
         const attachMainTerrain = () => {
           if (!state.map || !state.isTerrain3D) return;
           state.map.setTerrain({ source: "terrain-dem", exaggeration: 1.35 });
+          const activeBasemap = state.currentBasemap || "topo";
           const onDemReady = (ev) => {
-            if (ev.sourceId === "terrain-dem" && ev.isSourceLoaded) {
-              state.map.off("sourcedata", onDemReady);
+            if ((ev.sourceId === "terrain-dem" || ev.sourceId === activeBasemap) && ev.isSourceLoaded) {
               state.map.resize();
               state.map.triggerRepaint();
             }
@@ -1189,7 +1223,7 @@ document.getElementById("btn-terrain").addEventListener("click", (e) => {
               state.map.resize();
               state.map.triggerRepaint();
             }
-          }, 900);
+          }, 1500);
           if (state.map.getZoom() >= 8) {
             state.map.easeTo({ pitch: 58, zoom: state.map.getZoom() - 0.001, duration: 700 });
           } else {
@@ -3800,6 +3834,7 @@ async function openExploreElevationDrawer(feature) {
         source_id: p.source_id || "",
         name: p.name || "",
         url: p.url || "",
+        activities: Array.isArray(p.activities) ? p.activities.join(",") : "",
       });
       data = await api(`/api/discover/preview?${qs.toString()}`, { signal: ctrl.signal });
     }
@@ -4383,9 +4418,9 @@ function ensureExploreMap() {
         },
       },
       layers: [
-        { id: "e-topo", type: "raster", source: "topo", layout: { visibility: "visible" } },
-        { id: "e-satellite", type: "raster", source: "satellite", layout: { visibility: "none" } },
-        { id: "e-osm", type: "raster", source: "osm", layout: { visibility: "none" } },
+        { id: "e-topo", type: "raster", source: "topo", layout: { visibility: "visible" }, paint: { "raster-fade-duration": 0 } },
+        { id: "e-satellite", type: "raster", source: "satellite", layout: { visibility: "none" }, paint: { "raster-fade-duration": 0 } },
+        { id: "e-osm", type: "raster", source: "osm", layout: { visibility: "none" }, paint: { "raster-fade-duration": 0 } },
       ],
     },
     center: initCenter,
@@ -4824,6 +4859,9 @@ document.querySelectorAll("#explore-basemap-switcher .map-btn").forEach((btn) =>
         exploreMap.setLayoutProperty(`e-${name}`, "visibility", name === chosen ? "visible" : "none");
       }
     });
+    if (exploreMap && exploreMapLoaded) {
+      refreshTerrainAfterBasemapSwitch(exploreMap, "explore-terrain-dem", chosen, () => exploreIsTerrain);
+    }
     updateSatelliteDateBadge(exploreMap, "explore-sat-date-badge", chosen);
   });
 });
@@ -4861,9 +4899,10 @@ document.getElementById("btn-explore-terrain").addEventListener("click", (e) => 
       const attachExploreTerrain = () => {
         if (!exploreMap || !exploreIsTerrain) return;
         exploreMap.setTerrain({ source: "explore-terrain-dem", exaggeration: 1.35 });
+        const activeExploreBtn = document.querySelector("#explore-basemap-switcher .map-btn.active");
+        const activeExploreBasemap = activeExploreBtn?.dataset?.layer || "topo";
         const onDemReady = (ev) => {
-          if (ev.sourceId === "explore-terrain-dem" && ev.isSourceLoaded) {
-            exploreMap.off("sourcedata", onDemReady);
+          if ((ev.sourceId === "explore-terrain-dem" || ev.sourceId === activeExploreBasemap) && ev.isSourceLoaded) {
             exploreMap.resize();
             exploreMap.triggerRepaint();
           }
@@ -4875,7 +4914,7 @@ document.getElementById("btn-explore-terrain").addEventListener("click", (e) => 
             exploreMap.resize();
             exploreMap.triggerRepaint();
           }
-        }, 900);
+        }, 1500);
         const targetPitch = exploreMap.getZoom() >= 8 ? Math.max(58, exploreMap.getPitch()) : exploreMap.getPitch();
         exploreSuppressNextAutoScan = true;
         exploreMap.easeTo({
@@ -5899,8 +5938,8 @@ function ensureEditorMap() {
         },
       },
       layers: [
-        { id: "ed-topo", type: "raster", source: "topo", layout: { visibility: "visible" } },
-        { id: "ed-sat", type: "raster", source: "sat", layout: { visibility: "none" } },
+        { id: "ed-topo", type: "raster", source: "topo", layout: { visibility: "visible" }, paint: { "raster-fade-duration": 0 } },
+        { id: "ed-sat", type: "raster", source: "sat", layout: { visibility: "none" }, paint: { "raster-fade-duration": 0 } },
       ],
     },
     center: [-111.48, 33.46],
