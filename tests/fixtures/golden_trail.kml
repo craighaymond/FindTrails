@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <name>Golden Trail</name>
+    <Placemark>
+      <name>Golden Trail</name>
+      <LineString>
+        <coordinates>-111.900000,33.400000,300.0 -111.900000,33.401000,310.0 -111.899000,33.402000,320.0 -111.899000,33.403000,340.0</coordinates>
+      </LineString>
+    </Placemark>
+  </Document>
+</kml>
