@@ -206,28 +206,35 @@ def get_spatial_candidates(
     lon: float,
     margin_deg: float = 0.05,
 ) -> list[dict[str, Any]]:
+    # Longitude window(s), wrapping across the antimeridian when needed.
+    lo, hi = lon - margin_deg, lon + margin_deg
+    if lo < -180.0:
+        lon_ranges = [(-180.0, hi), (lo + 360.0, 180.0)]
+    elif hi > 180.0:
+        lon_ranges = [(lo, 180.0), (-180.0, hi - 360.0)]
+    else:
+        lon_ranges = [(lo, hi)]
+    lon_clause = " OR ".join("(start_lon BETWEEN ? AND ?)" for _ in lon_ranges)
+    lon_clause_end = " OR ".join("(end_lon BETWEEN ? AND ?)" for _ in lon_ranges)
+    params: list[Any] = [lat - margin_deg, lat + margin_deg]
+    for a, b in lon_ranges:
+        params.extend([a, b])
+    params.extend([lat - margin_deg, lat + margin_deg])
+    for a, b in lon_ranges:
+        params.extend([a, b])
     with get_db() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT id, name, country, state, file_path, distance_km,
-                   start_lat, start_lon, end_lat, end_lon
+                   start_lat, start_lon, end_lat, end_lon, geojson
             FROM trails
             WHERE (
-                (start_lat BETWEEN ? AND ? AND start_lon BETWEEN ? AND ?)
+                (start_lat BETWEEN ? AND ? AND ({lon_clause}))
                 OR
-                (end_lat BETWEEN ? AND ? AND end_lon BETWEEN ? AND ?)
+                (end_lat BETWEEN ? AND ? AND ({lon_clause_end}))
             )
             """,
-            (
-                lat - margin_deg,
-                lat + margin_deg,
-                lon - margin_deg,
-                lon + margin_deg,
-                lat - margin_deg,
-                lat + margin_deg,
-                lon - margin_deg,
-                lon + margin_deg,
-            ),
+            params,
         ).fetchall()
         return [dict(r) for r in rows]
 
@@ -274,17 +281,28 @@ _TRAIL_COLUMNS_GEOJSON = _TRAIL_COLUMNS + ", geojson"
 def _bbox_clause(
     bbox: tuple[float, float, float, float],
 ) -> tuple[str, list[Any]]:
-    """SQL overlap test for (south, north, west, east); west > east wraps the antimeridian."""
+    """SQL overlap test for (south, north, west, east).
+
+    Both the query bbox and a trail's stored bounds may wrap the
+    antimeridian (west > east / min_lon > max_lon, the minimal-arc
+    convention from gpx_utils._longitude_bounds).
+    """
     south, north, west, east = bbox
+    lat = "max_lat >= ? AND min_lat <= ?"
     if west <= east:
-        return (
-            "max_lat >= ? AND min_lat <= ? AND max_lon >= ? AND min_lon <= ?",
-            [south, north, west, east],
+        # Query is a plain interval. Normal stored bounds overlap plainly;
+        # wrapped stored bounds cover [min_lon,180] U [-180,max_lon], so
+        # they overlap iff the query reaches either side.
+        lon = (
+            "((min_lon <= max_lon AND max_lon >= ? AND min_lon <= ?) "
+            "OR (min_lon > max_lon AND (? >= min_lon OR ? <= max_lon)))"
         )
-    return (
-        "max_lat >= ? AND min_lat <= ? AND (max_lon >= ? OR min_lon <= ?)",
-        [south, north, west, east],
-    )
+        return f"{lat} AND {lon}", [south, north, west, east, east, west]
+    # Query wraps: [west,180] U [-180,east]. Wrapped stored bounds always
+    # overlap it (both cover the antimeridian); normal bounds overlap iff
+    # they reach either side.
+    lon = "(min_lon > max_lon OR max_lon >= ? OR min_lon <= ?)"
+    return f"{lat} AND {lon}", [south, north, west, east]
 
 
 def list_trails(
@@ -300,8 +318,15 @@ def list_trails(
     clauses: list[str] = []
     params: list[Any] = []
     if q:
-        like = f"%{q.strip()}%"
-        clauses.append("(name LIKE ? OR country LIKE ? OR state LIKE ? OR filename LIKE ?)")
+        # Escape LIKE wildcards so a literal search for "%" or "_" works.
+        escaped = (
+            q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
+        like = f"%{escaped}%"
+        clauses.append(
+            "(name LIKE ? ESCAPE '\\' OR country LIKE ? ESCAPE '\\' "
+            "OR state LIKE ? ESCAPE '\\' OR filename LIKE ? ESCAPE '\\')"
+        )
         params.extend([like, like, like, like])
     if country:
         clauses.append("country = ?")
