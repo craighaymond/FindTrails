@@ -44,8 +44,79 @@ function escapeHtml(s) {
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
 }
+
+/* Only http(s) URLs from trail/source/search data may become links.
+   javascript:, data:text/html, etc. collapse to "#". Thumbnails may also
+   be data:image. Callers still escapeHtml() the result for the attribute. */
+function safeUrl(url, opts = {}) {
+  const raw = String(url ?? "").trim();
+  if (!raw) return "#";
+  if (opts.image && /^data:image\/(png|jpe?g|gif|webp);base64,/i.test(raw)) return raw;
+  try {
+    const parsed = new URL(raw, window.location.href);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.href;
+  } catch {}
+  return "#";
+}
+
+/* ---- API access token bootstrap ----
+   The launcher opens /#ft_token=... once; exchange it for an HttpOnly
+   cookie, then strip it from the address bar/history. Reloads and later
+   visits authenticate via the cookie. */
+const authReady = (async () => {
+  const match = window.location.hash.match(/ft_token=([^&]+)/);
+  if (!match) return;
+  const token = decodeURIComponent(match[1]);
+  history.replaceState(null, "", window.location.pathname + window.location.search);
+  try {
+    await fetch("/api/auth/bootstrap", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+    });
+  } catch {}
+})();
+
+/* ---- Delegated actions ----
+   Rendered HTML carries data-action + data-* params instead of inline
+   inline-handler string interpolation, so quotes/apostrophes in
+   trail names, keys, and URLs can never break out into script. */
+document.addEventListener("click", (event) => {
+  const el = event.target.closest("[data-action]");
+  if (!el) return;
+  const action = el.dataset.action;
+  const id = Number(el.dataset.id);
+  const key = el.dataset.key || "";
+  const stop = () => event.stopPropagation();
+  switch (action) {
+    case "stop": stop(); break;
+    case "cancel-bg": stop(); window.cancelBgTask(key); break;
+    case "rate-trail": stop(); window.rateTrail(id, Number(el.dataset.rating)); break;
+    case "zoom-trail": window.zoomToTrail(id); break;
+    case "open-send": stop(); window.openSendModal(id); break;
+    case "open-editor": stop(); window.openGpxEditor(id); break;
+    case "reveal": stop(); window.revealTrail(id); break;
+    case "delete-trail": window.deleteTrail(id); break;
+    case "open-delete": stop(); window.openDeleteTrailModal(id); break;
+    case "preview-search": stop(); window.previewSearchResult(key); break;
+    case "explore-search": stop(); window.exploreSearchResult(key); break;
+    case "download-single": stop(); window.downloadSingleResult(key); break;
+    case "import-web-url": window.importDirectWebUrl(el.dataset.url || ""); break;
+    case "focus-explore": window.focusExploreTrail(key); break;
+    case "toggle-explore-check": stop(); window.toggleExploreCheck(key); break;
+    case "preview-explore": stop(); window.previewExploreTrail(key); break;
+    case "download-explore": stop(); window.downloadExploreSingle(key, el); break;
+    case "find-gpx-idea": window.findGpxForIdea(el.dataset.name || ""); break;
+    case "attention-map": window.showAttentionOnMap(id); break;
+    case "attention-autofix": window.autofixGpxHealth(id); break;
+    case "attention-edit": window.editGpxFromAttention(id); break;
+    case "attention-dismiss": window.dismissGpxHealth(id); break;
+    case "attention-delete": window.deleteFromAttention(id); break;
+  }
+});
 
 /* ==================== MOVABLE BACKGROUND ACTIVITY WINDOW ==================== */
 const bgTasks = new Map();
@@ -67,7 +138,7 @@ function _renderBgActivityWindow() {
   list.innerHTML = [...bgTasks.entries()]
     .map(([id, entry]) => {
       const safeId = escapeHtml(id);
-      return `<div class="bg-activity-item"><span class="bg-activity-dot"></span><span class="bg-activity-item-label">${escapeHtml(entry.label)}</span><button type="button" class="bg-stop-btn" title="Stop this background task" onclick="event.stopPropagation();window.cancelBgTask('${safeId}')">${STOP_SIGN_SVG}</button></div>`;
+      return `<div class="bg-activity-item"><span class="bg-activity-dot"></span><span class="bg-activity-item-label">${escapeHtml(entry.label)}</span><button type="button" class="bg-stop-btn" title="Stop this background task" data-action="cancel-bg" data-key="${safeId}">${STOP_SIGN_SVG}</button></div>`;
     })
     .join("");
   win.classList.remove("hidden");
@@ -585,6 +656,7 @@ function fmtDuration(mins, activity = "hike") {
 }
 
 async function api(url, opts = {}) {
+  await authReady;
   const res = await fetch(url, opts);
   if (!res.ok) {
     let detail = res.statusText;
@@ -974,9 +1046,7 @@ function renderStarsHtml(trailId, rating) {
   return `<span class="star-bar" title="Your rating (click to set)">${[1, 2, 3, 4, 5]
     .map(
       (n) =>
-        `<button type="button" class="star-btn ${n <= r ? "lit" : ""}" onclick="event.stopPropagation(); window.rateTrail(${trailId}, ${
-          n === r ? 0 : n
-        })">★</button>`
+        `<button type="button" class="star-btn ${n <= r ? "lit" : ""}" data-action="rate-trail" data-id="${Number(trailId)}" data-rating="${n === r ? 0 : n}">★</button>`
     )
     .join("")}</span>`;
 }
@@ -1023,14 +1093,14 @@ function showTrailPopup(props, lngLat) {
       Source: ${escapeHtml(props.source)}${props.gpx_date ? ` • 📅 ${escapeHtml(props.gpx_date)}` : ""}
     </div>
     <div class="popup-actions">
-      <button class="btn btn-sm btn-primary" onclick="window.zoomToTrail(${props.id})">Zoom Route</button>
-      <a class="btn btn-sm" href="/api/trails/${props.id}/download?fmt=${fmt}" style="text-decoration:none;">↓ ${fmt.toUpperCase()}</a>
-      <button class="btn btn-sm" onclick="window.openSendModal(${props.id})">Send to Device</button>
-      <button class="btn btn-sm" onclick="window.openGpxEditor(${props.id})">✏ Edit GPX</button>
+      <button class="btn btn-sm btn-primary" data-action="zoom-trail" data-id="${Number(props.id)}">Zoom Route</button>
+      <a class="btn btn-sm" href="/api/trails/${Number(props.id)}/download?fmt=${encodeURIComponent(fmt)}" style="text-decoration:none;">↓ ${fmt.toUpperCase()}</a>
+      <button class="btn btn-sm" data-action="open-send" data-id="${Number(props.id)}">Send to Device</button>
+      <button class="btn btn-sm" data-action="open-editor" data-id="${Number(props.id)}">✏ Edit GPX</button>
       <a class="btn btn-sm" href="${drivingDirectionsUrl(dirLat, dirLon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
       <a class="btn btn-sm" href="${reviewsUrlFor(props.name, props.state)}" target="_blank" rel="noopener" style="text-decoration:none;">Reviews ↗</a>
-      <button class="btn btn-sm" onclick="window.revealTrail(${props.id})">Folder</button>
-      <button class="btn btn-sm btn-danger" onclick="window.deleteTrail(${props.id})">Delete</button>
+      <button class="btn btn-sm" data-action="reveal" data-id="${Number(props.id)}">Folder</button>
+      <button class="btn btn-sm btn-danger" data-action="delete-trail" data-id="${Number(props.id)}">Delete</button>
     </div>
   `;
   new maplibregl.Popup({ maxWidth: "360px" }).setLngLat(lngLat).setHTML(html).addTo(state.map);
@@ -1587,13 +1657,13 @@ function renderTrailList() {
           ${t.gpx_date ? `<span class="muted" title="Original GPX date">📅 ${escapeHtml(t.gpx_date)}</span>` : ""}
         </div>
         <div class="trail-item-actions">
-          <a class="btn btn-sm ${isDevice ? "btn-purple" : ""}" href="/api/trails/${t.id}/download?fmt=${fmt}" style="text-decoration:none;" onclick="event.stopPropagation()">↓ ${fmt.toUpperCase()}</a>
-          <button class="btn btn-sm ${btnCls}" type="button" onclick="event.stopPropagation(); window.openSendModal(${t.id})">Send</button>
-          <button class="btn btn-sm ${isDevice ? "btn-purple" : ""}" type="button" title="Edit GPX copy (2D/3D Topo & Satellite)" onclick="event.stopPropagation(); window.openGpxEditor(${t.id})">✏ Edit</button>
-          <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" onclick="event.stopPropagation()">${STEERING_WHEEL_SVG}</a>
-          <a class="btn btn-sm btn-ghost" href="${reviewsUrlFor(t.name, t.state)}" target="_blank" rel="noopener" style="text-decoration:none;" onclick="event.stopPropagation()">Reviews ↗</a>
-          <button class="btn btn-sm btn-ghost" type="button" onclick="event.stopPropagation(); window.revealTrail(${t.id})">Folder</button>
-          <button class="btn btn-sm btn-ghost btn-danger-ghost" type="button" title="Delete trail from library" onclick="event.stopPropagation(); window.openDeleteTrailModal(${t.id})">🗑 Delete</button>
+          <a class="btn btn-sm ${isDevice ? "btn-purple" : ""}" href="/api/trails/${Number(t.id)}/download?fmt=${encodeURIComponent(fmt)}" style="text-decoration:none;" data-action="stop">↓ ${fmt.toUpperCase()}</a>
+          <button class="btn btn-sm ${btnCls}" type="button" data-action="open-send" data-id="${Number(t.id)}">Send</button>
+          <button class="btn btn-sm ${isDevice ? "btn-purple" : ""}" type="button" title="Edit GPX copy (2D/3D Topo & Satellite)" data-action="open-editor" data-id="${Number(t.id)}">✏ Edit</button>
+          <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>
+          <a class="btn btn-sm btn-ghost" href="${reviewsUrlFor(t.name, t.state)}" target="_blank" rel="noopener" style="text-decoration:none;" data-action="stop">Reviews ↗</a>
+          <button class="btn btn-sm btn-ghost" type="button" data-action="reveal" data-id="${Number(t.id)}">Folder</button>
+          <button class="btn btn-sm btn-ghost btn-danger-ghost" type="button" title="Delete trail from library" data-action="open-delete" data-id="${Number(t.id)}">🗑 Delete</button>
         </div>
       </div>
     `;
@@ -2448,24 +2518,24 @@ function renderResultRowHtml(item) {
             type="button"
             class="btn btn-sm icon-btn"
             title="Preview this route on Topo/Satellite map"
-            onclick="event.stopPropagation(); window.previewSearchResult('${escapeHtml(key)}')"
+            data-action="preview-search" data-key="${escapeHtml(key)}"
           >🗺 Map</button>
           <button
             type="button"
             class="btn btn-sm icon-btn"
             title="Jump to this area in Explore to discover surrounding trails"
-            onclick="event.stopPropagation(); window.exploreSearchResult('${escapeHtml(key)}')"
+            data-action="explore-search" data-key="${escapeHtml(key)}"
           >🧭 Explore</button>
           ${
             item.lat != null && item.lon != null
-              ? `<a class="btn btn-sm btn-ghost icon-btn" href="${drivingDirectionsUrl(item.lat, item.lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" onclick="event.stopPropagation()">${STEERING_WHEEL_SVG}</a>`
+              ? `<a class="btn btn-sm btn-ghost icon-btn" href="${drivingDirectionsUrl(item.lat, item.lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>`
               : ""
           }
           <button
             type="button"
             class="btn btn-sm btn-primary icon-btn"
             title="Download this GPX trail to your library"
-            onclick="event.stopPropagation(); window.downloadSingleResult('${escapeHtml(key)}')"
+            data-action="download-single" data-key="${escapeHtml(key)}"
           >${DOWNLOAD_SVG}</button>
           ${statusHtml}
         </div>
@@ -2475,7 +2545,7 @@ function renderResultRowHtml(item) {
           ${activityIconsHtml(item.activities || item.tags || [], `${item.source || ""} ${item.name || ""}`)} <b>${escapeHtml(item.name)}</b>
           ${
             item.url
-              ? ` <a href="${escapeHtml(item.url)}" target="_blank" rel="noopener" class="muted small" title="View on source site" onclick="event.stopPropagation()">↗</a>`
+              ? ` <a href="${escapeHtml(safeUrl(item.url))}" target="_blank" rel="noopener" class="muted small" title="View on source site" data-action="stop">↗</a>`
               : ""
           }
         </div>
@@ -2543,13 +2613,13 @@ function renderWebLinksPanel() {
                 (it) => `
               <div class="web-link-row">
                 <div>
-                  <a href="${escapeHtml(it.url)}" target="_blank" rel="noopener">${escapeHtml(it.title)} ↗</a>
+                  <a href="${escapeHtml(safeUrl(it.url))}" target="_blank" rel="noopener">${escapeHtml(it.title)} ↗</a>
                   <span class="mini-tag" style="margin-left:6px;">${escapeHtml(it.domain)}</span>
                   ${it.snippet ? `<div class="trail-desc">${escapeHtml(it.snippet)}</div>` : ""}
                 </div>
                 ${
                   it.direct_importable
-                    ? `<button type="button" class="btn btn-sm btn-primary" onclick="window.importDirectWebUrl('${escapeHtml(it.url)}')">${DOWNLOAD_SVG} Import</button>`
+                    ? `<button type="button" class="btn btn-sm btn-primary" data-action="import-web-url" data-url="${escapeHtml(it.url)}">${DOWNLOAD_SVG} Import</button>`
                     : ""
                 }
               </div>
@@ -2568,6 +2638,10 @@ function renderWebLinksPanel() {
 }
 
 window.importDirectWebUrl = async (url) => {
+  if (safeUrl(url) === "#") {
+    toast("That link is not a valid http(s) URL.", "err");
+    return;
+  }
   try {
     const res = await api("/api/import-url", {
       method: "POST",
@@ -2780,8 +2854,8 @@ function ensureDiscoverMap() {
           <div class="popup-loc">${escapeHtml(p.source_label)}</div>
           <div class="popup-stats">${fmtDist(p.distance_km)}</div>
           <div class="popup-actions">
-            <button class="btn btn-sm" onclick="window.previewSearchResult('${escapeHtml(p.key)}')">🗺 Preview Route</button>
-            <button class="btn btn-sm btn-primary" onclick="window.downloadSingleResult('${escapeHtml(p.key)}')">↓ Download</button>
+            <button class="btn btn-sm" data-action="preview-search" data-key="${escapeHtml(p.key)}">🗺 Preview Route</button>
+            <button class="btn btn-sm btn-primary" data-action="download-single" data-key="${escapeHtml(p.key)}">↓ Download</button>
           </div>
         `
         )
@@ -3344,6 +3418,28 @@ function updateWatcherUI(watcher) {
   }
 }
 
+
+/* Secrets come back masked ("saved" sentinel). Leave the field as-is to
+   keep the stored value, type a new value to replace it, clear it to
+   remove it. The sentinel itself is never the real secret. */
+function applySecretInputs(s) {
+  const fields = [
+    ["set-brave-key", "brave_api_key"],
+    ["set-google-key", "google_api_key"],
+    ["set-youtube-key", "youtube_api_key"],
+    ["set-strava-client-secret", "strava_client_secret"],
+  ];
+  for (const [elId, field] of fields) {
+    const el = document.getElementById(elId);
+    if (!el) continue;
+    el.value = s[field] || "";
+    if (!el.dataset.emptyPlaceholder) el.dataset.emptyPlaceholder = el.placeholder;
+    el.placeholder = s[`${field}_set`]
+      ? "Saved — leave as-is to keep, type to replace, clear to remove"
+      : el.dataset.emptyPlaceholder || el.placeholder;
+  }
+}
+
 async function loadSettingsUI() {
   const res = await api("/api/settings");
   const s = res.settings;
@@ -3370,13 +3466,10 @@ async function loadSettingsUI() {
     document.getElementById("set-ohv-mph").value = s.ohv_pace_mph ?? 12.0;
     document.getElementById("set-ski-mph").value = s.ski_pace_mph ?? 4.5;
   }
-  document.getElementById("set-brave-key").value = s.brave_api_key || "";
-  document.getElementById("set-google-key").value = s.google_api_key || "";
+  applySecretInputs(s);
   document.getElementById("set-google-cx").value = s.google_cx || "";
-  document.getElementById("set-youtube-key").value = s.youtube_api_key || "";
   if (document.getElementById("set-strava-client-id")) {
     document.getElementById("set-strava-client-id").value = s.strava_client_id || "";
-    document.getElementById("set-strava-client-secret").value = s.strava_client_secret || "";
     updateStravaStatusUI(s);
   }
 
@@ -3431,6 +3524,8 @@ document.getElementById("btn-save-settings").addEventListener("click", async () 
     });
     updateWatcherUI(res.watcher);
     state.currentSettings = res.settings;
+    applySecretInputs(res.settings);
+    updateStravaStatusUI(res.settings);
     document.getElementById("discover-max").value = res.settings.max_prefetch_results;
     renderTrailList();
     toast("Settings saved");
@@ -3834,21 +3929,21 @@ function renderExploreSidebarList(decorated) {
       const tag = p.already_downloaded ? " • ★" : "";
       const typeIcons = activityIconsHtml(p.activities, p.name);
       return `
-        <div class="explore-trail-row ${isFoc ? "focused" : ""}" data-explore-key="${safeKey}" style="border-left-color:${col};" onclick="window.focusExploreTrail('${safeKey}')">
+        <div class="explore-trail-row ${isFoc ? "focused" : ""}" data-explore-key="${safeKey}" style="border-left-color:${col};" data-action="focus-explore" data-key="${safeKey}">
           <div class="explore-row-top">
-            <input type="checkbox" class="explore-row-check" ${isChk ? "checked" : ""} onclick="event.stopPropagation(); window.toggleExploreCheck('${safeKey}')" title="Check to save to My Trails" />
+            <input type="checkbox" class="explore-row-check" ${isChk ? "checked" : ""} data-action="toggle-explore-check" data-key="${safeKey}" title="Check to save to My Trails" />
             <span class="explore-num-pill" style="background:${col};color:#ffffff;">#${p._num}</span>
             <span class="explore-row-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
             ${typeIcons}
           </div>
           <div class="explore-row-bottom">
             <span>${fmtDist(p.distance_km)} • ${escapeHtml(p.route_type || "")}${tag}${difficultyBadgeHtml(p.difficulty)}</span>
-            <span class="explore-row-btns" onclick="event.stopPropagation()">
-              <button class="btn btn-sm btn-ghost" type="button" title="Preview elevation" onclick="window.previewExploreTrail('${safeKey}')">🗺</button>
+            <span class="explore-row-btns" data-action="stop">
+              <button class="btn btn-sm btn-ghost" type="button" title="Preview elevation" data-action="preview-explore" data-key="${safeKey}">🗺</button>
               ${
                 p.already_downloaded
                   ? `<button class="btn btn-sm btn-ghost" type="button" disabled title="Already in My Trails" style="opacity:0.45;cursor:default;">✓</button>`
-                  : `<button class="btn btn-sm btn-ghost" type="button" title="Save GPX to library" onclick="window.downloadExploreSingle('${safeKey}', this)">⬇</button>`
+                  : `<button class="btn btn-sm btn-ghost" type="button" title="Save GPX to library" data-action="download-explore" data-key="${safeKey}">⬇</button>`
               }
             </span>
           </div>
@@ -4034,9 +4129,9 @@ window.focusExploreTrail = (key) => {
           ${
             p.already_downloaded
               ? `<button class="btn btn-sm" disabled title="Already saved in My Trails" data-save-key="${escapeHtml(key)}">✓ Saved</button>`
-              : `<button class="btn btn-sm btn-primary" data-save-key="${escapeHtml(key)}" onclick="window.downloadExploreSingle('${escapeHtml(key)}', this)">${DOWNLOAD_SVG} Save GPX</button>`
+              : `<button class="btn btn-sm btn-primary" data-save-key="${escapeHtml(key)}" data-action="download-explore" data-key="${escapeHtml(key)}">${DOWNLOAD_SVG} Save GPX</button>`
           }
-          <button class="btn btn-sm" onclick="window.previewExploreTrail('${escapeHtml(key)}')">🗺 Elev</button>
+          <button class="btn btn-sm" data-action="preview-explore" data-key="${escapeHtml(key)}">🗺 Elev</button>
           <a class="btn btn-sm" href="${drivingDirectionsUrl(p.start_lat, p.start_lon)}" target="_blank" rel="noopener" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
         </div>
       `
@@ -4363,6 +4458,7 @@ async function runExploreScan(refresh = false) {
           let wasThrottled = false;
           try {
             const url = `/api/explore/bbox/stream?south=${ch.south.toFixed(5)}&north=${ch.north.toFixed(5)}&west=${ch.west.toFixed(5)}&east=${ch.east.toFixed(5)}&tile_key=${encodeURIComponent(ch.tile_key)}&refresh=${refresh}`;
+            await authReady;
             const resp = await fetch(url, { signal });
             if (!resp.ok) {
               throw new Error(`HTTP ${resp.status}`);
@@ -5040,9 +5136,9 @@ function ensureExploreMap() {
             ${
               p.already_downloaded
                 ? `<button class="btn btn-sm" disabled title="Already saved in My Trails" data-save-key="${escapeHtml(key)}">✓ Saved</button>`
-                : `<button class="btn btn-sm btn-primary" data-save-key="${escapeHtml(key)}" onclick="window.downloadExploreSingle('${escapeHtml(key)}', this)">${DOWNLOAD_SVG} Save GPX</button>`
+                : `<button class="btn btn-sm btn-primary" data-save-key="${escapeHtml(key)}" data-action="download-explore" data-key="${escapeHtml(key)}">${DOWNLOAD_SVG} Save GPX</button>`
             }
-            <button class="btn btn-sm" onclick="window.previewExploreTrail('${escapeHtml(key)}')">🗺 Elev</button>
+            <button class="btn btn-sm" data-action="preview-explore" data-key="${escapeHtml(key)}">🗺 Elev</button>
             <a class="btn btn-sm" href="${drivingDirectionsUrl(p.start_lat, p.start_lon)}" target="_blank" rel="noopener" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
           </div>
         `
@@ -5837,17 +5933,17 @@ let ideasExpandedGroups = new Set();
 function renderIdeaCardHtml(it) {
   const cands = (it.candidates || []).map(
     (c) =>
-      `<button type="button" class="idea-gpx-btn" onclick="window.findGpxForIdea('${escapeHtml(c).replaceAll("'", "\\'")}')">🔍 Find GPX: ${escapeHtml(c)}</button>`
+      `<button type="button" class="idea-gpx-btn" data-action="find-gpx-idea" data-name="${escapeHtml(c)}">🔍 Find GPX: ${escapeHtml(c)}</button>`
   );
   return `
     <div class="idea-card">
-      ${it.thumbnail ? `<img class="idea-thumb" src="${escapeHtml(it.thumbnail)}" alt="" loading="lazy" />` : ""}
+      ${it.thumbnail ? `<img class="idea-thumb" src="${escapeHtml(safeUrl(it.thumbnail, { image: true }))}" alt="" loading="lazy" />` : ""}
       <div class="idea-body">
         <div class="idea-meta">
           <span class="mini-tag act">${escapeHtml(it.platform)}</span>
           <span>${escapeHtml([it.author, it.published].filter(Boolean).join(" • "))}</span>
         </div>
-        <a class="idea-title" href="${escapeHtml(it.url)}" target="_blank" rel="noopener">${escapeHtml(it.title)} ↗</a>
+        <a class="idea-title" href="${escapeHtml(safeUrl(it.url))}" target="_blank" rel="noopener">${escapeHtml(it.title)} ↗</a>
         ${it.snippet ? `<div class="trail-desc">${escapeHtml(it.snippet)}</div>` : ""}
         <div class="idea-candidates">
           ${cands.join("")}
@@ -7263,7 +7359,7 @@ function updateStravaStatusUI(s) {
   const pill = document.getElementById("strava-status-pill");
   const discBtn = document.getElementById("btn-disconnect-strava");
   const connBtn = document.getElementById("btn-connect-strava");
-  const connected = !!(s && s.strava_client_id && s.strava_client_secret && s.strava_refresh_token);
+  const connected = !!(s && s.strava_client_id && (s.strava_client_secret_set || s.strava_client_secret) && (s.strava_refresh_token_set || s.strava_refresh_token));
   if (pill) {
     if (connected) {
       pill.textContent = `● Connected: ${s.strava_athlete_name || "Strava"}`;
@@ -7591,21 +7687,21 @@ function renderAttentionModal() {
           <div class="attention-actions">
             ${
               canShowOnMap
-                ? `<button class="btn btn-sm" type="button" onclick="window.showAttentionOnMap(${item.trail_id})">🗺 Show on Map</button>`
+                ? `<button class="btn btn-sm" type="button" data-action="attention-map" data-id="${Number(item.trail_id)}">🗺 Show on Map</button>`
                 : ""
             }
             ${
               item.auto_fixable
-                ? `<button class="btn btn-sm btn-primary" type="button" onclick="window.autofixGpxHealth(${item.trail_id})">🔧 Auto-Fix</button>`
+                ? `<button class="btn btn-sm btn-primary" type="button" data-action="attention-autofix" data-id="${Number(item.trail_id)}">🔧 Auto-Fix</button>`
                 : ""
             }
             ${
               canShowOnMap
-                ? `<button class="btn btn-sm" type="button" onclick="window.editGpxFromAttention(${item.trail_id})">✏ Edit GPX</button>`
+                ? `<button class="btn btn-sm" type="button" data-action="attention-edit" data-id="${Number(item.trail_id)}">✏ Edit GPX</button>`
                 : ""
             }
-            <button class="btn btn-sm btn-ghost" type="button" onclick="window.dismissGpxHealth(${item.trail_id})" title="Ignore this warning">Dismiss</button>
-            <button class="btn btn-sm btn-ghost btn-danger-ghost" type="button" onclick="window.deleteFromAttention(${item.trail_id})">🗑 Delete</button>
+            <button class="btn btn-sm btn-ghost" type="button" data-action="attention-dismiss" data-id="${Number(item.trail_id)}" title="Ignore this warning">Dismiss</button>
+            <button class="btn btn-sm btn-ghost btn-danger-ghost" type="button" data-action="attention-delete" data-id="${Number(item.trail_id)}">🗑 Delete</button>
           </div>
         </div>
       `;
@@ -8358,7 +8454,7 @@ function openUpdateModal() {
     info.release_notes || "Includes new features, performance improvements, and bug fixes.";
   document.getElementById("update-modal-status").textContent = "";
   const ghLink = document.getElementById("btn-update-github");
-  if (ghLink && info.release_url) ghLink.href = info.release_url;
+  if (ghLink && info.release_url) ghLink.href = safeUrl(info.release_url);
   const applyBtn = document.getElementById("btn-apply-update");
   applyBtn.disabled = false;
   applyBtn.textContent = info.is_frozen && info.asset_name ? "⬆ Download & Install" : "⬆ Upgrade Now";
@@ -8397,7 +8493,7 @@ document.getElementById("btn-apply-update").addEventListener("click", async () =
     } else if (res.status === "pulled" || res.status === "downloaded") {
       toast(res.message, "ok");
     } else if (res.status === "manual" && res.release_url) {
-      window.open(res.release_url, "_blank", "noopener");
+      window.open(safeUrl(res.release_url), "_blank", "noopener");
     } else if (res.status === "error") {
       toast(res.message, "warn");
     }
@@ -8530,6 +8626,7 @@ async function saveUiStateNow(useBeacon = false) {
     } catch {}
   }
   try {
+    await authReady;
     await fetch("/api/ui-state", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
