@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import secrets
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -24,6 +26,31 @@ def is_strava_connected(settings: AppSettings) -> bool:
     )
 
 
+_PENDING_STATES: dict[str, float] = {}
+_STATES_LOCK = threading.Lock()
+_STATE_TTL_S = 600.0
+
+
+def _issue_oauth_state() -> str:
+    state = secrets.token_urlsafe(24)
+    now = time.monotonic()
+    with _STATES_LOCK:
+        for key in [k for k, exp in _PENDING_STATES.items() if exp < now]:
+            del _PENDING_STATES[key]
+        _PENDING_STATES[state] = now + _STATE_TTL_S
+    return state
+
+
+def consume_oauth_state(state: str | None) -> bool:
+    """One-time check: the callback must present a state we issued recently."""
+    if not state:
+        return False
+    now = time.monotonic()
+    with _STATES_LOCK:
+        expiry = _PENDING_STATES.pop(state, None)
+    return expiry is not None and expiry >= now
+
+
 def build_strava_auth_url(settings: AppSettings, redirect_uri: str) -> str:
     if not settings.strava_client_id or not settings.strava_client_secret:
         raise ValueError("Enter your Strava Client ID and Client Secret in Settings first.")
@@ -33,6 +60,7 @@ def build_strava_auth_url(settings: AppSettings, redirect_uri: str) -> str:
         "response_type": "code",
         "approval_prompt": "auto",
         "scope": "read,activity:read_all,activity:write",
+        "state": _issue_oauth_state(),
     }
     return f"{_STRAVA_AUTH_URL}?{urlencode(params)}"
 
