@@ -478,6 +478,34 @@ function updateSatelliteDateBadge(targetMap, badgeId, activeLayerOrBool) {
   }
 }
 
+function activityIconsHtml(activities, fallbackText = "") {
+  let list = [];
+  if (Array.isArray(activities)) {
+    list = activities.map((a) => String(a || "").toLowerCase());
+  } else if (typeof activities === "string" && activities.trim()) {
+    try {
+      const parsed = JSON.parse(activities);
+      if (Array.isArray(parsed)) list = parsed.map((a) => String(a || "").toLowerCase());
+      else list = [activities.toLowerCase()];
+    } catch {
+      list = [activities.toLowerCase()];
+    }
+  }
+  const blob = (list.join(" ") + " " + String(fallbackText || "")).toLowerCase();
+  const icons = [];
+  const add = (sym, title) => {
+    if (!icons.some((x) => x.sym === sym)) icons.push({ sym, title });
+  };
+  if (/hik|foot|pedestrian|walk/.test(blob)) add("🥾", "Hiking");
+  if (/bike|mtb|cycl|ebike|bicycl/.test(blob)) add("🚵", "Bike / MTB");
+  if (/horse|saddle|equest|bridle|stock|livestock/.test(blob)) add("🐎", "Horse / Equestrian");
+  if (/4wd|4x4|jeep|ohv|atv|motor|dirt\s*bike/.test(blob)) add("🚙", "4WD / Jeep / OHV");
+  if (/ski|snow|nordic|winter/.test(blob)) add("⛷", "Ski / Snow");
+  if (/dog|pet/.test(blob)) add("🐕", "Dogs OK");
+  if (!icons.length) add("🥾", "Hiking / Multi-Use");
+  return `<span class="trail-type-icons">${icons.map((i) => `<span title="${i.title}">${i.sym}</span>`).join("")}</span>`;
+}
+
 function fmtDist(km) {
   if (km == null || Number.isNaN(Number(km))) return "—";
   const mi = km * 0.621371;
@@ -2089,7 +2117,7 @@ function renderResultRowHtml(item) {
       </td>
       <td>
         <div>
-          <b>${escapeHtml(item.name)}</b>
+          ${activityIconsHtml(item.tags || [], `${item.source || ""} ${item.name || ""}`)} <b>${escapeHtml(item.name)}</b>
           ${
             item.url
               ? ` <a href="${escapeHtml(item.url)}" target="_blank" rel="noopener" class="muted small" title="View on source site" onclick="event.stopPropagation()">↗</a>`
@@ -3055,6 +3083,8 @@ function getVisibleExploreFeatures() {
     if (exploreChip === "hiking" && !acts.some((a) => a.includes("hik") || a.includes("ped"))) return false;
     if (exploreChip === "bike" && !acts.some((a) => a.includes("bike") || a.includes("mtb") || a.includes("cycl"))) return false;
     if (exploreChip === "horse" && !acts.some((a) => a.includes("horse") || a.includes("pack") || a.includes("saddle"))) return false;
+    if (exploreChip === "ohv" && !acts.some((a) => /4wd|ohv|atv|motor|jeep/.test(a))) return false;
+    if (exploreChip === "ski" && !acts.some((a) => /ski|snow|nordic/.test(a))) return false;
     if (exploreChip === "dogs" && !acts.some((a) => a.includes("dog") || a.includes("pet"))) return false;
     if (exploreChip === "loop" && String(p.route_type || "").toLowerCase() !== "loop") return false;
     if (exploreChip === "short" && mi >= 5) return false;
@@ -3192,11 +3222,13 @@ function renderExploreSidebarList(decorated) {
       const txtCol = isSel ? "#0b1116" : "#ffffff";
       const safeKey = escapeHtml(p.cache_key);
       const tag = p.already_downloaded ? " • ★" : "";
+      const typeIcons = activityIconsHtml(p.activities, p.name);
       return `
         <div class="explore-trail-row ${isSel ? "selected" : ""} ${isFoc ? "focused" : ""}" style="border-left-color:${col};" onclick="window.focusExploreTrail('${safeKey}')">
           <div class="explore-row-top">
             <span class="explore-num-pill" style="background:${col};color:${txtCol};">#${p._num}</span>
             <span class="explore-row-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
+            ${typeIcons}
           </div>
           <div class="explore-row-bottom">
             <span>${fmtDist(p.distance_km)} • ${escapeHtml(p.route_type || "")}${tag}</span>
@@ -3260,7 +3292,7 @@ window.focusExploreTrail = (key) => {
       .setLngLat([mid[0], mid[1]])
       .setHTML(
         `
-        <div class="popup-title">${badgeHtml}${escapeHtml(p.name)}</div>
+        <div class="popup-title">${badgeHtml}${escapeHtml(p.name)} ${activityIconsHtml(p.activities, p.name)}</div>
         <div class="popup-loc">${escapeHtml(p.source_label)} • ${escapeHtml(p.state)}, ${escapeHtml(p.country)}</div>
         <div class="popup-stats">
           Distance: <b>${fmtDist(p.distance_km)}</b> (${escapeHtml(p.route_type)})<br/>
@@ -3736,7 +3768,7 @@ function ensureExploreMap() {
       hoverPop
         .setHTML(
           `
-          <div class="popup-title" style="font-size:13px;margin-bottom:2px;">${badgeHtml}${escapeHtml(p.name)}</div>
+          <div class="popup-title" style="font-size:13px;margin-bottom:2px;">${badgeHtml}${escapeHtml(p.name)} ${activityIconsHtml(p.activities, p.name)}</div>
           <div class="popup-loc" style="margin-bottom:4px;">${escapeHtml(p.source_label)} • ${escapeHtml(p.route_type)}</div>
           <div class="popup-stats" style="margin-bottom:2px;">
             <b>${fmtDist(p.distance_km)}</b>${p.surface ? ` • ${escapeHtml(p.surface)}` : ""}${p.difficulty ? `<br/>${escapeHtml(p.difficulty)}` : ""}<br/>
@@ -3772,7 +3804,7 @@ function ensureExploreMap() {
         .setLngLat(e.lngLat)
         .setHTML(
           `
-          <div class="popup-title">${badgeHtml}${escapeHtml(p.name)}</div>
+          <div class="popup-title">${badgeHtml}${escapeHtml(p.name)} ${activityIconsHtml(p.activities, p.name)}</div>
           <div class="popup-loc">${escapeHtml(p.source_label)} • ${escapeHtml(p.state)}, ${escapeHtml(p.country)}</div>
           <div class="popup-stats">
             Distance: <b>${fmtDist(p.distance_km)}</b> (${escapeHtml(p.route_type)})<br/>

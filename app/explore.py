@@ -123,7 +123,8 @@ def _parse_osm_trail_elements(
             continue
         tags = el.get("tags") or {}
         hw = tags.get("highway")
-        if hw not in _TRAIL_HIGHWAYS:
+        piste = tags.get("piste:type")
+        if hw not in _TRAIL_HIGHWAYS and not piste:
             continue
         if tags.get("access") in ("no", "private"):
             continue
@@ -145,10 +146,16 @@ def _parse_osm_trail_elements(
                 "sac_scale": "",
                 "foot": "",
                 "bicycle": "",
+                "mtb_scale": "",
                 "horse": "",
                 "dog": "",
+                "motor_vehicle": "",
+                "atv": "",
+                "four_wd": "",
+                "piste_type": "",
+                "snowmobile": "",
                 "informal": False,
-                "highway": hw,
+                "highway": hw or "",
             }
             grouped[key] = entry
         entry["segments"].append(pts)
@@ -159,9 +166,20 @@ def _parse_osm_trail_elements(
             entry["sac_scale"] = tags["sac_scale"]
         if tags.get("informal") == "yes":
             entry["informal"] = True
-        for k in ("foot", "bicycle", "horse", "dog"):
-            if not entry[k] and tags.get(k):
-                entry[k] = tags[k]
+        for k, tk in (
+            ("foot", "foot"),
+            ("bicycle", "bicycle"),
+            ("mtb_scale", "mtb:scale"),
+            ("horse", "horse"),
+            ("dog", "dog"),
+            ("motor_vehicle", "motor_vehicle"),
+            ("atv", "atv"),
+            ("four_wd", "4wd_only"),
+            ("piste_type", "piste:type"),
+            ("snowmobile", "snowmobile"),
+        ):
+            if not entry[k] and tags.get(tk):
+                entry[k] = tags[tk]
 
     osm_adapter = SOURCES["osm_park"]
     records: list[dict[str, Any]] = []
@@ -170,13 +188,33 @@ def _parse_osm_trail_elements(
         sid = f"osm_{first_way}"
         osm_adapter._cache[sid] = {"name": entry["name"], "segments": entry["segments"]}
 
+        nl = entry["name"].lower()
         acts = []
-        if entry["foot"] != "no":
+        if entry["foot"] != "no" and not entry["piste_type"]:
             acts.append("Hiking")
-        if entry["bicycle"] in ("yes", "designated") or "bike" in entry["name"].lower() or "mtb" in entry["name"].lower():
+        if (
+            entry["bicycle"] in ("yes", "designated")
+            or bool(entry["mtb_scale"])
+            or entry["highway"] == "cycleway"
+            or "bike" in nl
+            or "mtb" in nl
+        ):
             acts.append("Bike")
         if entry["horse"] in ("yes", "designated") or entry["highway"] == "bridleway":
             acts.append("Horse")
+        if (
+            entry["motor_vehicle"] in ("yes", "designated")
+            or entry["atv"] in ("yes", "designated")
+            or entry["four_wd"] in ("yes", "recommended")
+            or any(w in nl for w in ("jeep", "4wd", "4x4", "ohv", "atv"))
+        ):
+            acts.append("4WD / OHV")
+        if (
+            bool(entry["piste_type"])
+            or entry["snowmobile"] in ("yes", "designated")
+            or any(w in nl for w in ("ski", "snowshoe", "nordic"))
+        ):
+            acts.append("Ski / Snow")
         if entry["dog"] in ("yes", "leashed"):
             acts.append("Dogs OK")
 
@@ -308,8 +346,16 @@ async def _scan_arcgis_bbox(
             diff = _friendly_trail_class(attrs.get("trail_class"))
             surf = str(attrs.get("trail_surface") or "").strip().title()
             use_raw = str(attrs.get("allowed_terra_use") or "").strip()
-            usfs_map = {"1": "Hiking", "2": "Horse", "3": "Bike", "4": "Motorcycle", "5": "ATV"}
-            acts = [usfs_map[ch] for ch in use_raw if ch in usfs_map] if use_raw.isdigit() else ["Hiking"]
+            usfs_map = {
+                "1": "Hiking",
+                "2": "Horse",
+                "3": "Bike",
+                "4": "4WD / OHV",
+                "5": "4WD / OHV",
+                "6": "4WD / OHV",
+                "7": "Ski / Snow",
+            }
+            acts = list(dict.fromkeys(usfs_map[ch] for ch in use_raw if ch in usfs_map)) if use_raw.isdigit() else ["Hiking"]
             display = f"{name} (#{tno})" if tno and tno not in name else name
         elif source == "nps_trails":
             name = str(attrs.get("TRLNAME") or attrs.get("TRLALTNAME") or "").strip()

@@ -1852,6 +1852,16 @@ input:focus, select:focus {
   text-overflow: ellipsis;
 }
 
+.trail-type-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 11px;
+  flex-shrink: 0;
+  opacity: 0.92;
+  vertical-align: middle;
+}
+
 .explore-row-bottom {
   display: flex;
   align-items: center;
