@@ -3084,19 +3084,46 @@ function _exploreFeatureMidpoint(geom) {
   return null;
 }
 
+let exploreFocusedKey = null;
+let exploreFocusPopup = null;
+
+function _exploreFeatureBounds(geom) {
+  let minLon = 180, maxLon = -180, minLat = 90, maxLat = -90;
+  const visit = (c) => {
+    if (!c || c.length < 2) return;
+    minLon = Math.min(minLon, c[0]);
+    maxLon = Math.max(maxLon, c[0]);
+    minLat = Math.min(minLat, c[1]);
+    maxLat = Math.max(maxLat, c[1]);
+  };
+  if (geom?.type === "LineString") {
+    for (const c of geom.coordinates || []) visit(c);
+  } else if (geom?.type === "MultiLineString") {
+    for (const seg of geom.coordinates || []) {
+      for (const c of seg || []) visit(c);
+    }
+  }
+  return minLon <= maxLon && minLat <= maxLat ? [[minLon, minLat], [maxLon, maxLat]] : null;
+}
+
 function renderExploreLayer() {
   if (!exploreMap || !exploreMapLoaded) return;
   const visible = getVisibleExploreFeatures();
+  const hasFocus = !!exploreFocusedKey && visible.some((f) => f.properties.cache_key === exploreFocusedKey);
+  if (!hasFocus) exploreFocusedKey = null;
   const badgeFeatures = [];
   const decorated = visible.map((f, idx) => {
     const num = idx + 1;
     const isSel = exploreSelectedKeys.has(f.properties.cache_key);
+    const isFoc = hasFocus && f.properties.cache_key === exploreFocusedKey;
     const baseColor = f.properties.already_downloaded
       ? "#ff6b2b"
       : EXPLORE_PALETTE[idx % EXPLORE_PALETTE.length];
     const props = {
       ...f.properties,
       _selected: isSel,
+      _focused: isFoc,
+      _dimmed: hasFocus && !isFoc,
       _num: num,
       _color: baseColor,
     };
@@ -3142,12 +3169,13 @@ function renderExploreSidebarList(decorated) {
     .map((f) => {
       const p = f.properties;
       const isSel = !!p._selected;
+      const isFoc = !!p._focused;
       const col = isSel ? "#facc15" : (p._color || "#38bdf8");
       const txtCol = isSel ? "#0b1116" : "#ffffff";
       const safeKey = escapeHtml(p.cache_key);
       const tag = p.already_downloaded ? " • ★" : "";
       return `
-        <div class="explore-trail-row ${isSel ? "selected" : ""}" style="border-left-color:${col};" onclick="window.focusExploreTrail('${safeKey}')">
+        <div class="explore-trail-row ${isSel ? "selected" : ""} ${isFoc ? "focused" : ""}" style="border-left-color:${col};" onclick="window.focusExploreTrail('${safeKey}')">
           <div class="explore-row-top">
             <span class="explore-num-pill" style="background:${col};color:${txtCol};">#${p._num}</span>
             <span class="explore-row-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
@@ -3167,11 +3195,72 @@ function renderExploreSidebarList(decorated) {
 }
 
 window.focusExploreTrail = (key) => {
-  const f = exploreFeatures.find((x) => x.properties.cache_key === key);
+  if (exploreFocusPopup) {
+    exploreFocusPopup.remove();
+    exploreFocusPopup = null;
+  }
+  // Clicking the already-focused row toggles spotlight off
+  if (exploreFocusedKey === key) {
+    exploreFocusedKey = null;
+    renderExploreLayer();
+    return;
+  }
+  const visible = getVisibleExploreFeatures();
+  const idx = visible.findIndex((x) => x.properties.cache_key === key);
+  const f = idx >= 0 ? visible[idx] : exploreFeatures.find((x) => x.properties.cache_key === key);
   if (!f || !exploreMap) return;
+
+  exploreFocusedKey = key;
+  renderExploreLayer();
+
+  const bounds = _exploreFeatureBounds(f.geometry);
+  if (bounds) {
+    exploreMap.fitBounds(bounds, {
+      padding: { top: 130, left: 70, right: 70, bottom: 90 },
+      maxZoom: 15.2,
+      duration: 600,
+    });
+  } else {
+    const mid = _exploreFeatureMidpoint(f.geometry);
+    if (mid && mid.length >= 2) {
+      exploreMap.easeTo({ center: [mid[0], mid[1]], zoom: Math.max(exploreMap.getZoom(), 13.8), duration: 600 });
+    }
+  }
+
   const mid = _exploreFeatureMidpoint(f.geometry);
   if (mid && mid.length >= 2) {
-    exploreMap.easeTo({ center: [mid[0], mid[1]], zoom: Math.max(exploreMap.getZoom(), 13.2), duration: 500 });
+    const p = f.properties;
+    const isSel = exploreSelectedKeys.has(key);
+    const num = idx >= 0 ? idx + 1 : "";
+    const col = isSel ? "#facc15" : (p.already_downloaded ? "#ff6b2b" : EXPLORE_PALETTE[Math.max(0, idx) % EXPLORE_PALETTE.length]);
+    const badgeHtml = num
+      ? `<span style="display:inline-block;background:${col};color:${isSel ? "#0b1116" : "#fff"};border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${num}</span>`
+      : "";
+    exploreFocusPopup = new maplibregl.Popup({ maxWidth: "330px", closeOnClick: false })
+      .setLngLat([mid[0], mid[1]])
+      .setHTML(
+        `
+        <div class="popup-title">${badgeHtml}${escapeHtml(p.name)}</div>
+        <div class="popup-loc">${escapeHtml(p.source_label)} • ${escapeHtml(p.state)}, ${escapeHtml(p.country)}</div>
+        <div class="popup-stats">
+          Distance: <b>${fmtDist(p.distance_km)}</b> (${escapeHtml(p.route_type)})<br/>
+          ${p.already_downloaded ? '<span class="status-tag tag-saved">Already in Library</span>' : '<span class="status-tag tag-new">Available</span>'}
+        </div>
+        <div class="popup-actions">
+          <button class="btn btn-sm ${isSel ? "" : "btn-primary"}" onclick="window.toggleExploreSelect('${escapeHtml(key)}')">${isSel ? "Unselect" : "Select"}</button>
+          <button class="btn btn-sm" onclick="window.downloadExploreSingle('${escapeHtml(key)}')">${DOWNLOAD_SVG} Save GPX</button>
+          <button class="btn btn-sm" onclick="window.previewExploreTrail('${escapeHtml(key)}')">🗺 Elev</button>
+          <a class="btn btn-sm" href="${drivingDirectionsUrl(p.start_lat, p.start_lon)}" target="_blank" rel="noopener" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
+        </div>
+      `
+      )
+      .addTo(exploreMap);
+    exploreFocusPopup.on("close", () => {
+      if (exploreFocusedKey === key) {
+        exploreFocusedKey = null;
+        renderExploreLayer();
+      }
+    });
   }
 };
 
@@ -3530,11 +3619,15 @@ function ensureExploreMap() {
       id: "explore-lines-casing",
       type: "line",
       source: "explore-lines",
-      layout: { "line-join": "round", "line-cap": "round" },
+      layout: {
+        "line-join": "round",
+        "line-cap": "round",
+        "line-sort-key": ["case", ["get", "_focused"], 20, ["get", "_selected"], 10, 0],
+      },
       paint: {
-        "line-color": "#0b1116",
-        "line-width": ["case", ["get", "_selected"], 6.0, 4.2],
-        "line-opacity": 0.72,
+        "line-color": ["case", ["get", "_focused"], "#ffffff", "#0b1116"],
+        "line-width": ["case", ["get", "_focused"], 9.0, ["get", "_selected"], 6.0, ["get", "_dimmed"], 2.4, 4.2],
+        "line-opacity": ["case", ["get", "_focused"], 0.95, ["get", "_dimmed"], 0.22, 0.72],
       },
     });
 
@@ -3545,17 +3638,19 @@ function ensureExploreMap() {
       layout: {
         "line-join": "round",
         "line-cap": "round",
-        "line-sort-key": ["case", ["get", "_selected"], 10, 0],
+        "line-sort-key": ["case", ["get", "_focused"], 20, ["get", "_selected"], 10, 0],
       },
       paint: {
         "line-color": [
           "case",
+          ["get", "_focused"],
+          "#ff2e97",
           ["get", "_selected"],
           "#facc15",
           ["coalesce", ["get", "_color"], "#38bdf8"],
         ],
-        "line-width": ["case", ["get", "_selected"], 3.8, 2.4],
-        "line-opacity": 0.95,
+        "line-width": ["case", ["get", "_focused"], 5.0, ["get", "_selected"], 3.8, ["get", "_dimmed"], 1.8, 2.4],
+        "line-opacity": ["case", ["get", "_focused"], 1.0, ["get", "_dimmed"], 0.25, 0.95],
       },
     });
 
@@ -3569,15 +3664,18 @@ function ensureExploreMap() {
       type: "circle",
       source: "explore-badges",
       paint: {
-        "circle-radius": ["case", ["get", "_selected"], 11.5, 9.5],
+        "circle-radius": ["case", ["get", "_focused"], 14.0, ["get", "_selected"], 11.5, ["get", "_dimmed"], 7.0, 9.5],
         "circle-color": [
           "case",
+          ["get", "_focused"],
+          "#ff2e97",
           ["get", "_selected"],
           "#facc15",
           ["coalesce", ["get", "_color"], "#38bdf8"],
         ],
-        "circle-stroke-width": 2,
-        "circle-stroke-color": "#0b1116",
+        "circle-opacity": ["case", ["get", "_dimmed"], 0.3, 1.0],
+        "circle-stroke-width": ["case", ["get", "_focused"], 3, 2],
+        "circle-stroke-color": ["case", ["get", "_focused"], "#ffffff", "#0b1116"],
       },
     });
 

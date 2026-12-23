@@ -1817,6 +1817,11 @@ input:focus, select:focus {
   background: rgba(250, 204, 21, 0.1);
   border-color: rgba(250, 204, 21, 0.55);
 }
+.explore-trail-row.focused {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.4);
+}
 
 .explore-row-top {
   display: flex;
