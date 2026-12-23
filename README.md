@@ -106,6 +106,26 @@ the library, search, and downloads still work and the map area explains
 what happened instead of hanging. A brief server hiccup shows a
 "Reconnecting…" banner rather than declaring the app closed.
 
+## Trail Data Notes
+
+Trail distance is horizontal (2D) distance, matching other trail tools;
+elevation gain/loss uses one smoothed computation everywhere, so the
+library and the elevation profile always agree. Duplicate detection
+compares the actual route shape, not just endpoints — two different
+trails sharing a trailhead both import, and when in doubt FindTrails
+imports rather than silently swallowing a trail. Invalid coordinates
+(out of range, or the (0, 0) GPS-dropout marker) are rejected with an
+explanation instead of being imported.
+
+The Downloads watcher waits for a file to finish copying before importing
+it. In "move" mode the source file is removed only after a verified
+import; duplicates and errors leave the source untouched.
+
+Format round-trips preserve routes, timestamps, and waypoint elevation
+across GPX/KML/GeoJSON, and TCX imports keep timestamps and heart rate.
+Heart rate has no KML/GeoJSON representation, so it is omitted on those
+exports (the download response notes this in a header).
+
 ## Support
 
 FindTrails is an open-source side project built for fun and shared freely—zero expectation of sponsorship. If it saved you some time or made planning a trip a little easier, feel free to star the repo or leave a note in the optional **[digital tip jar on GitHub Sponsors](https://github.com/sponsors/craighaymond)**. Thanks for checking it out!
