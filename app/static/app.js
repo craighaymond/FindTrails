@@ -3578,6 +3578,117 @@ function renderExploreSidebarList(decorated) {
     .join("");
 }
 
+const exploreProfileCache = new Map();
+let exploreElevAbortCtrl = null;
+let exploreElevActiveKey = null;
+
+function closeExploreElevationDrawer() {
+  exploreElevActiveKey = null;
+  if (exploreElevAbortCtrl) {
+    try { exploreElevAbortCtrl.abort(); } catch {}
+    exploreElevAbortCtrl = null;
+  }
+  const drawer = document.getElementById("explore-elev-drawer");
+  if (drawer) drawer.classList.add("hidden");
+  setMapHoverDot(exploreMap, exploreMapLoaded, "explore-elev-hover-dot", null);
+}
+
+function _renderExploreElevationStats(prof, gainM) {
+  const parts = [];
+  if (prof.est_hike_min) {
+    const recHtml =
+      prof.recorded_min && prof.recorded_min > 0
+        ? ` <span class="muted" style="font-weight:400;">(recorded time: ${escapeHtml(fmtRawDuration(prof.recorded_min))})</span>`
+        : "";
+    parts.push(
+      `<span style="color:#7dd3fc;font-weight:600;">⏱ ${escapeHtml(fmtDuration(prof.est_hike_min, prof.est_activity))}</span>${recHtml}`
+    );
+  }
+  const gVal = Number(gainM ?? prof.elevation_gain_m ?? 0);
+  const gainHtml =
+    gVal > 0 ? `<span style="color:#fb923c;font-weight:600;">↗ ${escapeHtml(fmtElev(gVal))} gain</span>` : "";
+  if (prof.min_ele_m != null && prof.max_ele_m != null) {
+    parts.push(
+      `Elev: <span style="color:#38bdf8;font-weight:600;">${escapeHtml(fmtElev(prof.min_ele_m))}</span> → <span style="color:#fbbf24;font-weight:600;">${escapeHtml(fmtElev(prof.max_ele_m))}</span>${gainHtml ? ` (${gainHtml})` : ""}`
+    );
+  } else if (gainHtml) {
+    parts.push(gainHtml);
+  }
+  if (prof.avg_grade_pct != null) {
+    const maxG = Number(prof.max_grade_pct || 0);
+    const maxColor = maxG >= 15 ? "#f87171" : maxG >= 8 ? "#fbbf24" : "#4ade80";
+    parts.push(
+      `Grade: <span style="color:#cbd5e1;font-weight:600;">${prof.avg_grade_pct}% avg</span> / <span style="color:${maxColor};font-weight:700;">${prof.max_grade_pct}% max</span>`
+    );
+  }
+  document.getElementById("explore-elev-stats").innerHTML = parts.join(` <span class="muted">•</span> `);
+}
+
+async function openExploreElevationDrawer(feature) {
+  if (!feature || !feature.properties) return;
+  const p = feature.properties;
+  const key = p.cache_key;
+  if (exploreElevAbortCtrl) {
+    try { exploreElevAbortCtrl.abort(); } catch {}
+  }
+  const ctrl = new AbortController();
+  exploreElevAbortCtrl = ctrl;
+  exploreElevActiveKey = key;
+
+  const drawer = document.getElementById("explore-elev-drawer");
+  const nameEl = document.getElementById("explore-elev-trail-name");
+  const statsEl = document.getElementById("explore-elev-stats");
+  const chartEl = document.getElementById("explore-elev-chart-container");
+  if (!drawer || !nameEl || !statsEl || !chartEl) return;
+
+  nameEl.textContent = p.name || "Trail Elevation Profile";
+  drawer.classList.remove("hidden");
+
+  const cached = exploreProfileCache.get(key);
+  if (cached) {
+    _renderExploreElevationStats(cached, cached.elevation_gain_m);
+    renderElevationChart(chartEl, cached, (pt) => {
+      setMapHoverDot(exploreMap, exploreMapLoaded, "explore-elev-hover-dot", pt);
+    });
+    return;
+  }
+
+  statsEl.innerHTML = `<span class="muted">⏳ Loading elevation profile...</span>`;
+  chartEl.innerHTML = `<div class="muted small" style="padding:36px 0;text-align:center;">Loading elevation profile...</div>`;
+
+  try {
+    let data;
+    if (p.library_id) {
+      data = await api(`/api/trails/${p.library_id}/profile`, { signal: ctrl.signal });
+      const libTrail = state.trails.find((x) => x.id === p.library_id);
+      if (libTrail && data.elevation_gain_m == null) data.elevation_gain_m = libTrail.elevation_gain_m;
+    } else {
+      const qs = new URLSearchParams({
+        source: p.source || "",
+        source_id: p.source_id || "",
+        name: p.name || "",
+        url: p.url || "",
+      });
+      data = await api(`/api/discover/preview?${qs.toString()}`, { signal: ctrl.signal });
+    }
+    if (exploreElevActiveKey !== key || ctrl.signal.aborted) return;
+    exploreProfileCache.set(key, data);
+    _renderExploreElevationStats(data, data.elevation_gain_m);
+    renderElevationChart(chartEl, data, (pt) => {
+      setMapHoverDot(exploreMap, exploreMapLoaded, "explore-elev-hover-dot", pt);
+    });
+  } catch (err) {
+    if (err?.name === "AbortError" || exploreElevActiveKey !== key) return;
+    statsEl.textContent = "";
+    chartEl.innerHTML = `<div class="muted small" style="padding:36px 0;text-align:center;">Elevation profile unavailable for this trail.</div>`;
+  }
+}
+
+const _btnCloseExploreElev = document.getElementById("btn-close-explore-elev");
+if (_btnCloseExploreElev) {
+  _btnCloseExploreElev.addEventListener("click", closeExploreElevationDrawer);
+}
+
 window.focusExploreTrail = (key) => {
   if (exploreFocusPopup) {
     exploreFocusPopup.remove();
@@ -3586,6 +3697,7 @@ window.focusExploreTrail = (key) => {
   // Clicking the already-focused row toggles spotlight off
   if (exploreFocusedKey === key) {
     exploreFocusedKey = null;
+    closeExploreElevationDrawer();
     renderExploreLayer();
     return;
   }
@@ -3596,6 +3708,7 @@ window.focusExploreTrail = (key) => {
 
   exploreFocusedKey = key;
   renderExploreLayer();
+  openExploreElevationDrawer(f);
 
   // Do NOT trigger a re-scan/renumber just because we zoomed to focus a trail from the list!
   exploreSuppressNextAutoScan = true;
@@ -3642,6 +3755,7 @@ window.focusExploreTrail = (key) => {
     exploreFocusPopup.on("close", () => {
       if (exploreFocusedKey === key) {
         exploreFocusedKey = null;
+        closeExploreElevationDrawer();
         renderExploreLayer();
       }
     });
@@ -4392,6 +4506,22 @@ function ensureExploreMap() {
       },
     });
 
+    exploreMap.addSource("explore-elev-hover-dot", {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    });
+    exploreMap.addLayer({
+      id: "explore-elev-hover-dot-layer",
+      type: "circle",
+      source: "explore-elev-hover-dot",
+      paint: {
+        "circle-color": "#38bdf8",
+        "circle-radius": 8,
+        "circle-stroke-width": 3,
+        "circle-stroke-color": "#ffffff",
+      },
+    });
+
     const hoverPop = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 12, maxWidth: "300px" });
     let lastExploreHoverKey = null;
     const showExploreHover = (e) => {
@@ -4447,6 +4577,8 @@ function ensureExploreMap() {
       }
       exploreFocusedKey = key;
       renderExploreLayer();
+      const fullFeat = exploreFeatures.find((x) => x.properties.cache_key === key) || f;
+      openExploreElevationDrawer(fullFeat);
       const listRow = document.querySelector(`#explore-trail-list .explore-trail-row[data-explore-key="${CSS.escape(key)}"]`);
       if (listRow) listRow.scrollIntoView({ behavior: "smooth", block: "nearest" });
 
@@ -4499,6 +4631,17 @@ function ensureExploreMap() {
       );
       if (lineHits.length) {
         openExploreFeaturePopup(lineHits[0], e.lngLat);
+        return;
+      }
+      // Clicked away from any trail -> clear highlight, popup & elevation drawer
+      if (exploreFocusedKey || exploreElevActiveKey) {
+        exploreFocusedKey = null;
+        if (exploreFocusPopup) {
+          exploreFocusPopup.remove();
+          exploreFocusPopup = null;
+        }
+        closeExploreElevationDrawer();
+        renderExploreLayer();
       }
     });
 

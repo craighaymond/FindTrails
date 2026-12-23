@@ -1,6 +1,6 @@
 # FindTrails
 
-**FindTrails** is a free, open-source local web app for finding, organizing, editing, and loading GPS hiking, biking, and backcountry trails (`.gpx`) onto your Garmin watch or phone—no subscriptions or paywalls required.
+**FindTrails** is a free, open-source local web app for finding, organizing, editing, and loading GPS hiking, mountain biking, 4WD/off-road, horseback, skiing, and backcountry trails (`.gpx`, `.fit`, `.kml`, `.geojson`) onto your Garmin watch, bike computer, handheld GPS, or phone—no subscriptions or paywalls required.
 
 > *Human-conceived, AI-coded — built for the outdoor community.*
 
