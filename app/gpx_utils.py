@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -289,14 +290,25 @@ def detect_trail_activity(
             return "hike"
         return None
 
-    act_norm = {a for a in (_norm_act(tok) for tok in str(activities or "").split(",")) if a}
+    raw_act = str(activities or "").strip()
+    tokens: list[str] = []
+    if raw_act.startswith("["):
+        try:
+            parsed_acts = json.loads(raw_act)
+            if isinstance(parsed_acts, list):
+                tokens = [str(x) for x in parsed_acts]
+        except Exception:
+            tokens = re.split(r"[,;/|]+", raw_act)
+    elif raw_act:
+        tokens = re.split(r"[,;/|]+", raw_act)
+
+    act_norm = {a for a in (_norm_act(tok) for tok in tokens) if a}
     if act_norm:
         if len(act_norm) == 1:
             return next(iter(act_norm))
-        if "hike" not in act_norm:
-            for key in ("ski", "ohv", "bike", "horse"):
-                if key in act_norm:
-                    return key
+        # Multiple traversal methods (e.g. Hike + Ski, Hike + Bike, Bike + Horse):
+        # always default to hiking for the elevation duration estimate.
+        return "hike"
 
     blob = f"{gpx_type} {trail_name} {source} {notes}".lower()
     if any(w in blob for w in ("4wd", "4x4", "jeep", "ohv", "atv", "off-road", "offroad", "motor")):

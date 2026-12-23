@@ -1467,6 +1467,12 @@ input:focus, select:focus {
   font-weight: 600;
 }
 
+.filter-chip[data-chip="library"].active {
+  background: rgba(255, 107, 43, 0.22);
+  border-color: #ff6b2b;
+  color: #fdba74;
+}
+
 /* ELEVATION PROFILE DRAWER & CHART */
 .terrain-help-card {
   position: absolute;
@@ -2221,6 +2227,46 @@ input:focus, select:focus {
   font-weight: 700;
   color: #f87171;
   text-decoration: none;
+}
+
+@keyframes exploreFilterGlowGreen {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(74, 222, 128, 0.75), 0 0 8px 1px rgba(34, 197, 94, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 2px rgba(134, 239, 172, 0.95), 0 0 14px 3px rgba(34, 197, 94, 0.85);
+  }
+}
+@keyframes exploreFilterGlowRed {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.75), 0 0 8px 1px rgba(239, 68, 68, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 2px rgba(252, 165, 165, 0.95), 0 0 14px 3px rgba(239, 68, 68, 0.85);
+  }
+}
+@keyframes exploreFilterGlowAmber {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(251, 146, 60, 0.75), 0 0 8px 1px rgba(255, 107, 43, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 2px rgba(253, 186, 116, 0.95), 0 0 14px 3px rgba(255, 107, 43, 0.85);
+  }
+}
+#explore-chips.scanning .filter-chip.active:not([data-chip="all"]) {
+  border-color: #4ade80;
+  animation: exploreFilterGlowGreen 1.5s ease-in-out infinite;
+}
+#explore-chips.scanning .filter-chip[data-chip="library"].active {
+  border-color: #fb923c;
+  animation: exploreFilterGlowAmber 1.5s ease-in-out infinite;
+}
+#explore-chips.scanning .filter-chip.excluded {
+  animation: exploreFilterGlowRed 1.5s ease-in-out infinite;
+}
+#explore-chips.scanning .checkbox-inline:has(input:checked) {
+  color: #fde68a;
+  text-shadow: 0 0 8px rgba(250, 204, 21, 0.65);
 }
 
 /* ==================== MY TRAILS IMPORT SUB-WINDOW ==================== */

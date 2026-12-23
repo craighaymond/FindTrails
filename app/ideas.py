@@ -12,12 +12,13 @@ from urllib.parse import quote_plus, urlparse
 import httpx
 
 from app.config import AppSettings
+from app.regions import detect_region_from_query, regional_idea_domains
 from app.sources.base import USER_AGENT
 
 # Patterns that commonly capture named trails, peaks, canyons, loops, falls, parks, etc.
 _TRAIL_PHRASE_RE = re.compile(
     r"\b([A-Z][A-Za-z0-9'&-]+(?:\s+[A-Z][A-Za-z0-9'&-]+){0,4}\s+"
-    r"(?:Trail|Trails|Loop|Canyon|Peak|Mountain|Falls|Waterfall|Waterfalls|Creek|Ridge|Butte|Pass|Gorge|Park|Wilderness|Summit|Draw|Mesa|Lake|Basin|Gulch))\b"
+    r"(?:Trail|Trails|Track|Trek|Circuit|Way|Loop|Canyon|Peak|Mountain|Falls|Waterfall|Waterfalls|Creek|Ridge|Butte|Pass|Col|Gorge|Park|Wilderness|Summit|Draw|Mesa|Lake|Basin|Gulch|Glacier|Valley|Volcano))\b"
 )
 
 _GENERIC_EXACT = {
@@ -84,6 +85,22 @@ def _platform_from_url(url: str) -> str:
         return "Instagram"
     if "alltrails.com" in host:
         return "AllTrails"
+    if "komoot.com" in host:
+        return "Komoot"
+    if "wikiloc.com" in host:
+        return "Wikiloc"
+    if "outdooractive.com" in host:
+        return "Outdooractive"
+    if "summitpost.org" in host:
+        return "SummitPost"
+    if "walkhighlands.co.uk" in host:
+        return "Walkhighlands"
+    if "doc.govt.nz" in host:
+        return "NZ DOC"
+    if "pc.gc.ca" in host:
+        return "Parks Canada"
+    if "trailpeak.com" in host:
+        return "TrailPeak"
     if "hikearizona.com" in host:
         return "HikeArizona"
     if "peakbagger.com" in host:
@@ -158,10 +175,10 @@ async def _search_social_web(
     google_key = (settings.google_api_key or "").strip()
     google_cx = (settings.google_cx or "").strip()
 
-    social_q = (
-        f"{query} (site:reddit.com OR site:strava.com OR site:trailforks.com "
-        f"OR site:youtube.com OR site:instagram.com OR site:hikearizona.com OR trail)"
-    )
+    region = detect_region_from_query(query)
+    domains = regional_idea_domains(region)
+    site_clause = " OR ".join(f"site:{d}" for d in domains)
+    social_q = f"{query} ({site_clause} OR trail OR trek OR hike)"
 
     if brave_key:
         params: dict[str, Any] = {"q": social_q, "count": 12}

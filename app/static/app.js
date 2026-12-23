@@ -611,6 +611,7 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
       ensureExploreMap();
       setTimeout(() => exploreMap && exploreMap.resize(), 50);
     }
+    scheduleSaveUiState();
   });
 });
 
@@ -1495,8 +1496,10 @@ function _wireTriStateChipBar(containerSelector, filterState, onChange) {
       }
       syncVisuals();
       onChange();
+      scheduleSaveUiState();
     });
   });
+  filterState._syncVisuals = syncVisuals;
   syncVisuals();
 }
 
@@ -2595,6 +2598,7 @@ function renderPrefetchResults() {
   updateSortIndicators();
   renderSourceChips();
   renderWebLinksPanel();
+  scheduleSaveUiState();
   const visible = getVisiblePrefetchResults();
   const tbody = document.getElementById("results-tbody");
   const total = state.prefetchResults.length;
@@ -3199,6 +3203,9 @@ let userInitiatedShutdown = false;
 document.getElementById("btn-shutdown").addEventListener("click", async () => {
   userInitiatedShutdown = true;
   setServerStatus(false, true);
+  try {
+    await saveUiStateNow(false);
+  } catch {}
   try {
     await api("/api/shutdown", { method: "POST" });
   } catch (err) {
@@ -4104,6 +4111,11 @@ function _exploreBboxKey(info) {
   return `${info.south.toFixed(2)},${info.west.toFixed(2)},${info.north.toFixed(2)},${info.east.toFixed(2)}`;
 }
 
+function _setExploreChipsScanning(active) {
+  const bar = document.getElementById("explore-chips");
+  if (bar) bar.classList.toggle("scanning", !!active);
+}
+
 function cancelActiveExploreScan() {
   exploreScanToken++;
   if (exploreAbortController) {
@@ -4118,6 +4130,7 @@ function cancelActiveExploreScan() {
   }
   if (exploreScanInFlight) {
     exploreScanInFlight = false;
+    _setExploreChipsScanning(false);
     bgTaskEnd("explore");
     updateExploreScanButton();
   }
@@ -4175,6 +4188,7 @@ async function runExploreScan(refresh = false) {
 
   const myToken = ++exploreScanToken;
   exploreScanInFlight = true;
+  _setExploreChipsScanning(true);
   exploreLastAutoBbox = _exploreBboxKey(info);
   const scanBtn = document.getElementById("btn-explore-scan");
   const refBtn = document.getElementById("btn-explore-refresh");
@@ -4415,6 +4429,7 @@ async function runExploreScan(refresh = false) {
   } finally {
     if (myToken === exploreScanToken) {
       exploreScanInFlight = false;
+      _setExploreChipsScanning(false);
       if (exploreAbortController === abortCtrl) exploreAbortController = null;
       let removedNonThrottled = false;
       for (const [k, v] of exploreActiveTiles.entries()) {
@@ -4536,17 +4551,43 @@ function ensureExploreMap() {
   if (exploreMap) return;
   let initCenter = [-111.48, 33.46];
   let initZoom = 4.6;
-  if (state.map && state.mapLoaded && state.map.getZoom() >= 5) {
+  let initPitch = 0;
+  let initBearing = 0;
+  let usedSavedView = false;
+  if (pendingExploreJump) {
+    initCenter = [pendingExploreJump.lon, pendingExploreJump.lat];
+    initZoom = pendingExploreJump.zoom;
+  } else if (
+    restoredExploreView &&
+    Array.isArray(restoredExploreView.center) &&
+    restoredExploreView.center.length === 2 &&
+    Number.isFinite(Number(restoredExploreView.center[0])) &&
+    Number.isFinite(Number(restoredExploreView.center[1]))
+  ) {
+    initCenter = [Number(restoredExploreView.center[0]), Number(restoredExploreView.center[1])];
+    initZoom = Number.isFinite(Number(restoredExploreView.zoom)) ? Number(restoredExploreView.zoom) : 11.5;
+    initPitch = Number.isFinite(Number(restoredExploreView.pitch)) ? Number(restoredExploreView.pitch) : 0;
+    initBearing = Number.isFinite(Number(restoredExploreView.bearing)) ? Number(restoredExploreView.bearing) : 0;
+    usedSavedView = true;
+  } else if (state.map && state.mapLoaded && state.map.getZoom() >= 5) {
     const c = state.map.getCenter();
     initCenter = [c.lng, c.lat];
     initZoom = Math.min(11.5, Math.max(6.5, state.map.getZoom() - 1.5));
   }
+  const initProjection =
+    usedSavedView && typeof restoredExploreView.isGlobe === "boolean"
+      ? (restoredExploreView.isGlobe ? "globe" : "mercator")
+      : (initZoom < 7 ? "globe" : "mercator");
+  const initBasemap =
+    usedSavedView && ["topo", "satellite", "osm"].includes(restoredExploreView.basemap)
+      ? restoredExploreView.basemap
+      : "topo";
   exploreMap = new maplibregl.Map({
     container: "explore-map",
     style: {
       version: 8,
       glyphs: "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
-      projection: { type: "globe" },
+      projection: { type: initProjection },
       sources: {
         topo: {
           type: "raster",
@@ -4573,14 +4614,21 @@ function ensureExploreMap() {
         },
       },
       layers: [
-        { id: "e-topo", type: "raster", source: "topo", layout: { visibility: "visible" }, paint: { "raster-fade-duration": 0 } },
-        { id: "e-satellite", type: "raster", source: "satellite", layout: { visibility: "none" }, paint: { "raster-fade-duration": 0 } },
-        { id: "e-osm", type: "raster", source: "osm", layout: { visibility: "none" }, paint: { "raster-fade-duration": 0 } },
+        { id: "e-topo", type: "raster", source: "topo", layout: { visibility: initBasemap === "topo" ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
+        { id: "e-satellite", type: "raster", source: "satellite", layout: { visibility: initBasemap === "satellite" ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
+        { id: "e-osm", type: "raster", source: "osm", layout: { visibility: initBasemap === "osm" ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
       ],
     },
     center: initCenter,
     zoom: initZoom,
+    pitch: initPitch,
+    bearing: initBearing,
   });
+  if (usedSavedView) {
+    document.querySelectorAll("#explore-basemap-switcher .map-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.layer === initBasemap);
+    });
+  }
 
   exploreMap.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
   tuneMapScrollZoom(exploreMap);
@@ -4588,7 +4636,10 @@ function ensureExploreMap() {
   exploreMap.on("load", () => {
     exploreMapLoaded = true;
     // Use fast flat mercator when zoomed into a local region to prevent globe tessellation stalls
-    exploreIsGlobe = exploreMap.getZoom() < 7;
+    exploreIsGlobe =
+      usedSavedView && typeof restoredExploreView?.isGlobe === "boolean"
+        ? restoredExploreView.isGlobe
+        : exploreMap.getZoom() < 7;
     const projBtn = document.getElementById("btn-explore-projection");
     if (projBtn) projBtn.textContent = exploreIsGlobe ? "3D Globe" : "Flat Map";
     try {
@@ -4991,16 +5042,28 @@ function ensureExploreMap() {
       if (exploreIsCampWater) {
         syncCampWaterOverlay(exploreMap, exploreMapLoaded, true, "explore-pois-source", "explore-pois-circle", "explore-pois-label");
       }
+      scheduleSaveUiState();
     });
     updateExploreScanButton();
     attachExploreBoxZoom(exploreMap);
     attachMapContextMenu(exploreMap, "explore");
+    if (usedSavedView && !pendingExploreJump) {
+      const info = exploreBboxInfo();
+      if (info && info.ok) {
+        setTimeout(() => runExploreScan(false), 120);
+      } else {
+        loadCachedInExploreView();
+      }
+    }
   });
 }
 
 document.getElementById("btn-explore-scan").addEventListener("click", () => runExploreScan(false));
 document.getElementById("btn-explore-refresh").addEventListener("click", () => runExploreScan(true));
-document.getElementById("explore-hide-saved").addEventListener("change", renderExploreLayer);
+document.getElementById("explore-hide-saved").addEventListener("change", () => {
+  renderExploreLayer();
+  scheduleSaveUiState();
+});
 
 _wireTriStateChipBar("#explore-chips", exploreFilterState, renderExploreLayer);
 
@@ -5018,6 +5081,7 @@ document.querySelectorAll("#explore-basemap-switcher .map-btn").forEach((btn) =>
       refreshTerrainAfterBasemapSwitch(exploreMap, "explore-terrain-dem", chosen, () => exploreIsTerrain);
     }
     updateSatelliteDateBadge(exploreMap, "explore-sat-date-badge", chosen);
+    scheduleSaveUiState();
   });
 });
 
@@ -5034,6 +5098,7 @@ document.getElementById("btn-explore-projection").addEventListener("click", (e) 
     }
     try { exploreMap.setProjection({ type: exploreIsGlobe ? "globe" : "mercator" }); } catch {}
   }
+  scheduleSaveUiState();
 });
 
 document.getElementById("btn-explore-terrain").addEventListener("click", (e) => {
@@ -5360,29 +5425,85 @@ function applyPreviewData(data) {
 }
 
 let previewLastCoords = null;
+let pendingExploreJump = null;
 
 window.jumpToExploreAt = (lat, lon, zoom = 12.8) => {
-  if (lat == null || lon == null || Number.isNaN(Number(lat)) || Number.isNaN(Number(lon))) {
+  const numLat = Number(lat);
+  const numLon = Number(lon);
+  if (
+    lat == null ||
+    lon == null ||
+    !Number.isFinite(numLat) ||
+    !Number.isFinite(numLon) ||
+    numLat < -90 ||
+    numLat > 90 ||
+    numLon < -180 ||
+    numLon > 180
+  ) {
     toast("No coordinates available for this trail.", "warn");
     return;
   }
+
+  pendingExploreJump = { lat: numLat, lon: numLon, zoom };
+
   const exploreTabBtn = document.querySelector('.tab-btn[data-tab="explore"]');
   if (exploreTabBtn) exploreTabBtn.click();
+
   const jumpAndScan = () => {
-    if (!exploreMap) return;
+    const target = pendingExploreJump;
+    if (!exploreMap || !target) return;
+    pendingExploreJump = null;
+
+    // Clear any stale state from the previous trail/area in Explore
+    if (exploreAutoScanTimer) {
+      clearTimeout(exploreAutoScanTimer);
+      exploreAutoScanTimer = null;
+    }
+    cancelActiveExploreScan();
+    if (exploreFocusPopup) {
+      try { exploreFocusPopup.remove(); } catch {}
+      exploreFocusPopup = null;
+    }
+    exploreFocusedKey = null;
+    exploreHoveredKey = null;
+    closeExploreElevationDrawer();
+    exploreFeatures = [];
+    exploreCheckedKeys.clear();
+    renderExploreLayer();
+
+    try { exploreMap.stop(); } catch {}
     exploreMap.resize();
+
+    const doCameraJumpAndScan = () => {
+      if (!exploreMap) return;
+      exploreMap.resize();
+      // Prevent moveend's debounced auto-scan from aborting the immediate scan below
+      exploreSuppressNextAutoScan = true;
+      exploreMap.jumpTo({
+        center: [target.lon, target.lat],
+        zoom: target.zoom,
+        pitch: 0,
+        bearing: 0,
+      });
+      exploreLastAutoBbox = "";
+      updateExploreScanButton();
+      runExploreScan(false);
+    };
+
     if (exploreIsGlobe) {
       exploreIsGlobe = false;
       const projBtn = document.getElementById("btn-explore-projection");
       if (projBtn) projBtn.textContent = "Flat Map";
       try { exploreMap.setProjection({ type: "mercator" }); } catch {}
+      // Wait a frame after switching projection in MapLibre GL v5 so jumpTo is never dropped
+      requestAnimationFrame(() => requestAnimationFrame(doCameraJumpAndScan));
+    } else {
+      doCameraJumpAndScan();
     }
-    exploreMap.jumpTo({ center: [Number(lon), Number(lat)], zoom, pitch: 0, bearing: 0 });
-    exploreLastAutoBbox = "";
-    updateExploreScanButton();
-    runExploreScan(false);
   };
-  if (exploreMapLoaded) {
+
+  if (exploreMapLoaded || (exploreMap && typeof exploreMap.loaded === "function" && exploreMap.loaded())) {
+    exploreMapLoaded = true;
     setTimeout(jumpAndScan, 80);
   } else if (exploreMap) {
     exploreMap.once("load", () => setTimeout(jumpAndScan, 80));
@@ -5392,8 +5513,10 @@ window.jumpToExploreAt = (lat, lon, zoom = 12.8) => {
 window.exploreSearchResult = async (key) => {
   const item = (state.prefetchResults || []).find((r) => itemKey(r) === key);
   if (!item) return;
-  if (item.lat != null && item.lon != null) {
-    window.jumpToExploreAt(item.lat, item.lon, 13.0);
+  const latNum = item.lat != null && item.lat !== "" ? Number(item.lat) : NaN;
+  const lonNum = item.lon != null && item.lon !== "" ? Number(item.lon) : NaN;
+  if (Number.isFinite(latNum) && Number.isFinite(lonNum) && !(latNum === 0 && lonNum === 0)) {
+    window.jumpToExploreAt(latNum, lonNum, 13.0);
     return;
   }
   toast(`Locating "${item.name}"...`, "ok");
@@ -7972,6 +8095,211 @@ document.getElementById("btn-close-disclaimer").addEventListener("click", () => 
   if (state.map) setTimeout(() => state.map.resize(), 40);
 });
 
+/* ==================== SESSION PERSISTENCE ==================== */
+let restoredExploreView = null;
+let _uiStateRestoring = false;
+let _uiStateSaveTimer = null;
+
+function _serializeChipState(fs) {
+  return {
+    include: [...(fs?.include || [])],
+    exclude: [...(fs?.exclude || [])],
+    mode: fs?.mode || "all",
+  };
+}
+
+function _restoreChipState(fs, saved) {
+  if (!fs || !saved || typeof saved !== "object") return;
+  fs.include.clear();
+  fs.exclude.clear();
+  for (const c of saved.include || []) fs.include.add(c);
+  for (const c of saved.exclude || []) fs.exclude.add(c);
+  fs.mode = typeof saved.mode === "string" ? saved.mode : "all";
+  if (typeof fs._syncVisuals === "function") fs._syncVisuals();
+}
+
+function collectUiState() {
+  const activeTab = document.querySelector(".tab-btn.active")?.dataset?.tab || "map";
+  const exploreBasemap =
+    document.querySelector("#explore-basemap-switcher .map-btn.active")?.dataset?.layer ||
+    restoredExploreView?.basemap ||
+    "topo";
+
+  let exploreView = restoredExploreView ? { ...restoredExploreView } : null;
+  if (exploreMap) {
+    try {
+      const c = exploreMap.getCenter();
+      exploreView = {
+        center: [Number(c.lng.toFixed(6)), Number(c.lat.toFixed(6))],
+        zoom: Number(exploreMap.getZoom().toFixed(2)),
+        pitch: Number(exploreMap.getPitch().toFixed(1)),
+        bearing: Number(exploreMap.getBearing().toFixed(1)),
+        isGlobe: !!exploreIsGlobe,
+        basemap: exploreBasemap,
+      };
+    } catch {}
+  }
+
+  let mapView = null;
+  if (state.map && state.mapLoaded) {
+    try {
+      const c = state.map.getCenter();
+      mapView = {
+        center: [Number(c.lng.toFixed(6)), Number(c.lat.toFixed(6))],
+        zoom: Number(state.map.getZoom().toFixed(2)),
+      };
+    } catch {}
+  }
+
+  return {
+    v: 1,
+    activeTab,
+    explore: {
+      view: exploreView,
+      filters: _serializeChipState(exploreFilterState),
+      hideSaved: !!document.getElementById("explore-hide-saved")?.checked,
+      listFilter: document.getElementById("explore-list-filter")?.value || "",
+    },
+    discover: {
+      source: document.getElementById("discover-source")?.value || "all",
+      query: document.getElementById("discover-query")?.value || "",
+      maxResults: Number(document.getElementById("discover-max")?.value || 250),
+      resultsFilter: document.getElementById("results-filter")?.value || "",
+      groupBy: document.getElementById("results-group-by")?.value || "location",
+      hideDownloaded: !!document.getElementById("filter-hide-downloaded")?.checked,
+      filters: _serializeChipState(discoverFilterState),
+      sortCol: state.sortCol || "name",
+      sortAsc: state.sortAsc !== false,
+      expandedGroups: [...(state.expandedGroups || [])],
+      results: Array.isArray(state.prefetchResults) ? state.prefetchResults.slice(0, 1000) : [],
+      webLinks: Array.isArray(state.webLinks) ? state.webLinks.slice(0, 50) : [],
+    },
+    ideas: {
+      query: document.getElementById("ideas-query")?.value || "",
+      recency: document.getElementById("ideas-recency")?.value || "",
+    },
+    map: {
+      view: mapView,
+    },
+  };
+}
+
+async function saveUiStateNow(useBeacon = false) {
+  if (_uiStateRestoring) return;
+  if (_uiStateSaveTimer) {
+    clearTimeout(_uiStateSaveTimer);
+    _uiStateSaveTimer = null;
+  }
+  const payload = collectUiState();
+  const body = JSON.stringify(payload);
+  if (useBeacon && navigator.sendBeacon) {
+    try {
+      navigator.sendBeacon("/api/ui-state", new Blob([body], { type: "application/json" }));
+      return;
+    } catch {}
+  }
+  try {
+    await fetch("/api/ui-state", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+      keepalive: true,
+    });
+  } catch {}
+}
+
+function scheduleSaveUiState() {
+  if (_uiStateRestoring) return;
+  if (_uiStateSaveTimer) clearTimeout(_uiStateSaveTimer);
+  _uiStateSaveTimer = setTimeout(() => {
+    _uiStateSaveTimer = null;
+    saveUiStateNow(false);
+  }, 900);
+}
+
+function applyRestoredUiState(saved) {
+  if (!saved || typeof saved !== "object" || !Object.keys(saved).length) return;
+  _uiStateRestoring = true;
+  try {
+    // 1. Explore filters & saved view (applied when Explore map initializes)
+    if (saved.explore) {
+      if (saved.explore.view) restoredExploreView = saved.explore.view;
+      _restoreChipState(exploreFilterState, saved.explore.filters);
+      const hideEl = document.getElementById("explore-hide-saved");
+      if (hideEl && typeof saved.explore.hideSaved === "boolean") hideEl.checked = saved.explore.hideSaved;
+      const listFilterEl = document.getElementById("explore-list-filter");
+      if (listFilterEl && typeof saved.explore.listFilter === "string") listFilterEl.value = saved.explore.listFilter;
+    }
+
+    // 2. Trail Search (Discover) form, filters & results
+    if (saved.discover) {
+      const d = saved.discover;
+      const srcEl = document.getElementById("discover-source");
+      if (srcEl && d.source && [...srcEl.options].some((o) => o.value === d.source)) {
+        srcEl.value = d.source;
+      }
+      const qEl = document.getElementById("discover-query");
+      if (qEl && typeof d.query === "string") qEl.value = d.query;
+      const maxEl = document.getElementById("discover-max");
+      if (maxEl && Number.isFinite(Number(d.maxResults))) maxEl.value = String(d.maxResults);
+      const rfEl = document.getElementById("results-filter");
+      if (rfEl && typeof d.resultsFilter === "string") rfEl.value = d.resultsFilter;
+      const gbEl = document.getElementById("results-group-by");
+      if (gbEl && d.groupBy) gbEl.value = d.groupBy;
+      const hdEl = document.getElementById("filter-hide-downloaded");
+      if (hdEl && typeof d.hideDownloaded === "boolean") hdEl.checked = d.hideDownloaded;
+
+      _restoreChipState(discoverFilterState, d.filters);
+      if (d.sortCol) state.sortCol = d.sortCol;
+      if (typeof d.sortAsc === "boolean") state.sortAsc = d.sortAsc;
+      if (Array.isArray(d.expandedGroups)) {
+        state.expandedGroups = new Set(d.expandedGroups);
+      }
+      if (Array.isArray(d.results) && d.results.length) {
+        state.prefetchResults = d.results;
+        state.webLinks = Array.isArray(d.webLinks) ? d.webLinks : [];
+        renderPrefetchResults();
+      }
+    }
+
+    // 3. Trail Ideas inputs
+    if (saved.ideas) {
+      const iq = document.getElementById("ideas-query");
+      if (iq && typeof saved.ideas.query === "string") iq.value = saved.ideas.query;
+      const ir = document.getElementById("ideas-recency");
+      if (ir && saved.ideas.recency && [...ir.options].some((o) => o.value === saved.ideas.recency)) {
+        ir.value = saved.ideas.recency;
+      }
+    }
+
+    // 4. My Trails map view (if saved)
+    if (saved.map?.view?.center && state.map) {
+      const mv = saved.map.view;
+      const applyMapView = () => {
+        try {
+          state.map.jumpTo({
+            center: [Number(mv.center[0]), Number(mv.center[1])],
+            zoom: Number(mv.zoom || 6),
+          });
+        } catch {}
+      };
+      if (state.mapLoaded) applyMapView();
+      else state.map.once("load", applyMapView);
+    }
+
+    // 5. Re-open last active tab (must run after restoredExploreView is set!)
+    if (saved.activeTab && saved.activeTab !== "map") {
+      const tabBtn = document.querySelector(`.tab-btn[data-tab="${saved.activeTab}"]`);
+      if (tabBtn) tabBtn.click();
+    }
+  } finally {
+    _uiStateRestoring = false;
+  }
+}
+
+window.addEventListener("pagehide", () => saveUiStateNow(true));
+window.addEventListener("beforeunload", () => saveUiStateNow(true));
+
 (async function boot() {
   applyPlatformLabels();
   hydrateTrailTypeChipIcons();
@@ -7980,7 +8308,12 @@ document.getElementById("btn-close-disclaimer").addEventListener("click", () => 
   setInterval(checkServerHeartbeat, 2000);
   setInterval(pollQueue, 2500);
   try {
-    await Promise.all([loadSources(), loadSettingsUI()]);
+    const [, , savedUi] = await Promise.all([
+      loadSources(),
+      loadSettingsUI(),
+      api("/api/ui-state").catch(() => ({})),
+    ]);
+    applyRestoredUiState(savedUi);
   } catch {
     setServerStatus(false);
   }

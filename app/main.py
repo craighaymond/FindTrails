@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app.config import AppSettings, BUNDLE_ROOT, IS_FROZEN, load_settings, save_settings
+from app.config import AppSettings, BUNDLE_ROOT, DATA_DIR, IS_FROZEN, load_settings, save_settings
 from app.database import (
     get_existing_source_ids,
     get_library_summary,
@@ -1358,9 +1358,30 @@ async def api_discover_search(
     limit = max_results or settings.max_prefetch_results
 
     if source == "all":
+        from app.regions import detect_region_from_query, is_us_only_source
         from app.web_search import search_web_trails
 
         per_source_limit = max(25, min(100, limit))
+        detected_region = detect_region_from_query(query)
+
+        # Smart region routing: only query databases relevant to the target region
+        selected_sids: list[str] = []
+        for sid in SOURCES:
+            if is_us_only_source(sid):
+                if detected_region in ("us", "global"):
+                    selected_sids.append(sid)
+            elif sid == "bc_trails":
+                if detected_region == "canada":
+                    selected_sids.append(sid)
+            elif sid == "nz_doc":
+                if detected_region == "oceania":
+                    selected_sids.append(sid)
+            elif sid == "ch_swisstopo":
+                if detected_region == "europe":
+                    selected_sids.append(sid)
+            else:
+                # Global adapters (OSM, RideWithGPS, Waymarked Trails)
+                selected_sids.append(sid)
 
         async def _run_one(sid: str):
             adapter = SOURCES[sid]
@@ -1370,7 +1391,7 @@ async def api_discover_search(
             except Exception as exc:
                 return sid, adapter.label, [], str(exc)
 
-        source_tasks = [_run_one(sid) for sid in SOURCES]
+        source_tasks = [_run_one(sid) for sid in selected_sids]
         web_task = search_web_trails(query, settings)
         all_done = await asyncio.gather(*source_tasks, web_task)
         outcomes = all_done[:-1]
@@ -1395,6 +1416,7 @@ async def api_discover_search(
         return {
             "source": "all",
             "query": query,
+            "detected_region": detected_region,
             "count": len(payload),
             "source_summary": source_summary,
             "web_results": web_results,
@@ -1565,3 +1587,37 @@ def api_put_settings(new_settings: AppSettings) -> dict[str, Any]:
         "settings": saved.model_dump(),
         "watcher": downloads_watcher.get_status(),
     }
+
+
+UI_STATE_FILE = DATA_DIR / "ui_state.json"
+
+
+@app.get("/api/ui-state")
+def api_get_ui_state() -> dict[str, Any]:
+    if not UI_STATE_FILE.exists():
+        return {}
+    try:
+        data = json.loads(UI_STATE_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+@app.post("/api/ui-state")
+async def api_save_ui_state(request: Request) -> dict[str, Any]:
+    try:
+        raw = await request.body()
+        if len(raw) > 5 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="UI state payload too large")
+        data = json.loads(raw.decode("utf-8")) if raw else {}
+        if not isinstance(data, dict):
+            raise HTTPException(status_code=400, detail="Expected JSON object")
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = UI_STATE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+        tmp.replace(UI_STATE_FILE)
+        return {"ok": True}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid UI state: {exc}")
