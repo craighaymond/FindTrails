@@ -326,6 +326,48 @@ def estimate_hike_minutes(distance_km: float, elevation_gain_m: float) -> int:
     return estimate_activity_minutes(distance_km, elevation_gain_m, activity="hike")
 
 
+def _is_synthetic_constant_speed(gpx: Any) -> bool:
+    """
+    Detect synthetic Virtual Partner timestamps embedded in Garmin planned Course files.
+    Real human GPS recordings vary naturally in speed across 100m chunks (CV > 10-50%),
+    whereas planned Courses run at a near-constant synthetic speed (CV < 8%).
+    """
+    import statistics
+
+    chunk_speeds: list[float] = []
+    for trk in gpx.tracks:
+        for seg in trk.segments:
+            pts = seg.points
+            if len(pts) < 4:
+                continue
+            acc_d = 0.0
+            acc_t = 0.0
+            for i in range(1, len(pts)):
+                p0, p1 = pts[i - 1], pts[i]
+                if p0.time is None or p1.time is None:
+                    acc_d = 0.0
+                    acc_t = 0.0
+                    continue
+                dt = (p1.time - p0.time).total_seconds()
+                if dt <= 0 or dt > 120:
+                    acc_d = 0.0
+                    acc_t = 0.0
+                    continue
+                acc_d += haversine_m(p0.latitude, p0.longitude, p1.latitude, p1.longitude)
+                acc_t += dt
+                if acc_d >= 100.0:
+                    chunk_speeds.append(acc_d / acc_t)
+                    acc_d = 0.0
+                    acc_t = 0.0
+    if len(chunk_speeds) < 4:
+        return False
+    mean_s = statistics.mean(chunk_speeds)
+    if mean_s <= 0:
+        return False
+    cv = statistics.stdev(chunk_speeds) / mean_s
+    return cv < 0.08
+
+
 def extract_elevation_profile(
     data: bytes,
     max_points: int = 140,
@@ -360,7 +402,7 @@ def extract_elevation_profile(
                 raw_segments.append([(p.latitude, p.longitude, p.elevation) for p in route.points])
 
     recorded_min: int | None = None
-    if len(all_times) >= 2:
+    if len(all_times) >= 2 and not _is_synthetic_constant_speed(gpx):
         try:
             delta_s = (all_times[-1] - all_times[0]).total_seconds()
             if 60.0 <= delta_s <= 7 * 86400:
@@ -495,6 +537,8 @@ def analyze_recorded_paces(
                     if p.time is not None:
                         times.append(p.time)
         if len(times) < 2:
+            continue
+        if "_course" in str(t.get("source_id") or "").lower() or _is_synthetic_constant_speed(gpx):
             continue
         try:
             delta_s = (times[-1] - times[0]).total_seconds()

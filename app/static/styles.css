@@ -1833,6 +1833,23 @@ input:focus, select:focus {
   border-color: #22c55e;
 }
 
+.explore-sidebar-bulk {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid rgba(42, 54, 66, 0.55);
+  background: rgba(11, 17, 22, 0.45);
+}
+
+.explore-row-check {
+  margin: 0 4px 0 0;
+  accent-color: #22c55e;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
 .explore-trail-list {
   flex: 1;
   overflow-y: auto;

@@ -455,17 +455,22 @@ def fit_bytes_to_gpx(fit_bytes: bytes, fallback_name: str = "Garmin Course") -> 
     course_name = ""
     sport_name = ""
     session_start = None
+    has_course = False
+    has_session = False
     points: list[tuple[float, float, float | None, Any]] = []
 
     with fitdecode.FitReader(io.BytesIO(fit_bytes)) as reader:
         for frame in reader:
             if not isinstance(frame, fitdecode.FitDataMessage):
                 continue
-            if frame.name == "course" and frame.has_field("name"):
-                val = frame.get_value("name")
-                if val and str(val).strip():
-                    course_name = str(val).strip()
+            if frame.name == "course":
+                has_course = True
+                if frame.has_field("name"):
+                    val = frame.get_value("name")
+                    if val and str(val).strip():
+                        course_name = str(val).strip()
             elif frame.name == "session":
+                has_session = True
                 if not sport_name and frame.has_field("sport"):
                     sp = frame.get_value("sport")
                     if sp and str(sp).strip().lower() not in ("generic", "none"):
@@ -490,6 +495,8 @@ def fit_bytes_to_gpx(fit_bytes: bytes, fallback_name: str = "Garmin Course") -> 
     if len(points) < 2:
         raise ValueError("FIT file contains fewer than 2 GPS track points.")
 
+    is_planned_course = has_course and not has_session
+
     ts_for_name = session_start or points[0][3]
     if course_name:
         final_name = course_name
@@ -498,18 +505,26 @@ def fit_bytes_to_gpx(fit_bytes: bytes, fallback_name: str = "Garmin Course") -> 
     else:
         final_name = Path(fallback_name).stem
     gpx = gpxpy.gpx.GPX()
-    gpx.creator = "FindTrails (Garmin Device Import)"
+    gpx.creator = "FindTrails (Garmin Course)" if is_planned_course else "FindTrails (Garmin Device Import)"
     gpx.name = final_name
-    if points[0][3] is not None:
+    if not is_planned_course and points[0][3] is not None:
         gpx.time = points[0][3]
 
     trk = gpxpy.gpx.GPXTrack(name=final_name)
+    if sport_name:
+        trk.type = sport_name
     gpx.tracks.append(trk)
     seg = gpxpy.gpx.GPXTrackSegment()
     trk.segments.append(seg)
     for lat, lon, ele, ts in points:
+        # Strip synthetic Virtual Partner timestamps from Garmin planned Courses
         seg.points.append(
-            gpxpy.gpx.GPXTrackPoint(latitude=lat, longitude=lon, elevation=ele, time=ts)
+            gpxpy.gpx.GPXTrackPoint(
+                latitude=lat,
+                longitude=lon,
+                elevation=ele,
+                time=None if is_planned_course else ts,
+            )
         )
 
     return gpx.to_xml().encode("utf-8"), f"{final_name}.gpx"

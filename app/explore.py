@@ -164,6 +164,27 @@ def _build_cache_record(
     }
 
 
+_PISTE_DIFF_LABELS: dict[str, str] = {
+    "novice": "Green (Easy)",
+    "easy": "Green (Easy)",
+    "intermediate": "Blue (Intermediate)",
+    "advanced": "Black Diamond",
+    "expert": "Double Black",
+    "freeride": "Double Black",
+    "extreme": "Double Black",
+}
+
+_MTB_SCALE_LABELS: dict[str, str] = {
+    "0": "Green (MTB S0)",
+    "1": "Blue (MTB S1)",
+    "2": "Blue-Black (MTB S2)",
+    "3": "Black (MTB S3)",
+    "4": "Double Black (MTB S4+)",
+    "5": "Double Black (MTB S4+)",
+    "6": "Double Black (MTB S4+)",
+}
+
+
 def _parse_osm_trail_elements(
     elements: list[dict[str, Any]], country: str, state: str
 ) -> list[dict[str, Any]]:
@@ -209,6 +230,7 @@ def _parse_osm_trail_elements(
                 "atv": "",
                 "four_wd": "",
                 "piste_type": "",
+                "piste_difficulty": "",
                 "snowmobile": "",
                 "informal": False,
                 "highway": hw or "",
@@ -232,6 +254,7 @@ def _parse_osm_trail_elements(
             ("atv", "atv"),
             ("four_wd", "4wd_only"),
             ("piste_type", "piste:type"),
+            ("piste_difficulty", "piste:difficulty"),
             ("snowmobile", "snowmobile"),
         ):
             if not entry[k] and tags.get(tk):
@@ -274,6 +297,13 @@ def _parse_osm_trail_elements(
         if entry["dog"] in ("yes", "leashed"):
             acts.append("Dogs OK")
 
+        mtb_key = entry["mtb_scale"].strip().rstrip("+-")
+        diff_label = (
+            _PISTE_DIFF_LABELS.get(entry["piste_difficulty"].strip().lower(), "")
+            or _MTB_SCALE_LABELS.get(mtb_key, "")
+            or _SAC_LABELS.get(entry["sac_scale"], "")
+        )
+
         rec = _build_cache_record(
             source="osm_park",
             source_id=sid,
@@ -283,7 +313,7 @@ def _parse_osm_trail_elements(
             country=country,
             state=state,
             region="OpenStreetMap",
-            difficulty=_SAC_LABELS.get(entry["sac_scale"], ""),
+            difficulty=diff_label,
             surface=entry["surface"].replace("_", " ").title() if entry["surface"] else "",
             activities=acts or ["Hiking"],
             url=f"https://www.openstreetmap.org/way/{first_way}",

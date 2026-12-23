@@ -3289,6 +3289,7 @@ document.getElementById("btn-clear-cache").addEventListener("click", async () =>
     toast(`Cleared ${res.cleared} cached trail(s) from Discovery Cache`);
     exploreFeatures = [];
     exploreFocusedKey = null;
+    exploreCheckedKeys.clear();
     renderExploreLayer();
     refreshLibrary();
   } catch (err) {
@@ -3307,6 +3308,7 @@ let exploreIsPublicLands = false;
 let exploreIsCampWater = false;
 let exploreChip = "all";
 let exploreFeatures = [];
+const exploreCheckedKeys = new Set();
 
 function exploreBboxInfo() {
   if (!exploreMap) return null;
@@ -3513,6 +3515,50 @@ if (_exploreListFilterEl) {
   });
 }
 
+const _btnExpCheckAll = document.getElementById("btn-explore-check-all");
+if (_btnExpCheckAll) {
+  _btnExpCheckAll.addEventListener("click", () => {
+    for (const f of getVisibleExploreFeatures()) {
+      exploreCheckedKeys.add(f.properties.cache_key);
+    }
+    renderExploreLayer();
+  });
+}
+const _btnExpCheckNone = document.getElementById("btn-explore-check-none");
+if (_btnExpCheckNone) {
+  _btnExpCheckNone.addEventListener("click", () => {
+    exploreCheckedKeys.clear();
+    renderExploreLayer();
+  });
+}
+const _btnExpSaveChecked = document.getElementById("btn-explore-save-checked");
+if (_btnExpSaveChecked) {
+  _btnExpSaveChecked.addEventListener("click", async () => {
+    const chosen = exploreFeatures
+      .filter((f) => exploreCheckedKeys.has(f.properties.cache_key))
+      .map((f) => ({
+        source: f.properties.source,
+        source_id: f.properties.source_id,
+        name: f.properties.name,
+        url: f.properties.url || "",
+      }));
+    if (!chosen.length) return;
+    try {
+      const res = await api("/api/downloads/enqueue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: chosen }),
+      });
+      toast(`Saving ${res.added} trail(s) to My Trails in the background`);
+      exploreCheckedKeys.clear();
+      renderExploreLayer();
+      renderQueueStatus(res.status);
+    } catch (err) {
+      toast(`Save failed: ${err.message}`, "err");
+    }
+  });
+}
+
 function renderExploreLayer() {
   if (!exploreMap || !exploreMapLoaded) return;
   const visible = getVisibleExploreFeatures();
@@ -3550,11 +3596,63 @@ function renderExploreLayer() {
   renderExploreSidebarList(decorated);
 }
 
+function updateExploreBulkBar(visibleCount) {
+  const allBtn = document.getElementById("btn-explore-check-all");
+  const noneBtn = document.getElementById("btn-explore-check-none");
+  const saveBtn = document.getElementById("btn-explore-save-checked");
+  const n = exploreCheckedKeys.size;
+  if (allBtn) allBtn.disabled = visibleCount === 0;
+  if (noneBtn) noneBtn.disabled = n === 0;
+  if (saveBtn) {
+    saveBtn.disabled = n === 0;
+    saveBtn.textContent = `Save to My Trails (${n})`;
+  }
+}
+
+window.toggleExploreCheck = (key) => {
+  if (exploreCheckedKeys.has(key)) exploreCheckedKeys.delete(key);
+  else exploreCheckedKeys.add(key);
+  updateExploreBulkBar(getVisibleExploreFeatures().length);
+};
+
+function difficultyBadgeHtml(diff) {
+  const raw = String(diff || "").trim();
+  if (!raw) return "";
+  const d = raw.toLowerCase();
+  let sym = "";
+  let bg = "rgba(148,163,184,0.16)";
+  let fg = "#cbd5e1";
+  let bd = "rgba(148,163,184,0.35)";
+  if (d.includes("double black") || d.includes("expert") || d.includes("alpine") || d.includes("class 1")) {
+    sym = "◆◆ ";
+    bg = "rgba(15,23,42,0.9)";
+    fg = "#f8fafc";
+    bd = "#94a3b8";
+  } else if (d.includes("black") || d.includes("hard") || d.includes("demanding") || d.includes("class 2")) {
+    sym = "◆ ";
+    bg = "rgba(15,23,42,0.85)";
+    fg = "#e2e8f0";
+    bd = "#64748b";
+  } else if (d.includes("blue") || d.includes("intermediate") || d.includes("moderate") || d.includes("class 3")) {
+    sym = "■ ";
+    bg = "rgba(59,130,246,0.18)";
+    fg = "#60a5fa";
+    bd = "rgba(59,130,246,0.5)";
+  } else if (d.includes("green") || d.includes("easy") || d.includes("novice") || d.includes("class 4") || d.includes("class 5")) {
+    sym = "● ";
+    bg = "rgba(34,197,94,0.16)";
+    fg = "#4ade80";
+    bd = "rgba(34,197,94,0.45)";
+  }
+  return `<span style="display:inline-block;padding:0 5px;margin-left:4px;border-radius:4px;font-size:10.5px;font-weight:600;background:${bg};color:${fg};border:1px solid ${bd};vertical-align:middle;">${sym}${escapeHtml(raw)}</span>`;
+}
+
 function renderExploreSidebarList(decorated) {
   const listEl = document.getElementById("explore-trail-list");
   const cntEl = document.getElementById("explore-list-count");
   if (!listEl) return;
   if (cntEl) cntEl.textContent = `(${decorated.length})`;
+  updateExploreBulkBar(decorated.length);
   if (!decorated.length) {
     listEl.innerHTML = `<div class="empty-state small">No trails in view yet. Zoom in closer to auto-discover trails.</div>`;
     return;
@@ -3563,6 +3661,7 @@ function renderExploreSidebarList(decorated) {
     .map((f) => {
       const p = f.properties;
       const isFoc = !!p._focused;
+      const isChk = exploreCheckedKeys.has(p.cache_key);
       const col = p._color || "#38bdf8";
       const safeKey = escapeHtml(p.cache_key);
       const tag = p.already_downloaded ? " • ★" : "";
@@ -3570,12 +3669,13 @@ function renderExploreSidebarList(decorated) {
       return `
         <div class="explore-trail-row ${isFoc ? "focused" : ""}" data-explore-key="${safeKey}" style="border-left-color:${col};" onclick="window.focusExploreTrail('${safeKey}')">
           <div class="explore-row-top">
+            <input type="checkbox" class="explore-row-check" ${isChk ? "checked" : ""} onclick="event.stopPropagation(); window.toggleExploreCheck('${safeKey}')" title="Check to save to My Trails" />
             <span class="explore-num-pill" style="background:${col};color:#ffffff;">#${p._num}</span>
             <span class="explore-row-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
             ${typeIcons}
           </div>
           <div class="explore-row-bottom">
-            <span>${fmtDist(p.distance_km)} • ${escapeHtml(p.route_type || "")}${tag}</span>
+            <span>${fmtDist(p.distance_km)} • ${escapeHtml(p.route_type || "")}${tag}${difficultyBadgeHtml(p.difficulty)}</span>
             <span class="explore-row-btns" onclick="event.stopPropagation()">
               <button class="btn btn-sm btn-ghost" type="button" title="Preview elevation" onclick="window.previewExploreTrail('${safeKey}')">🗺</button>
               <button class="btn btn-sm btn-ghost" type="button" title="Save GPX to library" onclick="window.downloadExploreSingle('${safeKey}')">⬇</button>
@@ -3750,7 +3850,7 @@ window.focusExploreTrail = (key) => {
         <div class="popup-title">${badgeHtml}${escapeHtml(p.name)} ${activityIconsHtml(p.activities, p.name)}</div>
         <div class="popup-loc">${escapeHtml(p.source_label)} • ${escapeHtml(p.state)}, ${escapeHtml(p.country)}</div>
         <div class="popup-stats">
-          Distance: <b>${fmtDist(p.distance_km)}</b> (${escapeHtml(p.route_type)})<br/>
+          Distance: <b>${fmtDist(p.distance_km)}</b> (${escapeHtml(p.route_type)})${p.difficulty ? `<br/>Difficulty: ${difficultyBadgeHtml(p.difficulty)}` : ""}<br/>
           ${p.already_downloaded ? '<span class="status-tag tag-saved">Already in Library</span>' : '<span class="status-tag tag-new">Available</span>'}
         </div>
         <div class="popup-actions">
@@ -4555,7 +4655,7 @@ function ensureExploreMap() {
           <div class="popup-title" style="font-size:13px;margin-bottom:2px;">${badgeHtml}${escapeHtml(p.name)} ${activityIconsHtml(p.activities, p.name)}</div>
           <div class="popup-loc" style="margin-bottom:4px;">${escapeHtml(p.source_label)} • ${escapeHtml(p.route_type)}</div>
           <div class="popup-stats" style="margin-bottom:2px;">
-            <b>${fmtDist(p.distance_km)}</b>${p.surface ? ` • ${escapeHtml(p.surface)}` : ""}${p.difficulty ? `<br/>${escapeHtml(p.difficulty)}` : ""}<br/>
+            <b>${fmtDist(p.distance_km)}</b>${p.surface ? ` • ${escapeHtml(p.surface)}` : ""}${p.difficulty ? `<br/>${difficultyBadgeHtml(p.difficulty)}` : ""}<br/>
             ${Array.isArray(acts) && acts.length ? escapeHtml(acts.join(", ")) : ""}
           </div>
           <div class="muted" style="font-size:11px;">Click to highlight, preview elevation, or save GPX</div>
@@ -4602,7 +4702,7 @@ function ensureExploreMap() {
           <div class="popup-title">${badgeHtml}${escapeHtml(p.name)} ${activityIconsHtml(p.activities, p.name)}</div>
           <div class="popup-loc">${escapeHtml(p.source_label)} • ${escapeHtml(p.state)}, ${escapeHtml(p.country)}</div>
           <div class="popup-stats">
-            Distance: <b>${fmtDist(p.distance_km)}</b> (${escapeHtml(p.route_type)})<br/>
+            Distance: <b>${fmtDist(p.distance_km)}</b> (${escapeHtml(p.route_type)})${p.difficulty ? `<br/>Difficulty: ${difficultyBadgeHtml(p.difficulty)}` : ""}<br/>
             ${p.already_downloaded ? '<span class="status-tag tag-saved">Already in Library</span>' : '<span class="status-tag tag-new">Available</span>'}
           </div>
           <div class="popup-actions">
