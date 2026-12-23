@@ -538,6 +538,92 @@ def extract_elevation_profile(
     }
 
 
+# Per-file recorded-pace extraction cache: parsing every GPX on every call
+# was ~11 s at 200 files. Keyed by (path, mtime_ns, size) so any file change
+# invalidates exactly that entry; aggregation inputs (distance/gain/name)
+# are read fresh from the DB row each call.
+from app.bounded_cache import BoundedTTLCache as _BoundedTTLCache
+
+_PACE_EXTRACT_CACHE: _BoundedTTLCache = _BoundedTTLCache(maxsize=2000, ttl_seconds=None)
+
+
+def _extract_pace_data(fp: Path) -> dict[str, Any] | None:
+    """Parse one GPX for pace analysis: duration, type, synthetic flag, ~80 m chunks."""
+    try:
+        stat = fp.stat()
+    except Exception:
+        return None
+    key = (str(fp), stat.st_mtime_ns, stat.st_size)
+    cached = _PACE_EXTRACT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        raw = fp.read_bytes()
+        text = raw.decode("utf-8-sig", errors="replace")
+        gpx = gpxpy.parse(text)
+    except Exception:
+        return None
+
+    times: list[Any] = []
+    gpx_type = ""
+    for trk in gpx.tracks:
+        if not gpx_type and getattr(trk, "type", None):
+            gpx_type = str(trk.type)
+        for seg in trk.segments:
+            for pt in seg.points:
+                if pt.time is not None:
+                    times.append(pt.time)
+    if len(times) < 2:
+        result: dict[str, Any] | None = {"delta_s": None, "gpx_type": gpx_type,
+                                       "synthetic": False, "chunks": []}
+        _PACE_EXTRACT_CACHE[key] = result
+        return result
+    try:
+        delta_s = (times[-1] - times[0]).total_seconds()
+    except Exception:
+        return None
+
+    chunks: list[tuple[float, float, float]] = []  # (acc_d_m, acc_t_s, delta_ele_m)
+    for trk in gpx.tracks:
+        for seg in trk.segments:
+            pts = seg.points
+            if len(pts) < 4:
+                continue
+            acc_d = 0.0
+            acc_t = 0.0
+            start_e = pts[0].elevation
+            for i in range(1, len(pts)):
+                p0, p1 = pts[i - 1], pts[i]
+                if p0.time is None or p1.time is None or p0.elevation is None or p1.elevation is None:
+                    acc_d = 0.0
+                    acc_t = 0.0
+                    start_e = p1.elevation
+                    continue
+                dt = (p1.time - p0.time).total_seconds()
+                if dt <= 0 or dt > 120:
+                    acc_d = 0.0
+                    acc_t = 0.0
+                    start_e = p1.elevation
+                    continue
+                dm = haversine_m(p0.latitude, p0.longitude, p1.latitude, p1.longitude)
+                acc_d += dm
+                acc_t += dt
+                if acc_d >= 80.0 and start_e is not None:
+                    chunks.append((acc_d, acc_t, p1.elevation - start_e))
+                    acc_d = 0.0
+                    acc_t = 0.0
+                    start_e = p1.elevation
+
+    result = {
+        "delta_s": delta_s,
+        "gpx_type": gpx_type,
+        "synthetic": _is_synthetic_constant_speed(gpx),
+        "chunks": chunks,
+    }
+    _PACE_EXTRACT_CACHE[key] = result
+    return result
+
+
 def analyze_recorded_paces(
     trails: list[dict[str, Any]],
     climb_ft_per_hr: float = 2000.0,
@@ -566,30 +652,12 @@ def analyze_recorded_paces(
         if not fp.exists() or not fp.is_file():
             continue
         scanned += 1
-        try:
-            raw = fp.read_bytes()
-            text = raw.decode("utf-8-sig", errors="replace")
-            gpx = gpxpy.parse(text)
-        except Exception:
+        extracted = _extract_pace_data(fp)
+        if extracted is None or extracted["delta_s"] is None:
             continue
-
-        times: list[Any] = []
-        gpx_type = ""
-        for trk in gpx.tracks:
-            if not gpx_type and getattr(trk, "type", None):
-                gpx_type = str(trk.type)
-            for seg in trk.segments:
-                for p in seg.points:
-                    if p.time is not None:
-                        times.append(p.time)
-        if len(times) < 2:
+        if "_course" in str(t.get("source_id") or "").lower() or extracted["synthetic"]:
             continue
-        if "_course" in str(t.get("source_id") or "").lower() or _is_synthetic_constant_speed(gpx):
-            continue
-        try:
-            delta_s = (times[-1] - times[0]).total_seconds()
-        except Exception:
-            continue
+        delta_s = float(extracted["delta_s"])
         if delta_s < 180.0 or delta_s > 24 * 3600.0:
             continue
 
@@ -604,7 +672,7 @@ def analyze_recorded_paces(
             trail_name=str(t.get("name") or ""),
             source=str(t.get("source") or ""),
             notes=str(t.get("notes") or ""),
-            gpx_type=gpx_type,
+            gpx_type=extracted["gpx_type"],
         )
         min_spd, max_spd = speed_bounds.get(act, (0.8, 10.0))
 
@@ -627,47 +695,18 @@ def analyze_recorded_paces(
         b["hours"] += hours
         used += 1
 
-        # Directly measure flat (|grade| <= 3%) and uphill (grade >= 5%) segments in ~80m chunks
-        for trk in gpx.tracks:
-            for seg in trk.segments:
-                pts = seg.points
-                if len(pts) < 4:
-                    continue
-                acc_d = 0.0
-                acc_t = 0.0
-                start_e = pts[0].elevation
-                for i in range(1, len(pts)):
-                    p0, p1 = pts[i - 1], pts[i]
-                    if p0.time is None or p1.time is None or p0.elevation is None or p1.elevation is None:
-                        acc_d = 0.0
-                        acc_t = 0.0
-                        start_e = p1.elevation
-                        continue
-                    dt = (p1.time - p0.time).total_seconds()
-                    if dt <= 0 or dt > 120:
-                        acc_d = 0.0
-                        acc_t = 0.0
-                        start_e = p1.elevation
-                        continue
-                    dm = haversine_m(p0.latitude, p0.longitude, p1.latitude, p1.longitude)
-                    acc_d += dm
-                    acc_t += dt
-                    if acc_d >= 80.0 and start_e is not None:
-                        de = p1.elevation - start_e
-                        seg_mi = acc_d * 0.000621371
-                        seg_hr = acc_t / 3600.0
-                        spd_mph = seg_mi / seg_hr if seg_hr > 0 else 0.0
-                        grade = (de / acc_d) * 100.0
-                        if min_spd <= spd_mph <= max_spd:
-                            if abs(grade) <= 3.0:
-                                b["flat_mi"] += seg_mi
-                                b["flat_hr"] += seg_hr
-                            elif grade >= 5.0 and de > 0:
-                                b["up_ft"] += de * 3.28084
-                                b["up_hr"] += seg_hr
-                        acc_d = 0.0
-                        acc_t = 0.0
-                        start_e = p1.elevation
+        for acc_d, acc_t, de in extracted["chunks"]:
+            seg_mi = acc_d * 0.000621371
+            seg_hr = acc_t / 3600.0
+            spd_mph = seg_mi / seg_hr if seg_hr > 0 else 0.0
+            grade = (de / acc_d) * 100.0
+            if min_spd <= spd_mph <= max_spd:
+                if abs(grade) <= 3.0:
+                    b["flat_mi"] += seg_mi
+                    b["flat_hr"] += seg_hr
+                elif grade >= 5.0 and de > 0:
+                    b["up_ft"] += de * 3.28084
+                    b["up_hr"] += seg_hr
 
     labels = {
         "hike": "Hiking",
