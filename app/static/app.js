@@ -3198,13 +3198,19 @@ function setServerStatus(online, shuttingDown = false) {
   }
 }
 
+let heartbeatMisses = 0;
+let heartbeatInFlight = false;
+
 async function checkServerHeartbeat() {
+  if (heartbeatInFlight) return;
+  heartbeatInFlight = true;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 2500);
+  const timer = setTimeout(() => ctrl.abort(), 4000);
   try {
     const res = await fetch("/api/health", { cache: "no-store", signal: ctrl.signal });
     clearTimeout(timer);
     if (res.ok) {
+      heartbeatMisses = 0;
       const wasOffline = !serverIsOnline;
       setServerStatus(true);
       if (wasOffline) {
@@ -3212,11 +3218,17 @@ async function checkServerHeartbeat() {
         loadSources();
       }
     } else {
-      setServerStatus(false);
+      heartbeatMisses++;
+      if (heartbeatMisses >= 3) setServerStatus(false);
     }
   } catch {
     clearTimeout(timer);
-    setServerStatus(false);
+    heartbeatMisses++;
+    if (heartbeatMisses >= 3 || userInitiatedShutdown) {
+      setServerStatus(false);
+    }
+  } finally {
+    heartbeatInFlight = false;
   }
 }
 
