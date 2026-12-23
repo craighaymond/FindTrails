@@ -3198,6 +3198,7 @@ async function loadSettingsUI() {
     document.getElementById("set-hike-mph").value = s.hike_pace_mph ?? 3.0;
     document.getElementById("set-hike-climb").value = s.hike_climb_ft_per_hr ?? 2000;
     document.getElementById("set-bike-mph").value = s.bike_pace_mph ?? 8.0;
+    document.getElementById("set-bike-climb").value = s.bike_climb_ft_per_hr ?? 3000;
     document.getElementById("set-horse-mph").value = s.horse_pace_mph ?? 4.0;
     document.getElementById("set-ohv-mph").value = s.ohv_pace_mph ?? 12.0;
     document.getElementById("set-ski-mph").value = s.ski_pace_mph ?? 4.5;
@@ -3244,6 +3245,7 @@ document.getElementById("btn-save-settings").addEventListener("click", async () 
     hike_pace_mph: Number(document.getElementById("set-hike-mph")?.value || 3.0),
     hike_climb_ft_per_hr: Number(document.getElementById("set-hike-climb")?.value || 2000),
     bike_pace_mph: Number(document.getElementById("set-bike-mph")?.value || 8.0),
+    bike_climb_ft_per_hr: Number(document.getElementById("set-bike-climb")?.value || 3000),
     horse_pace_mph: Number(document.getElementById("set-horse-mph")?.value || 4.0),
     ohv_pace_mph: Number(document.getElementById("set-ohv-mph")?.value || 12.0),
     ski_pace_mph: Number(document.getElementById("set-ski-mph")?.value || 4.5),
@@ -6415,16 +6417,39 @@ async function loadRecordedPacesInfo() {
   if (!infoEl) return;
   try {
     const res = await api("/api/settings/recorded-paces");
+    const byAct = {};
+    for (const a of res.activities || []) byAct[a.activity] = a;
+    const setHint = (id, text) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text ? `(${text})` : "";
+    };
+    setHint("pace-yours-hike", byAct.hike ? `your fit: ${byAct.hike.naismith_pace_mph}` : "");
+    setHint(
+      "pace-yours-climb",
+      byAct.hike && byAct.hike.fit_climb_fph != null ? `your fit: ${byAct.hike.fit_climb_fph.toLocaleString()}` : ""
+    );
+    setHint("pace-yours-bike", byAct.bike ? `your fit: ${byAct.bike.naismith_pace_mph}` : "");
+    setHint(
+      "pace-yours-bike-climb",
+      byAct.bike && byAct.bike.fit_climb_fph != null ? `your fit: ${byAct.bike.fit_climb_fph.toLocaleString()}` : ""
+    );
+    setHint("pace-yours-horse", byAct.horse ? `your fit: ${byAct.horse.naismith_pace_mph}` : "");
+    setHint("pace-yours-ohv", byAct.ohv ? `your avg: ${byAct.ohv.raw_avg_mph}` : "");
+    setHint("pace-yours-ski", byAct.ski ? `your fit: ${byAct.ski.naismith_pace_mph}` : "");
+
     if (!res.activities || !res.activities.length) {
       infoEl.classList.add("hidden");
       return;
     }
-    const lines = res.activities.map(
-      (a) =>
-        `<b>${escapeHtml(a.label)}:</b> <span style="color:#7dd3fc;font-weight:600;">${a.naismith_pace_mph} mph</span> Naismith flat pace <span class="muted">(raw avg ${a.raw_avg_mph} mph across ${a.count} recorded trail${a.count === 1 ? "" : "s"}, ${a.total_mi} mi / ${a.total_gain_ft.toLocaleString()} ft gain)</span>`
-    );
+    const lines = res.activities.map((a) => {
+      const elevPart =
+        a.fit_climb_fph != null
+          ? `, ${a.fit_climb_fph.toLocaleString()} ft/hr elevation pace`
+          : "";
+      return `<b>${escapeHtml(a.label)}:</b> <span style="color:#7dd3fc;font-weight:600;">${a.raw_avg_mph} mph</span> avg across ${a.count} recorded trail${a.count === 1 ? "" : "s"}, ${a.total_mi} mi / ${a.total_gain_ft.toLocaleString()} ft gain <span class="muted">(Naismith Rule fit: ${a.naismith_pace_mph} mph flat pace${elevPart})</span>`;
+    });
     infoEl.innerHTML =
-      `<div style="margin-bottom:4px;color:var(--text);font-weight:600;">Your Recorded Pace Averages (informational — based on ${res.recorded_trails} timestamped trail${res.recorded_trails === 1 ? "" : "s"}):</div>` +
+      `<div style="margin-bottom:4px;color:var(--text);font-weight:600;">Your Recorded Pace Averages (based on ${res.recorded_trails} timestamped trail${res.recorded_trails === 1 ? "" : "s"}):</div>` +
       lines.join("<br/>");
     infoEl.classList.remove("hidden");
   } catch {}

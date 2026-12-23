@@ -302,6 +302,7 @@ def estimate_activity_minutes(
     hike_mph = float(getattr(settings, "hike_pace_mph", 3.0) or 3.0)
     climb_fph = float(getattr(settings, "hike_climb_ft_per_hr", 2000.0) or 2000.0)
     bike_mph = float(getattr(settings, "bike_pace_mph", 8.0) or 8.0)
+    bike_climb_fph = float(getattr(settings, "bike_climb_ft_per_hr", 3000.0) or 3000.0)
     horse_mph = float(getattr(settings, "horse_pace_mph", 4.0) or 4.0)
     ohv_mph = float(getattr(settings, "ohv_pace_mph", 12.0) or 12.0)
     ski_mph = float(getattr(settings, "ski_pace_mph", 4.5) or 4.5)
@@ -309,7 +310,7 @@ def estimate_activity_minutes(
     if activity == "ohv":
         hours = dist_mi / max(1.0, ohv_mph)
     elif activity == "bike":
-        hours = (dist_mi / max(1.0, bike_mph)) + (gain_ft / max(300.0, climb_fph * 1.5))
+        hours = (dist_mi / max(1.0, bike_mph)) + (gain_ft / max(300.0, bike_climb_fph))
     elif activity == "horse":
         hours = (dist_mi / max(1.0, horse_mph)) + (gain_ft / max(250.0, climb_fph * 1.15))
     elif activity == "ski":
@@ -518,13 +519,14 @@ def analyze_recorded_paces(
 
         b = buckets.setdefault(
             act,
-            {"count": 0.0, "dist_mi": 0.0, "gain_ft": 0.0, "hours": 0.0, "flat_hours": 0.0},
+            {"count": 0.0, "dist_mi": 0.0, "gain_ft": 0.0, "hours": 0.0, "flat_hours": 0.0, "samples": []},
         )
         b["count"] += 1.0
         b["dist_mi"] += dist_mi
         b["gain_ft"] += gain_ft
         b["hours"] += hours
         b["flat_hours"] += flat_hours
+        b["samples"].append((dist_mi, gain_ft, hours))
         used += 1
 
     labels = {
@@ -539,6 +541,31 @@ def analyze_recorded_paces(
         b = buckets.get(act)
         if not b or b["count"] <= 0 or b["hours"] <= 0:
             continue
+
+        # 2-variable OLS fit for Naismith's Rule (hours = a*dist_mi + b*gain_ft)
+        # to solve for BOTH personal flat pace (1/a) and climb time per 2,000 ft (2000*b*60)
+        fit_flat_mph: float | None = None
+        fit_climb_fph: int | None = None
+        fit_min_per_2k: int | None = None
+        pts = b["samples"]
+        if len(pts) >= 4 and act != "ohv":
+            sdd = sum(d * d for d, g, h in pts)
+            sgg = sum(g * g for d, g, h in pts)
+            sdg = sum(d * g for d, g, h in pts)
+            sdh = sum(d * h for d, g, h in pts)
+            sgh = sum(g * h for d, g, h in pts)
+            det = sdd * sgg - sdg * sdg
+            if det > 1e-6:
+                a_coef = (sgg * sdh - sdg * sgh) / det
+                b_coef = (sdd * sgh - sdg * sdh) / det
+                if a_coef > 0 and b_coef > 0:
+                    fp_mph = 1.0 / a_coef
+                    c_fph = 1.0 / b_coef
+                    if 0.5 <= fp_mph <= 40.0 and 200.0 <= c_fph <= 20000.0:
+                        fit_flat_mph = round(fp_mph, 2)
+                        fit_climb_fph = round(c_fph)
+                        fit_min_per_2k = max(1, round(2000.0 * b_coef * 60.0))
+
         summary.append(
             {
                 "activity": act,
@@ -546,7 +573,9 @@ def analyze_recorded_paces(
                 "count": int(b["count"]),
                 "total_mi": round(b["dist_mi"], 1),
                 "total_gain_ft": round(b["gain_ft"]),
-                "naismith_pace_mph": round(b["dist_mi"] / b["flat_hours"], 2),
+                "naismith_pace_mph": fit_flat_mph if fit_flat_mph is not None else round(b["dist_mi"] / b["flat_hours"], 2),
+                "fit_climb_fph": fit_climb_fph,
+                "fit_min_per_2k": fit_min_per_2k,
                 "raw_avg_mph": round(b["dist_mi"] / b["hours"], 2),
             }
         )
