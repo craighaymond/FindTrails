@@ -30,10 +30,31 @@ def _perp_dist_sq(p, a, b) -> float:
 
 
 def simplify_line(coords: list, tolerance: float) -> list:
-    """Iterative Douglas-Peucker; endpoints always preserved."""
+    """Radial-distance prefilter + iterative Douglas-Peucker.
+
+    Endpoints always preserved. The radial pass (drop points within
+    tolerance of the last kept point) cuts dense GPS tracks down before
+    DP's quadratic scan — without it, decimating hundreds of Explore
+    trails cost more CPU than shipping full geometry. Combined error
+    stays within ~2x tolerance (~3px), invisible at map zooms.
+    """
     if tolerance <= 0 or len(coords) <= 2:
         return coords
     tol_sq = tolerance * tolerance
+    # Radial prefilter.
+    filtered = [coords[0]]
+    lx, ly = coords[0][0], coords[0][1]
+    for c in coords[1:-1]:
+        dx, dy = c[0] - lx, c[1] - ly
+        if dx * dx + dy * dy > tol_sq:
+            filtered.append(c)
+            lx, ly = c[0], c[1]
+    filtered.append(coords[-1])
+    coords = filtered
+    xs = [c[0] for c in coords]
+    ys = [c[1] for c in coords]
+    if len(coords) <= 2:
+        return coords
     keep = [False] * len(coords)
     keep[0] = keep[-1] = True
     stack = [(0, len(coords) - 1)]
@@ -41,9 +62,20 @@ def simplify_line(coords: list, tolerance: float) -> list:
         lo, hi = stack.pop()
         if hi <= lo + 1:
             continue
+        ax, ay = xs[lo], ys[lo]
+        bx, by = xs[hi], ys[hi]
+        dx, dy = bx - ax, by - ay
+        seg_len_sq = dx * dx + dy * dy
         best_i, best_d = -1, tol_sq
         for i in range(lo + 1, hi):
-            d = _perp_dist_sq(coords[i], coords[lo], coords[hi])
+            px, py = xs[i], ys[i]
+            if seg_len_sq == 0:
+                d = (px - ax) ** 2 + (py - ay) ** 2
+            else:
+                t = ((px - ax) * dx + (py - ay) * dy) / seg_len_sq
+                t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+                cx, cy = ax + t * dx, ay + t * dy
+                d = (px - cx) ** 2 + (py - cy) ** 2
             if d > best_d:
                 best_d, best_i = d, i
         if best_i >= 0:

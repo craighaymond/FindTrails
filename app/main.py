@@ -10,7 +10,6 @@ from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
-from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
@@ -36,6 +35,7 @@ from app.geocoder import warm_up_geocoder
 from app.geometry import simplify_geojson, tolerance_for_zoom
 from app.gpx_health import autofix_trail_gpx, gpx_health_checker
 from app.http_client import close_http_clients
+from app.http_gzip import ConditionalGZipMiddleware
 from app.organizer import (
     DeleteTrailError,
     delete_trail,
@@ -87,7 +87,35 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="FindTrails", version="1.0.0", lifespan=lifespan)
-app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+# Gzip is OFF by default (localhost bytes are free; compression is CPU).
+# The flag is cached in memory and refreshed on settings save — never a
+# settings-file read per request. LAN users (--host 0.0.0.0) can opt in
+# via Settings; level 1, images/PBFs/streams excluded (app.http_gzip).
+_gzip_enabled_cache: bool | None = None
+
+
+def _gzip_is_enabled() -> bool:
+    global _gzip_enabled_cache
+    if _gzip_enabled_cache is None:
+        try:
+            _gzip_enabled_cache = bool(load_settings().gzip_enabled)
+        except Exception:
+            _gzip_enabled_cache = False
+    return _gzip_enabled_cache
+
+
+def _set_gzip_enabled(value: bool) -> None:
+    global _gzip_enabled_cache
+    _gzip_enabled_cache = bool(value)
+
+
+app.add_middleware(
+    ConditionalGZipMiddleware,
+    enabled_getter=_gzip_is_enabled,
+    minimum_size=1024,
+    compresslevel=1,
+)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -1730,11 +1758,14 @@ async def api_explore_bbox(
     east: float = Query(...),
     refresh: bool = Query(default=False),
     tile_key: str | None = Query(default=None),
+    zoom: float | None = Query(default=None),
 ) -> dict[str, Any]:
     from app.explore import explore_bbox
 
     try:
-        return await explore_bbox(south, north, west, east, refresh=refresh, tile_key=tile_key)
+        return await explore_bbox(
+            south, north, west, east, refresh=refresh, tile_key=tile_key, zoom=zoom
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
@@ -1749,6 +1780,7 @@ async def api_explore_bbox_stream(
     east: float = Query(...),
     refresh: bool = Query(default=False),
     tile_key: str | None = Query(default=None),
+    zoom: float | None = Query(default=None),
 ):
     from fastapi.responses import StreamingResponse
     from app.explore import stream_explore_bbox
@@ -1756,7 +1788,7 @@ async def api_explore_bbox_stream(
     async def _ndjson_gen():
         try:
             async for evt in stream_explore_bbox(
-                south, north, west, east, refresh=refresh, tile_key=tile_key
+                south, north, west, east, refresh=refresh, tile_key=tile_key, zoom=zoom
             ):
                 yield json.dumps(evt, separators=(",", ":")) + "\n"
         except ValueError as exc:
@@ -1772,15 +1804,31 @@ async def api_explore_bbox_stream(
 
 
 @app.get("/api/explore/cached")
-def api_explore_cached(
+async def api_explore_cached(
+    request: Request,
     south: float = Query(...),
     north: float = Query(...),
     west: float = Query(...),
     east: float = Query(...),
+    zoom: float | None = Query(default=None),
 ) -> dict[str, Any]:
+    """Cached discovered + library bundle, decimated by zoom.
+
+    Split from /api/explore/plan (tiles only) so scanning starts without
+    waiting for geometry; repeat pans hit the fingerprint response cache.
+    Aborted pans (client disconnected) skip the build entirely instead
+    of stacking zombie work on the worker pool.
+    """
+    import asyncio
+
     from app.explore import get_cached_explore_bbox
 
-    return get_cached_explore_bbox(south, north, west, east)
+    if await request.is_disconnected():
+        raise HTTPException(status_code=499, detail="Client disconnected")
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        get_worker_pool(), get_cached_explore_bbox, south, north, west, east, zoom
+    )
 
 
 @app.get("/api/explore/clusters")
@@ -2100,6 +2148,7 @@ def api_put_settings(new_settings: AppSettings) -> dict[str, Any]:
     # secret; OAuth tokens are preserved unless the Strava client changed.
     merged = merge_settings_update(cur, new_settings)
     saved = save_settings(merged)
+    _set_gzip_enabled(saved.gzip_enabled)
     downloads_watcher.sync_with_settings(saved)
     return {
         "settings": public_settings(saved),

@@ -83,7 +83,10 @@ ever says "Unauthorized", just relaunch FindTrails to get a fresh link.
 API keys and Strava tokens saved in Settings are never sent back to the
 browser (fields show as "Saved"; type to replace, clear to remove).
 Binding with `--host 0.0.0.0` still requires the token, but only open the
-token link on devices you trust.
+token link on devices you trust. If you use FindTrails that way over a
+slow network/LAN from another device, Settings has an optional
+"Compress responses (gzip)" toggle; it is off by default because on
+this computer compression just costs CPU.
 
 Trail-file safety: GPX auto-fix and elevation enrichment validate the new
 file before replacing anything and keep a `.bak` copy of the original next

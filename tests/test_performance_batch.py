@@ -314,9 +314,15 @@ def client(monkeypatch):
 
 
 def test_static_gzip_and_revalidate_headers(client):
+    # Gzip is a settings opt-in, OFF by default (localhost bytes are free);
+    # revalidation headers apply either way. Opt-in behavior is covered
+    # in tests/test_explore_gzip_batch.py.
+    from app import main
+
+    main._set_gzip_enabled(False)
     res = client.get("/static/app.js", headers={"Accept-Encoding": "gzip"})
     assert res.status_code == 200
-    assert res.headers.get("content-encoding") == "gzip"
+    assert res.headers.get("content-encoding") is None
     assert res.headers.get("cache-control") == "no-cache"
     assert res.headers.get("etag") or res.headers.get("last-modified")
 

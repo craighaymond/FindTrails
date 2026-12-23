@@ -3890,6 +3890,7 @@ async function loadSettingsUI() {
   document.getElementById("set-dedup-dist").value = s.spatial_dedup_distance_m;
   document.getElementById("set-dedup-len").value = Math.round(s.spatial_dedup_length_pct * 100);
   document.getElementById("set-tile-cache-enabled").checked = s.tile_cache_enabled !== false;
+  document.getElementById("set-gzip-enabled").checked = s.gzip_enabled === true;
   document.getElementById("set-tile-cache-max-mb").value = s.tile_cache_max_mb ?? 500;
   refreshTileCacheStats();
   if (document.getElementById("set-hike-mph")) {
@@ -3938,6 +3939,7 @@ async function saveSettingsFromForm() {
     spatial_dedup_distance_m: Number(document.getElementById("set-dedup-dist").value),
     spatial_dedup_length_pct: Number(document.getElementById("set-dedup-len").value) / 100.0,
     tile_cache_enabled: document.getElementById("set-tile-cache-enabled").checked,
+    gzip_enabled: document.getElementById("set-gzip-enabled").checked,
     tile_cache_max_mb: Number(document.getElementById("set-tile-cache-max-mb").value || 500),
     hike_pace_mph: Number(document.getElementById("set-hike-mph")?.value || 3.0),
     hike_climb_ft_per_hr: Number(document.getElementById("set-hike-climb")?.value || 2000),
@@ -4647,13 +4649,16 @@ async function loadCachedInExploreView() {
   if (!info || info.latSpan > 1.5 || info.lonSpan > 1.5) return;
   try {
     const res = await api(
-      `/api/explore/cached?south=${info.south.toFixed(5)}&north=${info.north.toFixed(5)}&west=${info.west.toFixed(5)}&east=${info.east.toFixed(5)}`
+      `/api/explore/cached?south=${info.south.toFixed(5)}&north=${info.north.toFixed(5)}&west=${info.west.toFixed(5)}&east=${info.east.toFixed(5)}&zoom=${info.zoom.toFixed(2)}`
     );
     if (res.count > 0) {
       exploreFeatures = res.geojson.features || [];
       renderExploreLayer();
+      const truncNote = res.truncated
+        ? `Showing ${res.count} of ${res.total} cached trail(s) — zoom in to see the rest`
+        : `Showing ${res.count} cached trail(s)`;
       document.getElementById("explore-status-badge").textContent =
-        `Showing ${res.count} cached trail(s) — click Refresh for live server scan`;
+        `${truncNote} — click Refresh for live server scan`;
     }
   } catch {}
 }
@@ -4849,22 +4854,35 @@ async function runExploreScan(refresh = false) {
   let allFromCache = true;
   const aggSources = {};
   const throttledSet = new Set();
+  let truncationNote = "";
 
   try {
-    // Step 1: Snap viewport to fixed 0.08 deg grid, immediately render cached + library trails,
-    // and get the exact list of uncached tiles ordered center-outward.
-    const plan = await api(
-      `/api/explore/plan?south=${info.south.toFixed(5)}&north=${info.north.toFixed(5)}&west=${info.west.toFixed(5)}&east=${info.east.toFixed(5)}&refresh=${refresh}`,
+    // Step 1 (parallel): tiles-only plan (fast) + cached geometry bundle
+    // (decimated by zoom, response-cached server-side). Scanning missing
+    // tiles starts as soon as the plan lands — it no longer waits for a
+    // full-geometry rebuild of every cached trail in view.
+    const bboxQs =
+      `south=${info.south.toFixed(5)}&north=${info.north.toFixed(5)}` +
+      `&west=${info.west.toFixed(5)}&east=${info.east.toFixed(5)}`;
+    const cachedPromise = api(
+      `/api/explore/cached?${bboxQs}&zoom=${info.zoom.toFixed(2)}`,
       { signal }
-    );
+    )
+      .then((res) => {
+        if (myToken !== exploreScanToken) return;
+        for (const f of res.geojson?.features || []) {
+          const k = f.properties?.cache_key;
+          if (k && !mergedByKey.has(k)) mergedByKey.set(k, f);
+        }
+        if (res.truncated) {
+          truncationNote = ` • showing ${res.count} of ${res.total} cached — zoom in for the rest`;
+        }
+        exploreFeatures = [...mergedByKey.values()];
+        renderExploreLayer();
+      })
+      .catch(() => {});
+    const plan = await api(`/api/explore/plan?${bboxQs}&refresh=${refresh}`, { signal });
     if (myToken !== exploreScanToken) return;
-
-    for (const f of plan.cached_geojson?.features || []) {
-      const k = f.properties?.cache_key;
-      if (k) mergedByKey.set(k, f);
-    }
-    exploreFeatures = [...mergedByKey.values()];
-    renderExploreLayer();
 
     const missingTiles = (plan.tiles || []).filter((t) => !t.cached);
     const totalTiles = (plan.tiles || []).length;
@@ -4950,7 +4968,7 @@ async function runExploreScan(refresh = false) {
           renderExploreActiveTiles();
           let wasThrottled = false;
           try {
-            const url = `/api/explore/bbox/stream?south=${ch.south.toFixed(5)}&north=${ch.north.toFixed(5)}&west=${ch.west.toFixed(5)}&east=${ch.east.toFixed(5)}&tile_key=${encodeURIComponent(ch.tile_key)}&refresh=${refresh}`;
+            const url = `/api/explore/bbox/stream?south=${ch.south.toFixed(5)}&north=${ch.north.toFixed(5)}&west=${ch.west.toFixed(5)}&east=${ch.east.toFixed(5)}&tile_key=${encodeURIComponent(ch.tile_key)}&refresh=${refresh}&zoom=${info.zoom.toFixed(2)}`;
             await authReady;
             const resp = await fetch(url, { signal });
             if (!resp.ok) {
@@ -5042,6 +5060,7 @@ async function runExploreScan(refresh = false) {
 
       await Promise.all(Array.from({ length: concurrency }, () => worker()));
     }
+    await cachedPromise;
 
     if (myToken !== exploreScanToken) return;
     if (exploreFeatures.length === 0) {
@@ -5049,7 +5068,7 @@ async function runExploreScan(refresh = false) {
         ? "No public trails in this cached area — pan/zoom or click ↻ Refresh"
         : "No public trails found in this view — pan/zoom or click ↻ Refresh";
     } else if (allFromCache) {
-      badge.textContent = `Showing ${exploreFeatures.length} trail(s) from local cache (click ↻ Refresh to re-scan)`;
+      badge.textContent = `Showing ${exploreFeatures.length} trail(s) from local cache${truncationNote} (click ↻ Refresh to re-scan)`;
     } else {
       const parts = Object.entries(aggSources)
         .filter(([, cnt]) => cnt > 0)
@@ -5057,7 +5076,7 @@ async function runExploreScan(refresh = false) {
       const cacheNote = cachedTiles > 0 ? ` • ${cachedTiles} tile(s) from cache` : "";
       const throttleNote =
         throttledSet.size > 0 ? ` • ⚠ Throttled: ${[...throttledSet].join(", ")}` : "";
-      badge.textContent = `Found ${exploreFeatures.length} trail(s) (${parts.join(", ") || "cached"}${cacheNote})${throttleNote}`;
+      badge.textContent = `Found ${exploreFeatures.length} trail(s) (${parts.join(", ") || "cached"}${cacheNote})${throttleNote}${truncationNote}`;
       if (throttledSet.size > 0) {
         toast(`Rate-limited / blocked by: ${[...throttledSet].join(", ")} (auto-paused briefly)`, "warn");
       }

@@ -37,6 +37,11 @@ class AppSettings(BaseModel):
     # and RainViewer radar are never persistently cached)
     tile_cache_enabled: bool = True
     tile_cache_max_mb: int = Field(default=500, ge=10, le=10240)
+    # Gzip response compression. Off by default: on this computer
+    # (localhost) bytes are free and compression is pure CPU cost. Turn
+    # on only when accessing FindTrails over a slow network/LAN from
+    # another device (e.g. --host 0.0.0.0).
+    gzip_enabled: bool = False
     brave_api_key: str = ""
     google_api_key: str = ""
     google_cx: str = ""

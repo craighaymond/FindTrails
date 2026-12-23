@@ -305,6 +305,27 @@ def _bbox_clause(
     return f"{lat} AND {lon}", [south, north, west, east]
 
 
+def _center_order_clause(
+    center: tuple[float, float], lat_col: str, lon_col: str
+) -> tuple[str, list[Any]]:
+    """ORDER BY squared distance from (lat, lon) center, antimeridian-safe.
+
+    Longitude difference is wrapped to [-180, 180] and scaled by cos(lat)
+    so ordering approximates ground distance. Name/id tiebreaks keep the
+    order deterministic.
+    """
+    import math
+
+    clat, clon = center
+    cos_lat = max(0.01, math.cos(math.radians(clat)))
+    dlon = f"(({lon_col} - ? + 540.0) % 360.0 - 180.0)"
+    expr = (
+        f"(({lat_col} - ?) * ({lat_col} - ?) + "
+        f"({dlon} * {cos_lat:.6f}) * ({dlon} * {cos_lat:.6f}))"
+    )
+    return expr, [clat, clat, clon, clon]
+
+
 def list_trails(
     q: str | None = None,
     country: str | None = None,
@@ -314,6 +335,7 @@ def list_trails(
     bbox: tuple[float, float, float, float] | None = None,
     limit: int | None = None,
     offset: int = 0,
+    order_center: tuple[float, float] | None = None,
 ) -> list[dict[str, Any]]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -344,7 +366,15 @@ def list_trails(
 
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     columns = _TRAIL_COLUMNS_GEOJSON if include_geojson else _TRAIL_COLUMNS
-    sql = f"SELECT {columns} FROM trails {where} ORDER BY country ASC, state ASC, name ASC"
+    if order_center is not None:
+        # Nearest-to-viewport-center first, so a LIMIT cap keeps the trails
+        # the user is actually looking at instead of an alphabetical slice.
+        expr, center_params = _center_order_clause(order_center, "center_lat", "center_lon")
+        order = f"ORDER BY {expr} ASC, name ASC, id ASC"
+        params.extend(center_params)
+    else:
+        order = "ORDER BY country ASC, state ASC, name ASC"
+    sql = f"SELECT {columns} FROM trails {where} {order}"
     if limit is not None:
         sql += " LIMIT ? OFFSET ?"
         params.extend([int(limit), int(offset)])
@@ -360,13 +390,26 @@ def list_trails_in_bbox(
     east: float,
     include_geojson: bool = True,
     limit: int | None = None,
+    order_center: tuple[float, float] | None = None,
 ) -> list[dict[str, Any]]:
     """Library trails overlapping a bbox, filtered in SQL (idx_trails_bounds)."""
     return list_trails(
         include_geojson=include_geojson,
         bbox=(south, north, west, east),
         limit=limit,
+        order_center=order_center,
     )
+
+
+def count_trails_in_bbox(
+    south: float, north: float, west: float, east: float
+) -> int:
+    clause, params = _bbox_clause((south, north, west, east))
+    with get_db() as conn:
+        row = conn.execute(
+            f"SELECT COUNT(*) AS cnt FROM trails WHERE {clause}", params
+        ).fetchone()
+        return int(row["cnt"])
 
 
 def get_trail_file_index() -> dict[str, dict[str, Any]]:
@@ -542,15 +585,29 @@ _DISCOVERED_COLUMNS = (
 
 
 def query_discovered_in_bbox(
-    south: float, north: float, west: float, east: float, limit: int = 500
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    limit: int = 500,
+    center: tuple[float, float] | None = None,
 ) -> list[dict[str, Any]]:
     clause, params = _bbox_clause((south, north, west, east))
+    if center is not None:
+        # Nearest start point to viewport center first: a LIMIT cap must
+        # not silently keep an alphabetical slice (a centered "Z…" trail
+        # losing to 600 "A…" trails).
+        expr, center_params = _center_order_clause(center, "start_lat", "start_lon")
+        order = f"ORDER BY {expr} ASC, name ASC, cache_key ASC"
+        params = [*params, *center_params]
+    else:
+        order = "ORDER BY name ASC"
     with get_db() as conn:
         rows = conn.execute(
             f"""
             SELECT {_DISCOVERED_COLUMNS} FROM discovered_cache
             WHERE {clause}
-            ORDER BY name ASC
+            {order}
             LIMIT ?
             """,
             (*params, limit),
@@ -570,6 +627,74 @@ def get_all_existing_source_keys() -> set[str]:
             "SELECT source, source_id FROM trails WHERE source_id IS NOT NULL"
         ).fetchall()
         return {f"{r['source']}::{r['source_id']}" for r in rows}
+
+
+def count_discovered_in_bbox(
+    south: float, north: float, west: float, east: float
+) -> int:
+    clause, params = _bbox_clause((south, north, west, east))
+    with get_db() as conn:
+        row = conn.execute(
+            f"SELECT COUNT(*) AS cnt FROM discovered_cache WHERE {clause}", params
+        ).fetchone()
+        return int(row["cnt"])
+
+
+def get_existing_source_keys_for(cache_keys: Any) -> set[str]:
+    """Subset of ``cache_keys`` (``source::source_id``) already in the library.
+
+    Scoped IN query over just the candidate source_ids instead of scanning
+    every library row on each Explore pan.
+    """
+    wanted = {str(k) for k in cache_keys if k}
+    if not wanted:
+        return set()
+    source_ids = sorted({k.split("::", 1)[1] for k in wanted if "::" in k})
+    if not source_ids:
+        return set()
+    found: set[str] = set()
+    with get_db() as conn:
+        for i in range(0, len(source_ids), 400):
+            chunk = source_ids[i : i + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                "SELECT source, source_id FROM trails "
+                f"WHERE source_id IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for r in rows:
+                key = f"{r['source']}::{r['source_id']}"
+                if key in wanted:
+                    found.add(key)
+    return found
+
+
+def explore_data_fingerprint() -> str:
+    """Cheap aggregate fingerprint of everything Explore bundles render.
+
+    Changes on library insert/delete/edit (count/max-id/points/name-length),
+    discovered upsert/clear (count/latest cached_at), and tile scans.
+    Used to key the Explore cached-bundle response cache so repeat pans
+    are near-instant yet never serve stale trails.
+    """
+    with get_db() as conn:
+        lib = conn.execute(
+            "SELECT COUNT(*) AS c, COALESCE(MAX(id),0) AS m, "
+            "COALESCE(SUM(point_count),0) AS p, "
+            "COALESCE(SUM(LENGTH(name)),0) AS n FROM trails"
+        ).fetchone()
+        disc = conn.execute(
+            "SELECT COUNT(*) AS c, COALESCE(MAX(cached_at),'') AS m "
+            "FROM discovered_cache"
+        ).fetchone()
+        tiles = conn.execute(
+            "SELECT COUNT(*) AS c, COALESCE(MAX(scanned_at),'') AS m "
+            "FROM scanned_tiles"
+        ).fetchone()
+    return (
+        f"L{lib['c']}:{lib['m']}:{lib['p']}:{lib['n']}"
+        f"|D{disc['c']}:{disc['m']}|T{tiles['c']}:{tiles['m']}"
+    )
 
 
 def get_cache_stats() -> dict[str, Any]:

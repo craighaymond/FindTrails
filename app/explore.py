@@ -9,14 +9,19 @@ from typing import Any
 
 import httpx
 
+from app.bounded_cache import BoundedTTLCache
 from app.database import (
-    get_all_existing_source_keys,
+    count_discovered_in_bbox,
+    count_trails_in_bbox,
+    explore_data_fingerprint,
+    get_existing_source_keys_for,
     get_fresh_scanned_tiles,
     list_trails_in_bbox,
     mark_tile_scanned,
     query_discovered_in_bbox,
     upsert_discovered_trails,
 )
+from app.geometry import simplify_geojson, tolerance_for_zoom
 from app.geocoder import reverse_geocode_offline
 from app.gpx_utils import _downsample_coords, chain_segments, haversine_m
 from app.http_client import (
@@ -50,6 +55,30 @@ MAX_BBOX_SPAN_DEG = 0.24  # ~25 km max scan window per chunk
 TILE_SIZE_DEG = 0.08  # Fixed world-grid tile size (~8-9 km) for cache-friendly panning
 TILE_CACHE_TTL_DAYS = 30
 MAX_PLAN_TILES = 25
+# Explore cached-bundle caps. Nearest-to-center trails win; totals are
+# always disclosed to the UI ("showing N of M — zoom in") instead of the
+# old silent alphabetical LIMIT 600 truncation.
+EXPLORE_DISCOVERED_CAP = 300
+EXPLORE_LIBRARY_CAP = 300
+# Repeat-pan response cache for the cached bundle, keyed by bbox + zoom
+# bucket + data fingerprint (any ingest/delete/upsert/clear changes the
+# fingerprint), bounded and short-TTL as a backstop.
+_EXPLORE_BUNDLE_CACHE: BoundedTTLCache = BoundedTTLCache(maxsize=32, ttl_seconds=120.0)
+
+
+def _zoom_bucket(zoom: float | None) -> int:
+    if zoom is None:
+        return 11
+    return max(0, min(16, int(round(float(zoom)))))
+
+
+def _bbox_center(
+    south: float, north: float, west: float, east: float
+) -> tuple[float, float]:
+    mid_lon = (west + east) / 2.0
+    if west > east:  # antimeridian-wrapping viewport
+        mid_lon = ((west + east + 360.0) / 2.0 + 540.0) % 360.0 - 180.0
+    return ((south + north) / 2.0, mid_lon)
 
 # Per-host concurrency caps so parallel chunk workers keep distinct servers busy
 # without flooding any single upstream API.
@@ -717,7 +746,13 @@ def _rows_to_geojson(
     rows: list[dict[str, Any]],
     saved_keys: set[str],
     bbox: tuple[float, float, float, float] | None = None,
+    zoom: float | None = None,
+    library_cap: int = EXPLORE_LIBRARY_CAP,
 ) -> dict[str, Any]:
+    # Decimate line geometry to ~1.5px at the current zoom (same
+    # Douglas-Peucker as the library map). Full detail returns at
+    # zoom >= 14 and always on trail select/preview.
+    tolerance = tolerance_for_zoom(_zoom_bucket(zoom))
     features = []
     seen_keys: set[str] = set()
     for r in rows:
@@ -727,7 +762,7 @@ def _rows_to_geojson(
             {
                 "type": "Feature",
                 "id": key,
-                "geometry": r["geojson"],
+                "geometry": simplify_geojson(r["geojson"], tolerance),
                 "properties": {
                     "cache_key": key,
                     "source": r["source"],
@@ -752,13 +787,24 @@ def _rows_to_geojson(
 
     # Always include the user's own saved library trails in this bbox so trails from
     # RideWithGPS, Garmin, AllTrails, etc. appear in orange ("In Library") on Explore!
+    library_total = 0
+    library_shown = 0
+    library_overlap = 0
     if bbox is not None:
         south, north, west, east = bbox
-        # Bbox filtering in SQL (idx_trails_bounds) instead of loading and
-        # json-parsing the whole library on every explore plan/stream event.
-        for t in list_trails_in_bbox(south, north, west, east, include_geojson=True):
+        # Bbox filtering in SQL (idx_trails_bounds), capped and ordered
+        # nearest-to-viewport-center, instead of unbounded full geometry
+        # for every library trail in view on every pan.
+        library_total = count_trails_in_bbox(south, north, west, east)
+        for t in list_trails_in_bbox(
+            south, north, west, east,
+            include_geojson=True,
+            limit=library_cap,
+            order_center=_bbox_center(south, north, west, east),
+        ):
             src_key = f"{t.get('source') or ''}::{t.get('source_id') or ''}"
             if src_key in seen_keys:
+                library_overlap += 1
                 continue
             gj = t.get("geojson")
             if isinstance(gj, str):
@@ -769,11 +815,12 @@ def _rows_to_geojson(
             if not isinstance(gj, dict):
                 continue
             lib_key = f"library:{t['id']}"
+            library_shown += 1
             features.append(
                 {
                     "type": "Feature",
                     "id": lib_key,
-                    "geometry": gj,
+                    "geometry": simplify_geojson(gj, tolerance),
                     "properties": {
                         "cache_key": lib_key,
                         "source": t.get("source") or "library",
@@ -797,18 +844,73 @@ def _rows_to_geojson(
                 }
             )
 
-    return {"type": "FeatureCollection", "features": features}
-
-
-def get_cached_explore_bbox(south: float, north: float, west: float, east: float) -> dict[str, Any]:
-    rows = query_discovered_in_bbox(south, north, west, east, limit=600)
-    saved_keys = get_all_existing_source_keys()
-    gj = _rows_to_geojson(rows, saved_keys, bbox=(south, north, west, east))
     return {
-        "count": len(gj["features"]),
+        "type": "FeatureCollection",
+        "features": features,
+        "_library_total": max(0, library_total - library_overlap),
+        "_library_shown": library_shown,
+    }
+
+
+def _build_cached_bundle(
+    south: float, north: float, west: float, east: float, zoom: float | None = None
+) -> dict[str, Any]:
+    center = _bbox_center(south, north, west, east)
+    discovered_total = count_discovered_in_bbox(south, north, west, east)
+    rows = query_discovered_in_bbox(
+        south, north, west, east, limit=EXPLORE_DISCOVERED_CAP, center=center
+    )
+    # Scoped already-downloaded check: only the candidate keys, not a
+    # whole-library scan per pan.
+    saved_keys = get_existing_source_keys_for(r["cache_key"] for r in rows)
+    gj = _rows_to_geojson(rows, saved_keys, bbox=(south, north, west, east), zoom=zoom)
+    library_total = gj.pop("_library_total", 0)
+    library_shown = gj.pop("_library_shown", 0)
+    shown = len(gj["features"])
+    total = discovered_total + library_total
+    return {
+        "count": shown,
+        "total": total,
+        "discovered_shown": len(rows),
+        "discovered_total": discovered_total,
+        "library_shown": library_shown,
+        "library_total": library_total,
+        "truncated": total > shown,
         "from_cache": True,
         "geojson": gj,
     }
+
+
+def get_cached_explore_bbox(
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    zoom: float | None = None,
+) -> dict[str, Any]:
+    """Cached discovered + library trails for a viewport, decimated by zoom.
+
+    Repeat pans hit a bounded response cache keyed by bbox + zoom bucket
+    + data fingerprint; any ingest/delete/download/upsert/clear changes
+    the fingerprint, so cached bundles never go stale.
+    """
+    try:
+        fingerprint = explore_data_fingerprint()
+    except Exception:
+        fingerprint = ""
+    cache_key = (
+        tuple(round(v, 5) for v in (south, north, west, east)),
+        _zoom_bucket(zoom),
+        fingerprint,
+    )
+    if fingerprint:
+        cached = _EXPLORE_BUNDLE_CACHE.get(cache_key)
+        if cached is not None:
+            return {**cached, "response_cache": True}
+    bundle = _build_cached_bundle(south, north, west, east, zoom=zoom)
+    if fingerprint:
+        _EXPLORE_BUNDLE_CACHE[cache_key] = bundle
+    return {**bundle, "response_cache": False}
 
 
 def plan_explore_tiles(
@@ -819,9 +921,14 @@ def plan_explore_tiles(
     refresh: bool = False,
 ) -> dict[str, Any]:
     """
-    Snap a viewport to fixed 0.08 deg world-grid tiles (ordered center-outward),
-    return all currently cached/library trails in one instant shot, and identify
-    which tiles still need live scanning.
+    Snap a viewport to fixed 0.08 deg world-grid tiles (ordered
+    center-outward) and identify which tiles still need live scanning.
+
+    Tiles only — deliberately no geometry. The old plan rebuilt up to
+    600 discovered + unbounded library trails at full geometry on every
+    pan before scanning could even start ("checking cached tiles" took
+    seconds). Cached geometry is fetched separately (and in parallel)
+    from get_cached_explore_bbox, decimated by zoom and response-cached.
     """
     step = TILE_SIZE_DEG
     min_ty = math.floor(south / step)
@@ -884,23 +991,28 @@ def plan_explore_tiles(
             }
         )
 
-    cached_bundle = get_cached_explore_bbox(south, north, west, east)
     return {
         "tile_size_deg": step,
         "total_tiles": len(tiles),
         "cached_tiles": cached_count,
         "missing_tiles": len(tiles) - cached_count,
         "tiles": tiles,
-        "cached_geojson": cached_bundle["geojson"],
     }
 
 
-
-def _cached_bbox_geojson(south: float, north: float, west: float, east: float) -> dict[str, Any]:
-    rows = query_discovered_in_bbox(south, north, west, east, limit=600)
-    saved_keys = get_all_existing_source_keys()
-    gj = _rows_to_geojson(rows, saved_keys, bbox=(south, north, west, east))
-    gj["_discovered_count"] = len(rows)
+def _cached_bbox_geojson(
+    south: float, north: float, west: float, east: float, zoom: float | None = None
+) -> dict[str, Any]:
+    bundle = _build_cached_bundle(south, north, west, east, zoom=zoom)
+    gj = bundle["geojson"]
+    gj["_discovered_count"] = bundle["discovered_shown"]
+    gj["_bundle_meta"] = {
+        k: bundle[k]
+        for k in (
+            "count", "total", "discovered_shown", "discovered_total",
+            "library_shown", "library_total", "truncated",
+        )
+    }
     return gj
 
 
@@ -912,12 +1024,14 @@ def _persist_records_and_build_geojson(
     east: float,
     tile_key: str | None,
     mark_scanned: bool,
+    zoom: float | None = None,
 ) -> tuple[int, dict[str, Any]]:
     newly_cached = upsert_discovered_trails(records)
     if tile_key and mark_scanned:
         mark_tile_scanned(tile_key, south, north, west, east, len(records))
-    gj = _cached_bbox_geojson(south, north, west, east)
+    gj = _cached_bbox_geojson(south, north, west, east, zoom=zoom)
     gj.pop("_discovered_count", None)
+    gj.pop("_bundle_meta", None)
     return newly_cached, gj
 
 
@@ -928,6 +1042,7 @@ async def explore_bbox(
     east: float,
     refresh: bool = False,
     tile_key: str | None = None,
+    zoom: float | None = None,
 ) -> dict[str, Any]:
     lat_span = abs(north - south)
     lon_span = abs(east - west)
@@ -942,9 +1057,10 @@ async def explore_bbox(
             if tile_key in get_fresh_scanned_tiles([tile_key], ttl_days=TILE_CACHE_TTL_DAYS):
                 loop = asyncio.get_running_loop()
                 gj = await loop.run_in_executor(
-                    get_worker_pool(), _cached_bbox_geojson, south, north, west, east
+                    get_worker_pool(), _cached_bbox_geojson, south, north, west, east, zoom
                 )
                 gj.pop("_discovered_count", None)
+                gj.pop("_bundle_meta", None)
                 return {
                     "count": len(gj["features"]),
                     "from_cache": True,
@@ -956,8 +1072,9 @@ async def explore_bbox(
         else:
             loop = asyncio.get_running_loop()
             gj = await loop.run_in_executor(
-                get_worker_pool(), _cached_bbox_geojson, south, north, west, east
+                get_worker_pool(), _cached_bbox_geojson, south, north, west, east, zoom
             )
+            gj.pop("_bundle_meta", None)
             if gj.pop("_discovered_count", 0):
                 return {
                     "count": len(gj["features"]),
@@ -1000,7 +1117,8 @@ async def explore_bbox(
     newly_cached, gj = await loop.run_in_executor(
         get_worker_pool(),
         lambda: _persist_records_and_build_geojson(
-            all_records, south, north, west, east, tile_key, bool(osm_ok and any_succeeded)
+            all_records, south, north, west, east, tile_key,
+            bool(osm_ok and any_succeeded), zoom=zoom,
         ),
     )
 
@@ -1631,6 +1749,7 @@ def _build_explore_tasks(
 def _raw_records_to_geojson(
     records: list[dict[str, Any]],
     saved_keys: set[str],
+    zoom: float | None = None,
 ) -> dict[str, Any]:
     normalized: list[dict[str, Any]] = []
     for r in records:
@@ -1647,7 +1766,10 @@ def _raw_records_to_geojson(
             except Exception:
                 acts = ["Hiking"]
         normalized.append({**r, "geojson": geom, "activities": acts})
-    return _rows_to_geojson(normalized, saved_keys, bbox=None)
+    gj = _rows_to_geojson(normalized, saved_keys, bbox=None, zoom=zoom)
+    gj.pop("_library_total", None)
+    gj.pop("_library_shown", None)
+    return gj
 
 
 async def stream_explore_bbox(
@@ -1657,6 +1779,7 @@ async def stream_explore_bbox(
     east: float,
     refresh: bool = False,
     tile_key: str | None = None,
+    zoom: float | None = None,
 ):
     """
     Async generator that streams per-source results for a single Explore tile as each
@@ -1674,9 +1797,10 @@ async def stream_explore_bbox(
         if tile_key in get_fresh_scanned_tiles([tile_key], ttl_days=TILE_CACHE_TTL_DAYS):
             loop = asyncio.get_running_loop()
             gj = await loop.run_in_executor(
-                get_worker_pool(), _cached_bbox_geojson, south, north, west, east
+                get_worker_pool(), _cached_bbox_geojson, south, north, west, east, zoom
             )
             gj.pop("_discovered_count", None)
+            gj.pop("_bundle_meta", None)
             yield {
                 "event": "done",
                 "count": len(gj["features"]),
@@ -1697,7 +1821,6 @@ async def stream_explore_bbox(
     raw_tasks = _build_explore_tasks(client, south, north, west, east, country, state)
     labels = [lbl for lbl, _ in raw_tasks]
     total_sources = len(raw_tasks)
-    saved_keys = get_all_existing_source_keys()
 
     yield {
         "event": "start",
@@ -1763,8 +1886,11 @@ async def stream_explore_bbox(
             total_records += len(res)
             if res:
                 def _persist_and_convert(records=res):
+                    saved = get_existing_source_keys_for(
+                        r.get("cache_key") for r in records
+                    )
                     return upsert_discovered_trails(records), _raw_records_to_geojson(
-                        records, saved_keys
+                        records, saved, zoom=zoom
                     )
 
                 loop = asyncio.get_running_loop()

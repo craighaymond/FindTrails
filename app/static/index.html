@@ -643,6 +643,17 @@
                 <input type="number" min="10" max="10240" step="50" id="set-tile-cache-max-mb" />
               </div>
             </div>
+            <div class="form-row">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="set-gzip-enabled" />
+                Compress responses (gzip)
+              </label>
+            </div>
+            <p class="muted small" style="margin:4px 0;">
+              Only helps when accessing FindTrails over a slow network/LAN from another
+              device (e.g. --host 0.0.0.0). On this computer it just costs CPU, so it
+              is off by default.
+            </p>
             <p class="muted small" style="margin:4px 0;">
               Tiles you view are stored locally so browsed areas keep their basemap offline.
               Nothing is pre-downloaded. Current cache: <span id="tile-cache-stats">…</span>
