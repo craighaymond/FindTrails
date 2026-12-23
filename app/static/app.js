@@ -484,7 +484,7 @@ function initDraggableBgWindow() {
 }
 
 const PUBLIC_LANDS_TILE_URL =
-  "https://gis.blm.gov/arcgis/rest/services/lands/BLM_Natl_SMA_Cached_with_PriUnk/MapServer/tile/{z}/{y}/{x}";
+  "/api/tiles/blm/{z}/{x}/{y}.png";
 
 const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
 
@@ -1021,7 +1021,7 @@ function initMap() {
     sources: {
       topo: {
         type: "raster",
-        tiles: ["https://tile.opentopomap.org/{z}/{x}/{y}.png"],
+        tiles: ["/api/tiles/opentopo/{z}/{x}/{y}.png"],
         tileSize: 256,
         maxzoom: 17,
         attribution: "© OpenTopoMap (CC-BY-SA) • © OpenStreetMap contributors",
@@ -1037,7 +1037,7 @@ function initMap() {
       },
       osm: {
         type: "raster",
-        tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+        tiles: ["/api/tiles/osm/{z}/{x}/{y}.png"],
         tileSize: 256,
         maxzoom: 19,
         attribution: "© OpenStreetMap contributors",
@@ -1085,7 +1085,7 @@ function initMap() {
     // Free open AWS Terrarium DEM source for 3D Terrain
     map.addSource("terrain-dem", {
       type: "raster-dem",
-      tiles: ["https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"],
+      tiles: ["/api/tiles/terrarium/{z}/{x}/{y}.png"],
       tileSize: 256,
       maxzoom: 15,
       encoding: "terrarium",
@@ -1624,7 +1624,7 @@ function enable3DTerrainSafely(map, demSourceId, isTerrainActive, opts = {}) {
       }
       map.addSource(freshId, {
         type: "raster-dem",
-        tiles: ["https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"],
+        tiles: ["/api/tiles/terrarium/{z}/{x}/{y}.png"],
         tileSize: 256,
         maxzoom: 15,
         encoding: "terrarium",
@@ -3188,7 +3188,7 @@ function ensureDiscoverMap() {
       sources: {
         topo: {
           type: "raster",
-          tiles: ["https://tile.opentopomap.org/{z}/{x}/{y}.png"],
+          tiles: ["/api/tiles/opentopo/{z}/{x}/{y}.png"],
           tileSize: 256,
           maxzoom: 17,
           attribution: "© OpenTopoMap • © OpenStreetMap",
@@ -3889,6 +3889,9 @@ async function loadSettingsUI() {
   document.getElementById("discover-max").value = s.max_prefetch_results;
   document.getElementById("set-dedup-dist").value = s.spatial_dedup_distance_m;
   document.getElementById("set-dedup-len").value = Math.round(s.spatial_dedup_length_pct * 100);
+  document.getElementById("set-tile-cache-enabled").checked = s.tile_cache_enabled !== false;
+  document.getElementById("set-tile-cache-max-mb").value = s.tile_cache_max_mb ?? 500;
+  refreshTileCacheStats();
   if (document.getElementById("set-hike-mph")) {
     document.getElementById("set-hike-mph").value = s.hike_pace_mph ?? 3.0;
     document.getElementById("set-hike-climb").value = s.hike_climb_ft_per_hr ?? 2000;
@@ -3934,6 +3937,8 @@ async function saveSettingsFromForm() {
     max_prefetch_results: Number(document.getElementById("set-max-prefetch").value),
     spatial_dedup_distance_m: Number(document.getElementById("set-dedup-dist").value),
     spatial_dedup_length_pct: Number(document.getElementById("set-dedup-len").value) / 100.0,
+    tile_cache_enabled: document.getElementById("set-tile-cache-enabled").checked,
+    tile_cache_max_mb: Number(document.getElementById("set-tile-cache-max-mb").value || 500),
     hike_pace_mph: Number(document.getElementById("set-hike-mph")?.value || 3.0),
     hike_climb_ft_per_hr: Number(document.getElementById("set-hike-climb")?.value || 2000),
     bike_pace_mph: Number(document.getElementById("set-bike-mph")?.value || 8.0),
@@ -3981,10 +3986,11 @@ document.getElementById("btn-rescan").addEventListener("click", async () => {
 });
 
 document.getElementById("btn-clear-cache").addEventListener("click", async () => {
-  if (!confirm("Clear all cached Explore trails? Your saved My Trails GPX files are not deleted, but Explore will re-download trail data next scan.")) return;
+  if (!confirm("Clear all cached Explore trails and cached map tiles? Your saved My Trails GPX files are not deleted, but Explore will re-download trail data and map tiles will re-download as you browse.")) return;
   try {
     const res = await api("/api/cache", { method: "DELETE" });
-    toast(`Cleared ${res.cleared} cached trail(s) from Discovery Cache`);
+    toast(`Cleared ${res.cleared} cached trail(s) and ${res.tiles_cleared ?? 0} cached map tile(s)`);
+    refreshTileCacheStats();
     exploreFeatures = [];
     exploreFocusedKey = null;
     exploreCheckedKeys.clear();
@@ -5248,7 +5254,7 @@ function ensureExploreMap() {
       sources: {
         topo: {
           type: "raster",
-          tiles: ["https://tile.opentopomap.org/{z}/{x}/{y}.png"],
+          tiles: ["/api/tiles/opentopo/{z}/{x}/{y}.png"],
           tileSize: 256,
           maxzoom: 17,
           attribution: "© OpenTopoMap • © OpenStreetMap",
@@ -5264,7 +5270,7 @@ function ensureExploreMap() {
         },
         osm: {
           type: "raster",
-          tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+          tiles: ["/api/tiles/osm/{z}/{x}/{y}.png"],
           tileSize: 256,
           maxzoom: 19,
           attribution: "© OpenStreetMap",
@@ -5305,7 +5311,7 @@ function ensureExploreMap() {
 
     exploreMap.addSource("explore-terrain-dem", {
       type: "raster-dem",
-      tiles: ["https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"],
+      tiles: ["/api/tiles/terrarium/{z}/{x}/{y}.png"],
       tileSize: 256,
       maxzoom: 15,
       encoding: "terrarium",
@@ -6095,7 +6101,7 @@ function ensurePreviewMap() {
       sources: {
         topo: {
           type: "raster",
-          tiles: ["https://tile.opentopomap.org/{z}/{x}/{y}.png"],
+          tiles: ["/api/tiles/opentopo/{z}/{x}/{y}.png"],
           tileSize: 256,
           maxzoom: 17,
           attribution: "© OpenTopoMap • © OpenStreetMap",
@@ -6979,7 +6985,7 @@ function ensureEditorMap() {
       sources: {
         topo: {
           type: "raster",
-          tiles: ["https://tile.opentopomap.org/{z}/{x}/{y}.png"],
+          tiles: ["/api/tiles/opentopo/{z}/{x}/{y}.png"],
           tileSize: 256,
           maxzoom: 17,
           attribution: "© OpenTopoMap • © OpenStreetMap",
@@ -7009,7 +7015,7 @@ function ensureEditorMap() {
     editorMapLoaded = true;
     editorMap.addSource("ed-terrain-dem", {
       type: "raster-dem",
-      tiles: ["https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"],
+      tiles: ["/api/tiles/terrarium/{z}/{x}/{y}.png"],
       tileSize: 256,
       maxzoom: 15,
       encoding: "terrarium",
@@ -7889,11 +7895,34 @@ async function refreshCacheCountBadge() {
   } catch {}
 }
 
+async function refreshTileCacheStats() {
+  const el = document.getElementById("tile-cache-stats");
+  if (!el) return;
+  try {
+    const res = await api("/api/tiles/stats");
+    const mb = (res.bytes / 1048576).toFixed(1);
+    el.textContent = `${res.tiles.toLocaleString()} tile(s), ${mb} MB of ${res.cap_mb} MB` +
+      (res.enabled ? "" : " (caching off — tiles pass through unstored)");
+  } catch { el.textContent = "unavailable"; }
+}
+
+document.getElementById("btn-clear-tile-cache")?.addEventListener("click", async () => {
+  if (!confirm("Clear all cached map tiles? Basemaps for areas you have browsed will need internet again until re-cached. Saved trails are not affected.")) return;
+  try {
+    const res = await api("/api/tiles/cache", { method: "DELETE" });
+    toast(`Cleared ${res.tiles_cleared} cached map tile(s)`);
+    refreshTileCacheStats();
+  } catch (err) {
+    toast(`Clear tile cache failed: ${err.message}`, "err");
+  }
+});
+
 const _settingsTabBtn = document.querySelector('.tab-btn[data-tab="settings"]');
 if (_settingsTabBtn) {
   _settingsTabBtn.addEventListener("click", () => {
     loadRecordedPacesInfo();
     refreshCacheCountBadge();
+    refreshTileCacheStats();
   });
 }
 

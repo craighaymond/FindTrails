@@ -208,7 +208,8 @@ def test_api_timeout_and_error_formatting():
 def test_destructive_confirmations():
     for marker in [
         'confirm("Exit FindTrails?',
-        'confirm("Clear all cached Explore trails?',
+        'confirm("Clear all cached Explore trails and cached map tiles?',
+            'confirm("Clear all cached map tiles?',
         'confirm("Cancel all pending downloads',
         'confirm("Disconnect Strava?',
         "Discard unsaved GPX edits?",

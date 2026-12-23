@@ -101,7 +101,7 @@ if no checksum is published, FindTrails asks you to download manually.
 Dialogs behave like real dialogs (focus moves in, Tab stays inside,
 Escape closes, focus returns to the button that opened them). Trail lists
 are keyboard-operable: Tab to a row, use ↑/↓ to move between rows, and
-Enter/Space to select. If the map library (loaded from a CDN) can't load,
+Enter/Space to select. If the bundled map library can't load,
 the library, search, and downloads still work and the map area explains
 what happened instead of hanging. A brief server hiccup shows a
 "Reconnecting…" banner rather than declaring the app closed.
@@ -139,8 +139,15 @@ Licensed under the [MIT License](LICENSE).
 The map rendering engine (MapLibre GL JS, BSD-3-Clause) and map label
 fonts (Noto Sans, SIL OFL 1.1) are bundled with the app — see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — so the map works
-offline and no CDN code runs at startup. Basemap *tiles* (topo,
-satellite, streets) still come from online tile servers. MapLibre
+offline and no CDN code runs at startup. Basemap *tiles* still come
+from online tile servers, but tiles you actually view (topo, streets,
+terrain elevation, public lands) are cached locally — passively, as you
+browse, never pre-downloaded — so areas you have looked at keep their
+basemap offline. The cache honours each provider's cache headers
+(OpenStreetMap tiles are kept at least 7 days, per OSM tile policy),
+is capped (500 MB by default, adjustable in Settings), and can be
+cleared any time in Settings; satellite imagery (Esri) and weather
+radar are never stored, per their terms. MapLibre
 updates ship with tested FindTrails releases, never as runtime
 downloads: before cutting a release, check for a newer MapLibre and
 bump the bundled copy with `python tools/update_maplibre.py <version>`

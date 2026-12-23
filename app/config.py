@@ -33,6 +33,10 @@ class AppSettings(BaseModel):
     spatial_dedup_distance_m: float = Field(default=150.0, ge=10.0, le=5000.0)
     spatial_dedup_length_pct: float = Field(default=0.08, ge=0.01, le=0.5)
     max_prefetch_results: int = Field(default=250, ge=10, le=1000)
+    # Passive basemap tile cache (permitted sources only; Esri satellite
+    # and RainViewer radar are never persistently cached)
+    tile_cache_enabled: bool = True
+    tile_cache_max_mb: int = Field(default=500, ge=10, le=10240)
     brave_api_key: str = ""
     google_api_key: str = ""
     google_cx: str = ""

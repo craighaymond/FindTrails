@@ -62,6 +62,7 @@ from app.url_safety import (
 )
 from app.sources import get_source, list_sources
 from app.threading_pool import MAX_WORKERS, get_worker_pool, shutdown_worker_pool
+from app.tile_cache import TILE_SOURCES, tile_cache, validate_tile_coords
 from app.updater import apply_update, check_for_update
 from app.version import APP_VERSION
 from app.watcher import downloads_watcher
@@ -1826,7 +1827,48 @@ def api_clear_cache() -> dict[str, Any]:
 
     removed = clear_discovered_cache()
     _OSM_BBOX_CACHE.clear()
-    return {"cleared": removed}
+    # Tile cache is a location-history record; the same wipe covers it.
+    tiles = tile_cache.clear()
+    return {"cleared": removed, "tiles_cleared": tiles["tiles"],
+            "tile_bytes_cleared": tiles["bytes"]}
+
+
+@app.get("/api/tiles/stats")
+def api_tile_cache_stats() -> dict[str, Any]:
+    settings = load_settings()
+    return {**tile_cache.stats(), "enabled": settings.tile_cache_enabled,
+            "cap_mb": settings.tile_cache_max_mb,
+            "sources": sorted(TILE_SOURCES)}
+
+
+@app.delete("/api/tiles/cache")
+def api_clear_tile_cache() -> dict[str, Any]:
+    tiles = tile_cache.clear()
+    return {"tiles_cleared": tiles["tiles"], "tile_bytes_cleared": tiles["bytes"]}
+
+
+@app.get("/api/tiles/{source}/{z}/{x}/{y}.png")
+async def api_tile(source: str, z: int, x: int, y: int) -> Response:
+    """Passive tile proxy/cache for permitted sources only.
+
+    Esri satellite and RainViewer radar are not in TILE_SOURCES and are
+    never proxied or stored; the frontend loads them directly.
+    """
+    src = TILE_SOURCES.get(source)
+    if src is None or not validate_tile_coords(src, z, x, y):
+        raise HTTPException(status_code=400, detail="Unknown tile source or coordinates")
+    settings = load_settings()
+    status, body, ctype, state = await tile_cache.get_tile(
+        source, z, x, y,
+        enabled=settings.tile_cache_enabled,
+        cap_bytes=settings.tile_cache_max_mb * 1024 * 1024,
+    )
+    if status != 200:
+        raise HTTPException(status_code=status, detail="Tile unavailable")
+    return Response(content=body, media_type=ctype, headers={
+        "Cache-Control": "private, max-age=86400",
+        "X-FindTrails-Tile-Cache": state,
+    })
 
 
 @app.get("/api/discover/search")

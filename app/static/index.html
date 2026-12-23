@@ -633,6 +633,21 @@
                 <input type="number" min="1" max="50" id="set-dedup-len" />
               </div>
             </div>
+            <div class="form-row">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="set-tile-cache-enabled" checked />
+                Cache map tiles as I browse (topo/streets/terrain/public lands; satellite is never cached)
+              </label>
+              <div class="field">
+                <label for="set-tile-cache-max-mb">Tile Cache Size Limit (MB)</label>
+                <input type="number" min="10" max="10240" step="50" id="set-tile-cache-max-mb" />
+              </div>
+            </div>
+            <p class="muted small" style="margin:4px 0;">
+              Tiles you view are stored locally so browsed areas keep their basemap offline.
+              Nothing is pre-downloaded. Current cache: <span id="tile-cache-stats">…</span>
+              <button class="btn btn-ghost" id="btn-clear-tile-cache" type="button">Clear Tile Cache</button>
+            </p>
             <div class="settings-actions">
               <button class="btn btn-primary" id="btn-save-settings" type="button">Save Settings</button>
               <button class="btn" id="btn-rescan" type="button">Rescan Library Folder</button>
