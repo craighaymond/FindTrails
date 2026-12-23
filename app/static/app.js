@@ -408,10 +408,17 @@ async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLaye
       const daysHtml = (data.daily || [])
         .map((d, idx) => {
           const dayLbl = idx === 0 ? "Today" : d.date.slice(5);
+          const maxF = d.max_f != null ? `${d.max_f}°F` : "—";
+          const minF = d.min_f != null ? `${d.min_f}°F` : "—";
+          const maxCVal = d.max_c != null ? d.max_c : (d.max_f != null ? Math.round(((d.max_f - 32) * 5) / 9) : null);
+          const minCVal = d.min_c != null ? d.min_c : (d.min_f != null ? Math.round(((d.min_f - 32) * 5) / 9) : null);
+          const maxC = maxCVal != null ? `${maxCVal}°C` : "—";
+          const minC = minCVal != null ? `${minCVal}°C` : "—";
           return `
             <div class="weather-day">
               <span class="muted">${escapeHtml(dayLbl)}</span>
-              <span>${d.icon} ${d.max_f ?? "—"}°/${d.min_f ?? "—"}°</span>
+              <span>${d.icon} ${maxF}/${minF}</span>
+              <span class="muted" style="font-size:10px;">${maxC}/${minC}</span>
               <span class="muted">💧${d.precip_pct}%</span>
             </div>
           `;
@@ -1033,9 +1040,10 @@ function refreshTerrainAfterBasemapSwitch(map, terrainSourceId, chosenSourceId, 
   const nudge = () => {
     if (!map || !isTerrainActive()) return;
     try {
+      const activeSrc = map._activeDemSourceId || terrainSourceId;
       // Force MapLibre's 3D terrain Render-To-Texture drape cache to re-bake with the newly visible raster tiles
       map.setTerrain(null);
-      map.setTerrain({ source: terrainSourceId, exaggeration: 1.35 });
+      map.setTerrain({ source: activeSrc, exaggeration: 1.2 });
     } catch {}
     map.triggerRepaint();
   };
@@ -1190,6 +1198,75 @@ function syncTerrainHelpPosition() {
   card.classList.toggle("drawer-closed", drawer.classList.contains("hidden"));
 }
 
+let _terrainDemSeq = 0;
+
+function enable3DTerrainSafely(map, demSourceId, isTerrainActive, opts = {}) {
+  if (!map || !isTerrainActive()) return;
+  const exaggeration = opts.exaggeration ?? 1.2;
+  const suppressScan = opts.onBeforeMove || (() => {});
+
+  // Proven MapLibre GL JS v5 fix for high-elevation 3D terrain blackouts:
+  // 1) Wait for mercator projection to settle (idle),
+  // 2) Tilt to 55° FIRST (while still flat 2D) and wait for moveend,
+  // 3) Attach setTerrain() with a fresh raster-dem source ID so MapLibre's
+  //    terrain TileManager is created cleanly for the final tilted frustum
+  //    (never stuck at 0 renderable tiles from globe or mid-animation).
+  const attachFreshTerrain = () => {
+    if (!map || !isTerrainActive()) return;
+    const prevId = map._activeDemSourceId || demSourceId;
+    const freshId = `${demSourceId}-${++_terrainDemSeq}`;
+    try {
+      map.setTerrain(null);
+      if (prevId && map.getSource(prevId)) {
+        try { map.removeSource(prevId); } catch {}
+      }
+      map.addSource(freshId, {
+        type: "raster-dem",
+        tiles: ["https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"],
+        tileSize: 256,
+        maxzoom: 15,
+        encoding: "terrarium",
+      });
+      map._activeDemSourceId = freshId;
+      map.setTerrain({ source: freshId, exaggeration });
+      map.triggerRepaint();
+    } catch {}
+  };
+
+  const runTiltThenTerrain = () => {
+    if (!map || !isTerrainActive()) return;
+    const curZoom = map.getZoom();
+    if (curZoom >= 8 && map.getPitch() < 50) {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        attachFreshTerrain();
+      };
+      suppressScan();
+      map.once("moveend", finish);
+      map.easeTo({ pitch: 55, duration: 500 });
+      setTimeout(finish, 700);
+    } else {
+      attachFreshTerrain();
+      if (curZoom < 8 && opts.lowZoomToast) toast(opts.lowZoomToast);
+    }
+  };
+
+  if (opts.hadGlobe) {
+    let settled = false;
+    const onSettled = () => {
+      if (settled) return;
+      settled = true;
+      runTiltThenTerrain();
+    };
+    map.once("idle", onSettled);
+    setTimeout(onSettled, 350);
+  } else {
+    runTiltThenTerrain();
+  }
+}
+
 // 3D Terrain toggle
 document.getElementById("btn-terrain").addEventListener("click", (e) => {
   state.isTerrain3D = !state.isTerrain3D;
@@ -1207,29 +1284,10 @@ document.getElementById("btn-terrain").addEventListener("click", (e) => {
           try { state.map.setProjection({ type: "mercator" }); } catch {}
         }
         const attachMainTerrain = () => {
-          if (!state.map || !state.isTerrain3D) return;
-          state.map.setTerrain({ source: "terrain-dem", exaggeration: 1.35 });
-          const activeBasemap = state.currentBasemap || "topo";
-          const onDemReady = (ev) => {
-            if ((ev.sourceId === "terrain-dem" || ev.sourceId === activeBasemap) && ev.isSourceLoaded) {
-              state.map.resize();
-              state.map.triggerRepaint();
-            }
-          };
-          state.map.on("sourcedata", onDemReady);
-          setTimeout(() => {
-            if (state.map && state.isTerrain3D) {
-              state.map.off("sourcedata", onDemReady);
-              state.map.resize();
-              state.map.triggerRepaint();
-            }
-          }, 1500);
-          if (state.map.getZoom() >= 8) {
-            state.map.easeTo({ pitch: 58, zoom: state.map.getZoom() - 0.001, duration: 700 });
-          } else {
-            state.map.triggerRepaint();
-            toast("3D Terrain enabled! Zoom into a trail, then right-click + drag to rotate & tilt.");
-          }
+          enable3DTerrainSafely(state.map, "terrain-dem", () => state.isTerrain3D, {
+            hadGlobe,
+            lowZoomToast: "3D Terrain enabled! Zoom into a trail, then right-click + drag to rotate & tilt.",
+          });
         };
         if (hint) {
           hint.textContent = IS_MAC
@@ -4171,6 +4229,56 @@ async function runExploreScan(refresh = false) {
         `Explore: 0/${missingTiles.length} new tiles (${mergedByKey.size} cached trails)`
       );
 
+      const activeTileProgress = new Map(); // tile_key -> { done, total, lastSource, doneNames }
+
+      const updateStreamProgressUI = () => {
+        if (myToken !== exploreScanToken || signal.aborted) return;
+        let srcDone = 0;
+        let srcTotal = 0;
+        const recentLabels = [];
+        for (const p of activeTileProgress.values()) {
+          srcDone += p.done || 0;
+          srcTotal += p.total || 0;
+          if (p.lastSource) recentLabels.push(p.lastSource);
+        }
+        const shortSrc = (s) => (s === "OpenStreetMap" ? "OSM" : s);
+        const srcHint =
+          srcTotal > 0
+            ? ` • ${srcDone}/${srcTotal} sources${recentLabels.length ? ` (${shortSrc(recentLabels[recentLabels.length - 1])} ✓)` : ""}`
+            : "";
+        if (missingTiles.length === 1) {
+          const only = [...activeTileProgress.values()][0];
+          const doneList = only && only.doneNames.length
+            ? ` (${only.doneNames.map(shortSrc).join(", ")} ✓)`
+            : "";
+          badge.textContent = `⏳ Tile 1/1${only && only.total ? ` • ${only.done}/${only.total} sources${doneList}` : ""} • ${mergedByKey.size} trail(s) found...`;
+          bgTaskUpdate(
+            "explore",
+            `Explore: ${only && only.total ? `${only.done}/${only.total} sources` : "scanning"} (${mergedByKey.size} trails)`
+          );
+        } else {
+          badge.textContent = `⏳ Tiles ${doneCount}/${missingTiles.length}${srcHint} • ${mergedByKey.size} trail(s) found...`;
+          bgTaskUpdate(
+            "explore",
+            `Explore: ${doneCount}/${missingTiles.length} tiles${srcTotal > 0 ? ` (${srcDone}/${srcTotal} src)` : ""} • ${mergedByKey.size} trails`
+          );
+        }
+      };
+
+      const mergeChunkFeatures = (features) => {
+        let addedAny = false;
+        for (const f of features || []) {
+          const k = f.properties?.cache_key;
+          if (k && !mergedByKey.has(k)) addedAny = true;
+          if (k) mergedByKey.set(k, f);
+        }
+        if (addedAny) {
+          exploreFeatures = [...mergedByKey.values()];
+          renderExploreLayer();
+        }
+        return addedAny;
+      };
+
       const worker = async () => {
         while (true) {
           if (myToken !== exploreScanToken || signal.aborted) return;
@@ -4178,16 +4286,74 @@ async function runExploreScan(refresh = false) {
           if (idx >= missingTiles.length) return;
           const ch = missingTiles[idx];
           exploreActiveTiles.set(ch.tile_key, ch);
+          activeTileProgress.set(ch.tile_key, { done: 0, total: 0, lastSource: "", doneNames: [] });
           renderExploreActiveTiles();
-          let res;
           let wasThrottled = false;
           try {
-            res = await api(
-              `/api/explore/bbox?south=${ch.south.toFixed(5)}&north=${ch.north.toFixed(5)}&west=${ch.west.toFixed(5)}&east=${ch.east.toFixed(5)}&tile_key=${encodeURIComponent(ch.tile_key)}&refresh=${refresh}`,
-              { signal }
-            );
-            wasThrottled = Array.isArray(res?.throttled_sources) && res.throttled_sources.length > 0;
+            const url = `/api/explore/bbox/stream?south=${ch.south.toFixed(5)}&north=${ch.north.toFixed(5)}&west=${ch.west.toFixed(5)}&east=${ch.east.toFixed(5)}&tile_key=${encodeURIComponent(ch.tile_key)}&refresh=${refresh}`;
+            const resp = await fetch(url, { signal });
+            if (!resp.ok) {
+              throw new Error(`HTTP ${resp.status}`);
+            }
+            const reader = resp.body ? resp.body.getReader() : null;
+            if (!reader) {
+              throw new Error("Streaming not supported");
+            }
+            const decoder = new TextDecoder();
+            let buf = "";
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              if (myToken !== exploreScanToken || signal.aborted) {
+                try { reader.cancel(); } catch {}
+                return;
+              }
+              buf += decoder.decode(value, { stream: true });
+              let nlIdx;
+              while ((nlIdx = buf.indexOf("\n")) !== -1) {
+                const line = buf.slice(0, nlIdx).trim();
+                buf = buf.slice(nlIdx + 1);
+                if (!line) continue;
+                let evt;
+                try { evt = JSON.parse(line); } catch { continue; }
+                if (evt.event === "start") {
+                  const p = activeTileProgress.get(ch.tile_key);
+                  if (p) p.total = evt.total_sources || 0;
+                  updateStreamProgressUI();
+                } else if (evt.event === "source") {
+                  const p = activeTileProgress.get(ch.tile_key);
+                  if (p) {
+                    p.done = evt.done_sources || (p.done + 1);
+                    p.total = evt.total_sources || p.total;
+                    p.lastSource = evt.source || "";
+                    if (evt.source && !p.doneNames.includes(evt.source)) {
+                      p.doneNames.push(evt.source);
+                    }
+                  }
+                  if (evt.source) {
+                    aggSources[evt.source] = (aggSources[evt.source] || 0) + (evt.count || 0);
+                  }
+                  if (evt.throttled) {
+                    wasThrottled = true;
+                    throttledSet.add(evt.throttled);
+                  }
+                  mergeChunkFeatures(evt.geojson?.features);
+                  updateStreamProgressUI();
+                } else if (evt.event === "done") {
+                  if (evt.from_cache && evt.geojson?.features) {
+                    mergeChunkFeatures(evt.geojson.features);
+                  }
+                  for (const ts of evt.throttled_sources || []) {
+                    wasThrottled = true;
+                    throttledSet.add(ts);
+                  }
+                } else if (evt.event === "error") {
+                  throw new Error(evt.detail || "Explore stream error");
+                }
+              }
+            }
           } finally {
+            activeTileProgress.delete(ch.tile_key);
             if (wasThrottled && myToken === exploreScanToken && !signal.aborted) {
               exploreActiveTiles.set(ch.tile_key, { ...ch, _throttled: true });
               renderExploreActiveTiles();
@@ -4205,27 +4371,11 @@ async function runExploreScan(refresh = false) {
           }
           if (myToken !== exploreScanToken || signal.aborted) return;
           doneCount++;
-          for (const [k, cnt] of Object.entries(res.source_counts || {})) {
-            aggSources[k] = (aggSources[k] || 0) + (cnt || 0);
-          }
-          for (const ts of res.throttled_sources || []) {
-            throttledSet.add(ts);
-          }
-          let addedAny = false;
-          for (const f of res.geojson?.features || []) {
-            const k = f.properties?.cache_key;
-            if (k && !mergedByKey.has(k)) addedAny = true;
-            if (k) mergedByKey.set(k, f);
-          }
-          if (addedAny || doneCount === missingTiles.length) {
+          if (doneCount === missingTiles.length) {
             exploreFeatures = [...mergedByKey.values()];
             renderExploreLayer();
           }
-          badge.textContent = `⏳ Scanned ${doneCount}/${missingTiles.length} new tile(s) • ${mergedByKey.size} trail(s) found...`;
-          bgTaskUpdate(
-            "explore",
-            `Explore: ${doneCount}/${missingTiles.length} tiles (${mergedByKey.size} trails found)`
-          );
+          updateStreamProgressUI();
         }
       };
 
@@ -4897,32 +5047,10 @@ document.getElementById("btn-explore-terrain").addEventListener("click", (e) => 
         try { exploreMap.setProjection({ type: "mercator" }); } catch {}
       }
       const attachExploreTerrain = () => {
-        if (!exploreMap || !exploreIsTerrain) return;
-        exploreMap.setTerrain({ source: "explore-terrain-dem", exaggeration: 1.35 });
-        const activeExploreBtn = document.querySelector("#explore-basemap-switcher .map-btn.active");
-        const activeExploreBasemap = activeExploreBtn?.dataset?.layer || "topo";
-        const onDemReady = (ev) => {
-          if ((ev.sourceId === "explore-terrain-dem" || ev.sourceId === activeExploreBasemap) && ev.isSourceLoaded) {
-            exploreMap.resize();
-            exploreMap.triggerRepaint();
-          }
-        };
-        exploreMap.on("sourcedata", onDemReady);
-        setTimeout(() => {
-          if (exploreMap && exploreIsTerrain) {
-            exploreMap.off("sourcedata", onDemReady);
-            exploreMap.resize();
-            exploreMap.triggerRepaint();
-          }
-        }, 1500);
-        const targetPitch = exploreMap.getZoom() >= 8 ? Math.max(58, exploreMap.getPitch()) : exploreMap.getPitch();
-        exploreSuppressNextAutoScan = true;
-        exploreMap.easeTo({
-          pitch: targetPitch,
-          zoom: Math.max(2, exploreMap.getZoom() - 0.002),
-          duration: 650,
+        enable3DTerrainSafely(exploreMap, "explore-terrain-dem", () => exploreIsTerrain, {
+          hadGlobe,
+          onBeforeMove: () => { exploreSuppressNextAutoScan = true; },
         });
-        exploreMap.triggerRepaint();
       };
       if (hadGlobe) {
         requestAnimationFrame(() => requestAnimationFrame(attachExploreTerrain));
@@ -5904,8 +6032,10 @@ function setEditorView(viewKey) {
   editorMap.setLayoutProperty("ed-topo", "visibility", isSat ? "none" : "visible");
   editorMap.setLayoutProperty("ed-sat", "visibility", isSat ? "visible" : "none");
   if (is3D) {
-    editorMap.setTerrain({ source: "ed-terrain-dem", exaggeration: 1.35 });
-    editorMap.easeTo({ pitch: 58, duration: 600 });
+    enable3DTerrainSafely(editorMap, "ed-terrain-dem", () => {
+      const activeBtn = document.querySelector("#editor-view-switcher .map-btn.active");
+      return Boolean(activeBtn && activeBtn.dataset.view && activeBtn.dataset.view.startsWith("3d"));
+    });
   } else {
     editorMap.setTerrain(null);
     editorMap.easeTo({ pitch: 0, bearing: 0, duration: 450 });

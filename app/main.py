@@ -467,6 +467,8 @@ async def api_weather(lat: float = Query(...), lon: float = Query(...)) -> dict[
                     "icon": icon,
                     "max_f": round(float(maxs[i])) if i < len(maxs) and maxs[i] is not None else None,
                     "min_f": round(float(mins[i])) if i < len(mins) and mins[i] is not None else None,
+                    "max_c": round((float(maxs[i]) - 32.0) * 5.0 / 9.0) if i < len(maxs) and maxs[i] is not None else None,
+                    "min_c": round((float(mins[i]) - 32.0) * 5.0 / 9.0) if i < len(mins) and mins[i] is not None else None,
                     "precip_pct": int(precips[i]) if i < len(precips) and precips[i] is not None else 0,
                 }
             )
@@ -1261,6 +1263,36 @@ async def api_explore_bbox(
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Explore scan failed: {exc}")
+
+
+@app.get("/api/explore/bbox/stream")
+async def api_explore_bbox_stream(
+    south: float = Query(...),
+    north: float = Query(...),
+    west: float = Query(...),
+    east: float = Query(...),
+    refresh: bool = Query(default=False),
+    tile_key: str | None = Query(default=None),
+):
+    from fastapi.responses import StreamingResponse
+    from app.explore import stream_explore_bbox
+
+    async def _ndjson_gen():
+        try:
+            async for evt in stream_explore_bbox(
+                south, north, west, east, refresh=refresh, tile_key=tile_key
+            ):
+                yield json.dumps(evt, separators=(",", ":")) + "\n"
+        except ValueError as exc:
+            yield json.dumps({"event": "error", "detail": str(exc)}) + "\n"
+        except Exception as exc:
+            yield json.dumps({"event": "error", "detail": f"Explore scan failed: {exc}"}) + "\n"
+
+    return StreamingResponse(
+        _ndjson_gen(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/api/explore/cached")

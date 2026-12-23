@@ -882,6 +882,57 @@ async def explore_bbox(
     country, state = reverse_geocode_offline(mid_lat, mid_lon)
 
     client = get_async_client()
+    tasks = _build_explore_tasks(client, south, north, west, east, country, state)
+    results = await asyncio.gather(*(t[1] for t in tasks), return_exceptions=True)
+
+    all_records: list[dict[str, Any]] = []
+    source_counts: dict[str, int] = {}
+    throttled_sources: list[str] = []
+    osm_ok = False
+    any_succeeded = False
+    for (label, _), res in zip(tasks, results):
+        if isinstance(res, _SourceThrottledError):
+            source_counts[label] = 0
+            throttled_sources.append(f"{label} ({res.status_code})")
+            continue
+        if isinstance(res, Exception):
+            source_counts[label] = 0
+            continue
+        any_succeeded = True
+        if label == "OpenStreetMap":
+            osm_ok = True
+        source_counts[label] = len(res)
+        all_records.extend(res)
+
+    newly_cached = upsert_discovered_trails(all_records)
+    # Only cache tile as scanned when OpenStreetMap succeeded so throttled OSM scans
+    # don't permanently lock missing trails into the tile cache.
+    if tile_key and osm_ok and any_succeeded:
+        mark_tile_scanned(tile_key, south, north, west, east, len(all_records))
+    rows = query_discovered_in_bbox(south, north, west, east, limit=600)
+    saved_keys = get_all_existing_source_keys()
+    gj = _rows_to_geojson(rows, saved_keys, bbox=(south, north, west, east))
+
+    return {
+        "count": len(gj["features"]),
+        "from_cache": False,
+        "newly_cached": newly_cached,
+        "source_counts": source_counts,
+        "throttled_sources": throttled_sources,
+        "tile_key": tile_key,
+        "geojson": gj,
+    }
+
+
+def _build_explore_tasks(
+    client: Any,
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    country: str,
+    state: str,
+) -> list[tuple[str, Any]]:
     tasks: list[tuple[str, Any]] = [
         ("OpenStreetMap", _scan_osm_bbox(client, south, north, west, east, country, state)),
     ]
@@ -963,42 +1014,170 @@ async def explore_bbox(
                 ),
             ]
         )
-    results = await asyncio.gather(*(t[1] for t in tasks), return_exceptions=True)
+    return tasks
 
-    all_records: list[dict[str, Any]] = []
+
+def _raw_records_to_geojson(
+    records: list[dict[str, Any]],
+    saved_keys: set[str],
+) -> dict[str, Any]:
+    normalized: list[dict[str, Any]] = []
+    for r in records:
+        geom = r.get("geojson")
+        if isinstance(geom, str):
+            try:
+                geom = json.loads(geom)
+            except Exception:
+                continue
+        acts = r.get("activities")
+        if isinstance(acts, str):
+            try:
+                acts = json.loads(acts)
+            except Exception:
+                acts = ["Hiking"]
+        normalized.append({**r, "geojson": geom, "activities": acts})
+    return _rows_to_geojson(normalized, saved_keys, bbox=None)
+
+
+async def stream_explore_bbox(
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    refresh: bool = False,
+    tile_key: str | None = None,
+):
+    """
+    Async generator that streams per-source results for a single Explore tile as each
+    GIS source (OpenStreetMap, USFS, NPS, USGS, BLM) finishes, so trails appear on the
+    map immediately instead of waiting for the slowest source on the tile.
+    """
+    lat_span = abs(north - south)
+    lon_span = abs(east - west)
+    if lat_span > MAX_BBOX_SPAN_DEG or lon_span > MAX_BBOX_SPAN_DEG:
+        raise ValueError(
+            "Selected area is too large. Zoom in closer (to roughly a 15–20 km window) before exploring."
+        )
+
+    if not refresh and tile_key:
+        if tile_key in get_fresh_scanned_tiles([tile_key], ttl_days=TILE_CACHE_TTL_DAYS):
+            cached = query_discovered_in_bbox(south, north, west, east, limit=600)
+            saved_keys = get_all_existing_source_keys()
+            gj = _rows_to_geojson(cached, saved_keys, bbox=(south, north, west, east))
+            yield {
+                "event": "done",
+                "count": len(gj["features"]),
+                "from_cache": True,
+                "newly_cached": 0,
+                "source_counts": {},
+                "throttled_sources": [],
+                "tile_key": tile_key,
+                "geojson": gj,
+            }
+            return
+
+    mid_lat = (south + north) / 2.0
+    mid_lon = (west + east) / 2.0
+    country, state = reverse_geocode_offline(mid_lat, mid_lon)
+
+    client = get_async_client()
+    raw_tasks = _build_explore_tasks(client, south, north, west, east, country, state)
+    labels = [lbl for lbl, _ in raw_tasks]
+    total_sources = len(raw_tasks)
+    saved_keys = get_all_existing_source_keys()
+
+    yield {
+        "event": "start",
+        "tile_key": tile_key,
+        "sources": labels,
+        "total_sources": total_sources,
+    }
+
+    async def _run_labeled(label: str, coro: Any) -> tuple[str, Any]:
+        try:
+            res = await coro
+            return label, res
+        except Exception as exc:
+            return label, exc
+
+    running = [asyncio.create_task(_run_labeled(lbl, coro)) for lbl, coro in raw_tasks]
+
     source_counts: dict[str, int] = {}
     throttled_sources: list[str] = []
     osm_ok = False
     any_succeeded = False
-    for (label, _), res in zip(tasks, results):
-        if isinstance(res, _SourceThrottledError):
-            source_counts[label] = 0
-            throttled_sources.append(f"{label} ({res.status_code})")
-            continue
-        if isinstance(res, Exception):
-            source_counts[label] = 0
-            continue
-        any_succeeded = True
-        if label == "OpenStreetMap":
-            osm_ok = True
-        source_counts[label] = len(res)
-        all_records.extend(res)
+    total_records = 0
+    newly_cached = 0
+    done_sources = 0
 
-    newly_cached = upsert_discovered_trails(all_records)
-    # Only cache tile as scanned when OpenStreetMap succeeded so throttled OSM scans
-    # don't permanently lock missing trails into the tile cache.
+    try:
+        for fut in asyncio.as_completed(running):
+            label, res = await fut
+            done_sources += 1
+            if isinstance(res, _SourceThrottledError):
+                source_counts[label] = 0
+                t_str = f"{label} ({res.status_code})"
+                throttled_sources.append(t_str)
+                yield {
+                    "event": "source",
+                    "tile_key": tile_key,
+                    "source": label,
+                    "done_sources": done_sources,
+                    "total_sources": total_sources,
+                    "count": 0,
+                    "throttled": t_str,
+                    "geojson": {"type": "FeatureCollection", "features": []},
+                }
+                continue
+            if isinstance(res, Exception):
+                source_counts[label] = 0
+                yield {
+                    "event": "source",
+                    "tile_key": tile_key,
+                    "source": label,
+                    "done_sources": done_sources,
+                    "total_sources": total_sources,
+                    "count": 0,
+                    "throttled": None,
+                    "geojson": {"type": "FeatureCollection", "features": []},
+                }
+                continue
+
+            any_succeeded = True
+            if label == "OpenStreetMap":
+                osm_ok = True
+            source_counts[label] = len(res)
+            total_records += len(res)
+            if res:
+                newly_cached += upsert_discovered_trails(res)
+                gj = _raw_records_to_geojson(res, saved_keys)
+            else:
+                gj = {"type": "FeatureCollection", "features": []}
+
+            yield {
+                "event": "source",
+                "tile_key": tile_key,
+                "source": label,
+                "done_sources": done_sources,
+                "total_sources": total_sources,
+                "count": len(res),
+                "throttled": None,
+                "geojson": gj,
+            }
+    except BaseException:
+        for t in running:
+            if not t.done():
+                t.cancel()
+        raise
+
     if tile_key and osm_ok and any_succeeded:
-        mark_tile_scanned(tile_key, south, north, west, east, len(all_records))
-    rows = query_discovered_in_bbox(south, north, west, east, limit=600)
-    saved_keys = get_all_existing_source_keys()
-    gj = _rows_to_geojson(rows, saved_keys, bbox=(south, north, west, east))
+        mark_tile_scanned(tile_key, south, north, west, east, total_records)
 
-    return {
-        "count": len(gj["features"]),
+    yield {
+        "event": "done",
+        "tile_key": tile_key,
         "from_cache": False,
         "newly_cached": newly_cached,
         "source_counts": source_counts,
         "throttled_sources": throttled_sources,
-        "tile_key": tile_key,
-        "geojson": gj,
     }
