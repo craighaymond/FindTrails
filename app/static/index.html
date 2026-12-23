@@ -6,7 +6,7 @@
   <title>FindTrails</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2" />
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=1.0.14" />
+  <link rel="stylesheet" href="/static/styles.css?v=1.0.15" />
 </head>
 <body>
   <header class="topbar">
@@ -497,80 +497,6 @@
     <!-- TAB 3: SETTINGS & WATCHER -->
     <section id="tab-settings" class="tab-panel">
       <div class="settings-grid">
-        <div class="card">
-          <h3>Library &amp; Downloads Auto-Import</h3>
-          <p class="muted small">
-            Turn on Downloads Auto-Import to automatically organize GPX files you download in your browser
-            (e.g., from AllTrails, Gaia GPS, Komoot, or Wikiloc) into <code>Country / State</code> folders.
-          </p>
-          <div class="form-stack">
-            <div class="field">
-              <label for="set-trails-dir">Trails Library Folder</label>
-              <input type="text" id="set-trails-dir" />
-            </div>
-            <label class="checkbox-inline">
-              <input type="checkbox" id="set-watch-enabled" />
-              Enable automatic import from Downloads folder
-            </label>
-            <div class="field">
-              <label for="set-watch-dir">Watched Folder (Browser Downloads)</label>
-              <input type="text" id="set-watch-dir" />
-            </div>
-            <div class="field">
-              <label for="set-export-fmt">Preferred Export Format (Sticky)</label>
-              <select id="set-export-fmt">
-                <option value="gpx">GPX (.gpx) — Garmin Fenix &amp; Universal</option>
-                <option value="kml">KML (.kml) — Google Earth &amp; CalTopo</option>
-                <option value="geojson">GeoJSON (.geojson) — GIS &amp; Web Maps</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="set-watch-action">When a new trail file appears in Watched Folder</label>
-              <select id="set-watch-action">
-                <option value="copy">Copy into Trails Library (keep original in Downloads)</option>
-                <option value="move">Move into Trails Library (clean up Downloads)</option>
-              </select>
-            </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <h3>Download Pacing &amp; Deduplication</h3>
-          <div class="form-stack">
-            <div class="form-row">
-              <div class="field">
-                <label for="set-min-delay">Min Pause Between Downloads (sec)</label>
-                <input type="number" step="0.5" min="0.5" max="60" id="set-min-delay" />
-              </div>
-              <div class="field">
-                <label for="set-max-delay">Max Pause Between Downloads (sec)</label>
-                <input type="number" step="0.5" min="1" max="120" id="set-max-delay" />
-              </div>
-            </div>
-            <div class="field">
-              <label for="set-max-prefetch">Default Max Pre-fetch Results</label>
-              <input type="number" min="10" max="1000" id="set-max-prefetch" />
-            </div>
-            <div class="form-row">
-              <div class="field">
-                <label for="set-dedup-dist">Spatial Dedup Proximity (meters)</label>
-                <input type="number" min="10" max="5000" id="set-dedup-dist" />
-              </div>
-              <div class="field">
-                <label for="set-dedup-len">Length Tolerance (%)</label>
-                <input type="number" min="1" max="50" id="set-dedup-len" />
-              </div>
-            </div>
-            <div class="settings-actions">
-              <button class="btn btn-primary" id="btn-save-settings" type="button">Save Settings</button>
-              <button class="btn" id="btn-rescan" type="button">Rescan Library Folder</button>
-              <button class="btn" id="btn-check-gpx-health" type="button" title="Run a low-priority GPX error & spike check on all trails in your library">🩺 Check GPX Health</button>
-              <button class="btn" id="btn-check-update" type="button">⬆ Check for Updates (<span id="app-version-label">v1.0.14</span>)</button>
-              <button class="btn btn-danger" id="btn-clear-cache" type="button" title="Clear all cached Explore trails (does not delete your saved My Trails GPX files)">Clear Cached Trails (<span id="cache-count">0</span>)</button>
-            </div>
-          </div>
-        </div>
-
         <div class="card settings-full">
           <h3>
             Estimated Trail Time Paces
@@ -609,6 +535,80 @@
             </div>
           </div>
           <div id="recorded-paces-info" class="muted small hidden" style="margin-top:10px;padding:8px 10px;background:rgba(11,17,22,0.75);border:1px solid var(--border);border-radius:7px;line-height:1.5;"></div>
+        </div>
+
+        <div class="card">
+          <h3>Library &amp; Downloads Auto-Import</h3>
+          <p class="muted small">
+            Turn on Downloads Auto-Import to automatically organize GPX files you download in your browser
+            (e.g., from AllTrails, Gaia GPS, Komoot, or Wikiloc) into <code>Country / State</code> folders.
+          </p>
+          <div class="form-stack">
+            <div class="field">
+              <label for="set-trails-dir">Trails Library Folder</label>
+              <input type="text" id="set-trails-dir" />
+            </div>
+            <label class="checkbox-inline">
+              <input type="checkbox" id="set-watch-enabled" />
+              Enable automatic import from Downloads folder
+            </label>
+            <div class="field">
+              <label for="set-watch-dir">Watched Folder (Browser Downloads)</label>
+              <input type="text" id="set-watch-dir" />
+            </div>
+            <div class="field">
+              <label for="set-export-fmt">Preferred Export Format (Sticky)</label>
+              <select id="set-export-fmt">
+                <option value="gpx">GPX (.gpx) — Garmin Fenix &amp; Universal</option>
+                <option value="kml">KML (.kml) — Google Earth &amp; CalTopo</option>
+                <option value="geojson">GeoJSON (.geojson) — GIS &amp; Web Maps</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="set-watch-action">When a new trail file appears in Watched Folder</label>
+              <select id="set-watch-action">
+                <option value="copy">Copy into Trails Library (keep original in Downloads)</option>
+                <option value="move">Move into Trails Library (clean up Downloads)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Download Throttling &amp; Deduplication</h3>
+          <div class="form-stack">
+            <div class="form-row">
+              <div class="field">
+                <label for="set-min-delay">Min Pause Between Downloads (sec)</label>
+                <input type="number" step="0.5" min="0.5" max="60" id="set-min-delay" />
+              </div>
+              <div class="field">
+                <label for="set-max-delay">Max Pause Between Downloads (sec)</label>
+                <input type="number" step="0.5" min="1" max="120" id="set-max-delay" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="set-max-prefetch">Default Max Pre-fetch Results</label>
+              <input type="number" min="10" max="1000" id="set-max-prefetch" />
+            </div>
+            <div class="form-row">
+              <div class="field">
+                <label for="set-dedup-dist">Spatial Dedup Proximity (meters)</label>
+                <input type="number" min="10" max="5000" id="set-dedup-dist" />
+              </div>
+              <div class="field">
+                <label for="set-dedup-len">Length Tolerance (%)</label>
+                <input type="number" min="1" max="50" id="set-dedup-len" />
+              </div>
+            </div>
+            <div class="settings-actions">
+              <button class="btn btn-primary" id="btn-save-settings" type="button">Save Settings</button>
+              <button class="btn" id="btn-rescan" type="button">Rescan Library Folder</button>
+              <button class="btn" id="btn-check-gpx-health" type="button" title="Run a low-priority GPX error & spike check on all trails in your library">🩺 Check GPX Health</button>
+              <button class="btn" id="btn-check-update" type="button">⬆ Check for Updates (<span id="app-version-label">v1.0.15</span>)</button>
+              <button class="btn btn-danger" id="btn-clear-cache" type="button" title="Clear all cached Explore trails (does not delete your saved My Trails GPX files)">Clear Cached Trails (<span id="cache-count">0</span>)</button>
+            </div>
+          </div>
         </div>
 
         <div class="card settings-full">
@@ -994,7 +994,7 @@
     </div>
   </div>
 
-  <div id="version-corner-badge" class="version-corner-badge">FindTrails v1.0.14</div>
+  <div id="version-corner-badge" class="version-corner-badge">FindTrails v1.0.15</div>
 
   <!-- MAP RIGHT-CLICK CONTEXT MENU -->
   <div id="map-context-menu" class="map-context-menu hidden" role="menu">
@@ -1061,6 +1061,7 @@
           <button class="btn btn-sm btn-ghost" id="btn-close-attention" type="button">✕</button>
         </div>
       </div>
+      <div id="attention-status-banner" class="hidden" style="margin:6px 0 8px;padding:8px 11px;border-radius:7px;font-size:12.5px;border:1px solid rgba(34,197,94,0.4);background:rgba(34,197,94,0.12);color:#bbf7d0;"></div>
       <div id="attention-list" class="attention-list">
         <div class="empty-state small">All GPX files look healthy!</div>
       </div>
@@ -1080,6 +1081,6 @@
   </div>
 
   <script src="https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.js"></script>
-  <script src="/static/app.js?v=1.0.14"></script>
+  <script src="/static/app.js?v=1.0.15"></script>
 </body>
 </html>

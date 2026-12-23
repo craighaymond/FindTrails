@@ -6814,23 +6814,58 @@ async function pollGpxHealth() {
   } catch {}
 }
 
+function _setAttentionBanner(msg, level = "ok") {
+  const el = document.getElementById("attention-status-banner");
+  if (!el) return;
+  if (!msg) {
+    el.classList.add("hidden");
+    el.textContent = "";
+    return;
+  }
+  const styles = {
+    ok: { border: "rgba(34,197,94,0.45)", bg: "rgba(34,197,94,0.12)", color: "#bbf7d0" },
+    warn: { border: "rgba(251,191,36,0.5)", bg: "rgba(251,191,36,0.13)", color: "#fde68a" },
+    err: { border: "rgba(239,68,68,0.5)", bg: "rgba(239,68,68,0.14)", color: "#fecaca" },
+  };
+  const st = styles[level] || styles.ok;
+  el.style.borderColor = st.border;
+  el.style.background = st.bg;
+  el.style.color = st.color;
+  el.textContent = msg;
+  el.classList.remove("hidden");
+}
+
 window.autofixGpxHealth = async (trailId) => {
+  const target = gpxHealthIssues.find((x) => x.trail_id === trailId);
+  const name = target ? target.name : `Trail #${trailId}`;
+  _setAttentionBanner(`⏳ Running Auto-Fix on "${name}"...`, "warn");
   try {
     const res = await api(`/api/health/gpx/${trailId}/autofix`, { method: "POST" });
     const summary = (res.changes || []).join(", ") || "re-checked";
-    toast(`Auto-fix complete (${summary})`, res.status === "ok" ? "ok" : "warn");
+    const ok = res.status === "ok";
+    const msg = ok
+      ? `✓ Auto-fixed "${name}": ${summary} — trail is now healthy!`
+      : `⚠ Auto-fix on "${name}" (${summary}) — some issues still remain.`;
+    _setAttentionBanner(msg, ok ? "ok" : "warn");
+    toast(msg, ok ? "ok" : "warn");
     await pollGpxHealth();
     refreshLibrary();
   } catch (err) {
-    toast(`Auto-fix failed: ${err.message}`, "err");
+    const msg = `✕ Auto-fix failed for "${name}": ${err.message}`;
+    _setAttentionBanner(msg, "err");
+    toast(msg, "err");
   }
 };
 
 window.dismissGpxHealth = async (trailId) => {
+  const target = gpxHealthIssues.find((x) => x.trail_id === trailId);
+  const name = target ? target.name : `Trail #${trailId}`;
   try {
     await api(`/api/health/gpx/${trailId}/dismiss`, { method: "POST" });
+    _setAttentionBanner(`Dismissed warning for "${name}".`, "ok");
     await pollGpxHealth();
   } catch (err) {
+    _setAttentionBanner(`Dismiss failed: ${err.message}`, "err");
     toast(`Dismiss failed: ${err.message}`, "err");
   }
 };
@@ -6859,6 +6894,7 @@ window.deleteFromAttention = (trailId) => {
 const _btnOpenAttention = document.getElementById("btn-open-attention");
 if (_btnOpenAttention) {
   _btnOpenAttention.addEventListener("click", () => {
+    _setAttentionBanner("");
     document.getElementById("attention-modal").classList.remove("hidden");
     renderAttentionModal();
     pollGpxHealth();
@@ -6878,11 +6914,18 @@ if (_attModal) {
 }
 const _triggerHealthScan = async () => {
   try {
+    _setAttentionBanner("⏳ Running low-priority GPX health check on all trails...", "warn");
     await api("/api/health/gpx/scan?force_all=true", { method: "POST" });
     toast("Running low-priority GPX health check in background...");
-    setTimeout(pollGpxHealth, 2500);
+    setTimeout(async () => {
+      await pollGpxHealth();
+      if (!gpxHealthIssues.length) {
+        _setAttentionBanner("✓ Re-check complete — all GPX files look healthy!", "ok");
+      }
+    }, 2500);
     setTimeout(pollGpxHealth, 7000);
   } catch (err) {
+    _setAttentionBanner(`Health check failed: ${err.message}`, "err");
     toast(`Health check failed: ${err.message}`, "err");
   }
 };

@@ -1335,7 +1335,7 @@ input:focus, select:focus {
 /* TAB 3: SETTINGS */
 .settings-grid {
   width: 100%;
-  max-width: 960px;
+  max-width: 1120px;
   margin: 0 auto;
   padding: 18px 20px 36px;
   overflow-y: auto;
@@ -1413,7 +1413,7 @@ input:focus, select:focus {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  z-index: 999;
+  z-index: 2500;
 }
 
 .toast {
