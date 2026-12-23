@@ -47,6 +47,108 @@ function escapeHtml(s) {
     .replaceAll('"', "&quot;");
 }
 
+/* ==================== MOVABLE BACKGROUND ACTIVITY WINDOW ==================== */
+const bgTasks = new Map();
+
+function _renderBgActivityWindow() {
+  const win = document.getElementById("bg-activity-window");
+  const list = document.getElementById("bg-activity-list");
+  const heading = document.getElementById("bg-activity-heading");
+  if (!win || !list) return;
+  if (bgTasks.size === 0) {
+    win.classList.add("hidden");
+    return;
+  }
+  if (heading) {
+    heading.textContent =
+      bgTasks.size === 1 ? "Working in Background" : `Working in Background (${bgTasks.size})`;
+  }
+  list.innerHTML = [...bgTasks.values()]
+    .map((label) => `<div class="bg-activity-item"><span class="bg-activity-dot"></span><span>${escapeHtml(label)}</span></div>`)
+    .join("");
+  win.classList.remove("hidden");
+}
+
+function bgTaskStart(id, label) {
+  bgTasks.set(id, label);
+  _renderBgActivityWindow();
+}
+
+function bgTaskUpdate(id, label) {
+  if (!bgTasks.has(id)) return;
+  bgTasks.set(id, label);
+  _renderBgActivityWindow();
+}
+
+function bgTaskEnd(id) {
+  if (bgTasks.delete(id)) {
+    _renderBgActivityWindow();
+  }
+}
+
+function initDraggableBgWindow() {
+  const win = document.getElementById("bg-activity-window");
+  const header = document.getElementById("bg-activity-header");
+  if (!win || !header) return;
+  let dragging = false;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  const startDrag = (clientX, clientY) => {
+    const rect = win.getBoundingClientRect();
+    dragging = true;
+    offsetX = clientX - rect.left;
+    offsetY = clientY - rect.top;
+    win.style.left = `${rect.left}px`;
+    win.style.top = `${rect.top}px`;
+    win.style.right = "auto";
+    win.style.bottom = "auto";
+  };
+
+  const moveDrag = (clientX, clientY) => {
+    if (!dragging) return;
+    const maxL = Math.max(8, window.innerWidth - win.offsetWidth - 8);
+    const maxT = Math.max(8, window.innerHeight - win.offsetHeight - 8);
+    const left = Math.max(8, Math.min(maxL, clientX - offsetX));
+    const top = Math.max(8, Math.min(maxT, clientY - offsetY));
+    win.style.left = `${left}px`;
+    win.style.top = `${top}px`;
+  };
+
+  const endDrag = () => {
+    dragging = false;
+  };
+
+  header.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    startDrag(e.clientX, e.clientY);
+  });
+  window.addEventListener("mousemove", (e) => moveDrag(e.clientX, e.clientY));
+  window.addEventListener("mouseup", endDrag);
+
+  header.addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.touches && e.touches.length === 1) {
+        e.preventDefault();
+        startDrag(e.touches[0].clientX, e.touches[0].clientY);
+      }
+    },
+    { passive: false }
+  );
+  window.addEventListener(
+    "touchmove",
+    (e) => {
+      if (dragging && e.touches && e.touches.length === 1) {
+        moveDrag(e.touches[0].clientX, e.touches[0].clientY);
+      }
+    },
+    { passive: true }
+  );
+  window.addEventListener("touchend", endDrag);
+}
+
 const PUBLIC_LANDS_TILE_URL =
   "https://gis.blm.gov/arcgis/rest/services/lands/BLM_Natl_SMA_Cached_with_PriUnk/MapServer/tile/{z}/{y}/{x}";
 
@@ -203,6 +305,7 @@ async function syncCampWaterOverlay(targetMap, loaded, enabled, sourceId, circle
   }
   const origLabel = btn ? btn.textContent : null;
   if (btn) btn.textContent = "⏳ Camp & Water";
+  bgTaskStart("camp-water", "Loading campsites & water sources...");
   try {
     const res = await api(
       `/api/pois/bbox?south=${s.toFixed(5)}&north=${n.toFixed(5)}&west=${w.toFixed(5)}&east=${e.toFixed(5)}`
@@ -222,6 +325,7 @@ async function syncCampWaterOverlay(targetMap, loaded, enabled, sourceId, circle
   } catch (err) {
     toast(`Camp & Water unavailable: ${err.message || "network error"}`, "err");
   } finally {
+    bgTaskEnd("camp-water");
     if (btn && origLabel) btn.textContent = origLabel;
   }
 }
@@ -248,6 +352,7 @@ async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLaye
   }
 
   const c = targetMap.getCenter();
+  bgTaskStart("weather", "Loading live storm radar & forecast...");
   try {
     const data = await api(`/api/weather?lat=${c.lat.toFixed(4)}&lon=${c.lng.toFixed(4)}`);
 
@@ -322,6 +427,8 @@ async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLaye
       card.innerHTML = `<div class="muted small">⚠ Weather unavailable (${escapeHtml(err.message || "network error")}).</div>`;
       card.classList.remove("hidden");
     }
+  } finally {
+    bgTaskEnd("weather");
   }
 }
 
@@ -1726,6 +1833,7 @@ document.getElementById("btn-enrich-all").addEventListener("click", async (e) =>
   const btn = e.target;
   btn.disabled = true;
   btn.textContent = "Enriching...";
+  bgTaskStart("enrich", "Enriching trail elevation profiles (DEM)...");
   try {
     const res = await api("/api/library/enrich", { method: "POST" });
     const c = res.counts;
@@ -1734,6 +1842,7 @@ document.getElementById("btn-enrich-all").addEventListener("click", async (e) =>
   } catch (err) {
     toast(`Enrich failed: ${err.message}`, "err");
   } finally {
+    bgTaskEnd("enrich");
     btn.disabled = false;
     btn.textContent = "Enrich Elev";
   }
@@ -2402,6 +2511,7 @@ async function runPrefetch() {
   const btn = document.getElementById("btn-prefetch");
   btn.disabled = true;
   btn.textContent = "Searching...";
+  bgTaskStart("search", `Searching trail sources for "${query}"...`);
   document.getElementById("results-tbody").innerHTML =
     `<tr><td colspan="7" class="empty-cell">Searching trail sources...</td></tr>`;
 
@@ -2424,6 +2534,7 @@ async function runPrefetch() {
     document.getElementById("results-tbody").innerHTML =
       `<tr><td colspan="7" class="empty-cell">Search failed: ${escapeHtml(err.message)}</td></tr>`;
   } finally {
+    bgTaskEnd("search");
     btn.disabled = false;
     btn.textContent = "Search Trails";
   }
@@ -2534,6 +2645,12 @@ function renderQueueStatus(q) {
   const c = q.counts;
   const done = c.imported + c.duplicates + c.failed + c.cancelled;
   const pct = c.total ? Math.round((done / c.total) * 100) : 0;
+  const bgActiveDl = (c.pending || 0) + (c.downloading || 0);
+  if (bgActiveDl > 0 && !q.paused) {
+    bgTaskStart("downloads", `Downloading trails (${done}/${c.total} done)...`);
+  } else {
+    bgTaskEnd("downloads");
+  }
 
   document.getElementById("queue-progress").style.width = `${pct}%`;
   document.getElementById("queue-stats").innerHTML = `
@@ -3165,6 +3282,10 @@ async function runExploreScan(refresh = false) {
     chunks.length > 1
       ? `⏳ Scanning region in ${chunks.length} chunks (center outward)...`
       : "⏳ Querying OSM, USFS, NPS, USGS & BLM...";
+  bgTaskStart(
+    "explore",
+    chunks.length > 1 ? `Explore: scanning chunk 1/${chunks.length}...` : "Explore: scanning 5 GIS trail sources..."
+  );
 
   const mergedByKey = new Map();
   let allFromCache = true;
@@ -3175,7 +3296,9 @@ async function runExploreScan(refresh = false) {
       if (myToken !== exploreScanToken) return; // cancelled by newer pan/zoom
       const ch = chunks[i];
       if (chunks.length > 1) {
+        const msg = `Explore: chunk ${i + 1}/${chunks.length} (${mergedByKey.size} trails found)`;
         badge.textContent = `⏳ Scanning chunk ${i + 1}/${chunks.length} • ${mergedByKey.size} trail(s) found so far...`;
+        bgTaskUpdate("explore", msg);
       }
       const res = await api(
         `/api/explore/bbox?south=${ch.south.toFixed(5)}&north=${ch.north.toFixed(5)}&west=${ch.west.toFixed(5)}&east=${ch.east.toFixed(5)}&refresh=${refresh}`
@@ -3213,6 +3336,7 @@ async function runExploreScan(refresh = false) {
   } finally {
     if (myToken === exploreScanToken) {
       exploreScanInFlight = false;
+      bgTaskEnd("explore");
       updateExploreScanButton();
     }
   }
@@ -4224,6 +4348,7 @@ async function runIdeasSearch() {
   const statusEl = document.getElementById("ideas-status");
   btn.disabled = true;
   btn.textContent = "Searching...";
+  bgTaskStart("ideas", `Finding trail ideas for "${q}"...`);
   grid.innerHTML = `<div class="empty-state">Searching for recent trail ideas...</div>`;
 
   try {
@@ -4245,6 +4370,7 @@ async function runIdeasSearch() {
     toast(`Ideas search failed: ${err.message}`, "err");
     grid.innerHTML = `<div class="empty-state">Search failed: ${escapeHtml(err.message)}</div>`;
   } finally {
+    bgTaskEnd("ideas");
     btn.disabled = false;
     btn.textContent = "Find Trail Ideas";
   }
@@ -5675,6 +5801,7 @@ document.getElementById("btn-close-disclaimer").addEventListener("click", () => 
 
 (async function boot() {
   applyPlatformLabels();
+  initDraggableBgWindow();
   initMap();
   setInterval(checkServerHeartbeat, 2000);
   setInterval(pollQueue, 2500);

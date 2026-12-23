@@ -867,6 +867,18 @@
 
   <div id="version-corner-badge" class="version-corner-badge">FindTrails v1.0.2</div>
 
+  <!-- MOVABLE BACKGROUND ACTIVITY WINDOW -->
+  <div id="bg-activity-window" class="bg-activity-window hidden" role="status" aria-live="polite">
+    <div id="bg-activity-header" class="bg-activity-header" title="Drag to move">
+      <div class="bg-activity-title">
+        <span class="bg-spinner" aria-hidden="true"></span>
+        <span id="bg-activity-heading">Background Activity</span>
+      </div>
+      <span class="bg-drag-grip" aria-hidden="true">⋮⋮</span>
+    </div>
+    <div id="bg-activity-list" class="bg-activity-list"></div>
+  </div>
+
   <script src="https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.js"></script>
   <script src="/static/app.js?v=1.0.2"></script>
 </body>
