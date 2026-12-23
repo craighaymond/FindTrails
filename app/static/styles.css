@@ -1855,11 +1855,22 @@ input:focus, select:focus {
 .trail-type-icons {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  font-size: 11px;
+  gap: 4px;
+  color: #94a3b8;
   flex-shrink: 0;
-  opacity: 0.92;
   vertical-align: middle;
+}
+.trail-svg-icon {
+  width: 13px;
+  height: 13px;
+  display: inline-block;
+  vertical-align: -2px;
+  flex-shrink: 0;
+}
+.chip-ico {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 4px;
 }
 
 .explore-row-bottom {

@@ -478,6 +478,28 @@ function updateSatelliteDateBadge(targetMap, badgeId, activeLayerOrBool) {
   }
 }
 
+const TRAIL_TYPE_SVGS = {
+  // Simple hiker silhouette with trekking pole
+  hiking: `<svg class="trail-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13" cy="4" r="2"/><path d="M13 7l-2 6 3 3 1 5"/><path d="M11 13l-3 4-2 4"/><path d="M13 8l4 3"/><path d="M18 9v12"/></svg>`,
+  // Minimal 2-wheel bicycle outline
+  bike: `<svg class="trail-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="17.5" r="3.5"/><circle cx="18.5" cy="17.5" r="3.5"/><path d="M15 6h3l2 4.5"/><path d="M5.5 17.5L10 9h5l3.5 8.5"/><path d="M10 9l2 8.5"/></svg>`,
+  // Simple horse head & neck outline
+  horse: `<svg class="trail-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 20V11l4-6 2-2 2 2 5 3-1 3-3 1-2 2v6"/><path d="M10 8h.01"/></svg>`,
+  // Simple boxy 4WD/Jeep outline
+  ohv: `<svg class="trail-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 15V9l2-3h9l2 3h5v6h-2"/><path d="M9 15h6"/><circle cx="6.5" cy="16.5" r="2.5"/><circle cx="17.5" cy="16.5" r="2.5"/></svg>`,
+  // Crossed skis outline
+  ski: `<svg class="trail-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3l14 18"/><path d="M19 3L5 21"/><path d="M3 5c1-1.5 2-2 3-2"/><path d="M21 5c-1-1.5-2-2-3-2"/></svg>`,
+  // Simple dog paw outline
+  dogs: `<svg class="trail-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="9" r="1.5"/><circle cx="11" cy="6.5" r="1.5"/><circle cx="15" cy="7.5" r="1.5"/><circle cx="18" cy="11" r="1.5"/><path d="M8.5 17.5c0-2.5 2-4.5 4.5-4.5s4.5 2 4.5 4.5c0 1.2-1 2-2.2 2H10.7c-1.2 0-2.2-.8-2.2-2z"/></svg>`,
+};
+
+function hydrateTrailTypeChipIcons() {
+  document.querySelectorAll(".chip-ico[data-ico]").forEach((el) => {
+    const svg = TRAIL_TYPE_SVGS[el.dataset.ico];
+    if (svg) el.innerHTML = svg;
+  });
+}
+
 function activityIconsHtml(activities, fallbackText = "") {
   let list = [];
   if (Array.isArray(activities)) {
@@ -493,17 +515,17 @@ function activityIconsHtml(activities, fallbackText = "") {
   }
   const blob = (list.join(" ") + " " + String(fallbackText || "")).toLowerCase();
   const icons = [];
-  const add = (sym, title) => {
-    if (!icons.some((x) => x.sym === sym)) icons.push({ sym, title });
+  const add = (key, title) => {
+    if (!icons.some((x) => x.key === key)) icons.push({ key, title });
   };
-  if (/hik|foot|pedestrian|walk/.test(blob)) add("🥾", "Hiking");
-  if (/bike|mtb|cycl|ebike|bicycl/.test(blob)) add("🚵", "Bike / MTB");
-  if (/horse|saddle|equest|bridle|stock|livestock/.test(blob)) add("🐎", "Horse / Equestrian");
-  if (/4wd|4x4|jeep|ohv|atv|motor|dirt\s*bike/.test(blob)) add("🚙", "4WD / Jeep / OHV");
-  if (/ski|snow|nordic|winter/.test(blob)) add("⛷", "Ski / Snow");
-  if (/dog|pet/.test(blob)) add("🐕", "Dogs OK");
-  if (!icons.length) add("🥾", "Hiking / Multi-Use");
-  return `<span class="trail-type-icons">${icons.map((i) => `<span title="${i.title}">${i.sym}</span>`).join("")}</span>`;
+  if (/hik|foot|pedestrian|walk/.test(blob)) add("hiking", "Hiking");
+  if (/bike|mtb|cycl|ebike|bicycl/.test(blob)) add("bike", "Bike / MTB");
+  if (/horse|saddle|equest|bridle|stock|livestock/.test(blob)) add("horse", "Horse / Equestrian");
+  if (/4wd|4x4|jeep|ohv|atv|motor|dirt\s*bike/.test(blob)) add("ohv", "4WD / Jeep / OHV");
+  if (/ski|snow|nordic|winter/.test(blob)) add("ski", "Ski / Snow");
+  if (/dog|pet/.test(blob)) add("dogs", "Dogs OK");
+  if (!icons.length) add("hiking", "Hiking / Multi-Use");
+  return `<span class="trail-type-icons">${icons.map((i) => `<span title="${i.title}">${TRAIL_TYPE_SVGS[i.key]}</span>`).join("")}</span>`;
 }
 
 function fmtDist(km) {
@@ -5977,6 +5999,7 @@ document.getElementById("btn-close-disclaimer").addEventListener("click", () => 
 
 (async function boot() {
   applyPlatformLabels();
+  hydrateTrailTypeChipIcons();
   initDraggableBgWindow();
   initMap();
   setInterval(checkServerHeartbeat, 2000);
