@@ -1165,29 +1165,52 @@ document.getElementById("btn-terrain").addEventListener("click", (e) => {
   if (state.map && state.mapLoaded) {
     try {
       if (state.isTerrain3D) {
+        const hadGlobe = state.isGlobe;
         if (state.isGlobe) {
           state.isGlobe = false;
           const projBtn = document.getElementById("btn-projection");
           if (projBtn) projBtn.textContent = "Flat Map";
           try { state.map.setProjection({ type: "mercator" }); } catch {}
         }
-        state.map.setTerrain({ source: "terrain-dem", exaggeration: 1.35 });
+        const attachMainTerrain = () => {
+          if (!state.map || !state.isTerrain3D) return;
+          state.map.setTerrain({ source: "terrain-dem", exaggeration: 1.35 });
+          const onDemReady = (ev) => {
+            if (ev.sourceId === "terrain-dem" && ev.isSourceLoaded) {
+              state.map.off("sourcedata", onDemReady);
+              state.map.resize();
+              state.map.triggerRepaint();
+            }
+          };
+          state.map.on("sourcedata", onDemReady);
+          setTimeout(() => {
+            if (state.map && state.isTerrain3D) {
+              state.map.off("sourcedata", onDemReady);
+              state.map.resize();
+              state.map.triggerRepaint();
+            }
+          }, 900);
+          if (state.map.getZoom() >= 8) {
+            state.map.easeTo({ pitch: 58, zoom: state.map.getZoom() - 0.001, duration: 700 });
+          } else {
+            state.map.triggerRepaint();
+            toast("3D Terrain enabled! Zoom into a trail, then right-click + drag to rotate & tilt.");
+          }
+        };
         if (hint) {
-        hint.textContent = IS_MAC
-          ? "3D Terrain ON — Two-finger drag or ⌃ Control + drag to rotate 360° & tilt."
-          : "3D Terrain ON — Right-click + drag (or Ctrl + drag) to rotate 360° & tilt.";
-      }
+          hint.textContent = IS_MAC
+            ? "3D Terrain ON — Two-finger drag or ⌃ Control + drag to rotate 360° & tilt."
+            : "3D Terrain ON — Right-click + drag (or Ctrl + drag) to rotate 360° & tilt.";
+        }
         if (helpCard) {
           helpCard.classList.remove("hidden");
           syncTerrainHelpPosition();
         }
-        if (state.map.getZoom() >= 8) {
-          state.map.easeTo({ pitch: 58, zoom: state.map.getZoom() - 0.001, duration: 700 });
+        if (hadGlobe) {
+          requestAnimationFrame(() => requestAnimationFrame(attachMainTerrain));
         } else {
-          state.map.triggerRepaint();
-          toast("3D Terrain enabled! Zoom into a trail, then right-click + drag to rotate & tilt.");
+          attachMainTerrain();
         }
-        state.map.once("idle", () => state.map && state.map.triggerRepaint());
       } else {
         state.map.setTerrain(null);
         state.map.easeTo({ pitch: 0, bearing: 0, duration: 500 });
@@ -4193,6 +4216,7 @@ async function runExploreScan(refresh = false) {
         toast(`Rate-limited / blocked by: ${[...throttledSet].join(", ")} (auto-paused briefly)`, "warn");
       }
       refreshExploreClusterPoints();
+      refreshCacheCountBadge();
     }
   } catch (err) {
     if (err?.name === "AbortError" || myToken !== exploreScanToken) return;
@@ -4808,6 +4832,13 @@ document.getElementById("btn-explore-projection").addEventListener("click", (e) 
   exploreIsGlobe = !exploreIsGlobe;
   e.target.textContent = exploreIsGlobe ? "3D Globe" : "Flat Map";
   if (exploreMap && exploreMapLoaded) {
+    if (exploreIsGlobe && exploreIsTerrain) {
+      exploreIsTerrain = false;
+      const tBtn = document.getElementById("btn-explore-terrain");
+      if (tBtn) tBtn.classList.remove("active");
+      exploreMap.setTerrain(null);
+      exploreMap.easeTo({ pitch: 0, bearing: 0, duration: 300 });
+    }
     try { exploreMap.setProjection({ type: exploreIsGlobe ? "globe" : "mercator" }); } catch {}
   }
 });
@@ -4817,24 +4848,48 @@ document.getElementById("btn-explore-terrain").addEventListener("click", (e) => 
   e.target.classList.toggle("active", exploreIsTerrain);
   if (exploreMap && exploreMapLoaded) {
     if (exploreIsTerrain) {
-      // MapLibre GL v5 3D terrain draping can render black in globe projection;
-      // switch cleanly to mercator before attaching the DEM terrain mesh.
+      // MapLibre GL v5 3D terrain draping can render black if setProjection + setTerrain
+      // run on the same tick or before DEM tiles arrive. Switch to mercator, wait 2 frames,
+      // attach terrain, and force a resize+repaint once DEM tiles finish loading.
+      const hadGlobe = exploreIsGlobe;
       if (exploreIsGlobe) {
         exploreIsGlobe = false;
         const projBtn = document.getElementById("btn-explore-projection");
         if (projBtn) projBtn.textContent = "Flat Map";
         try { exploreMap.setProjection({ type: "mercator" }); } catch {}
       }
-      exploreMap.setTerrain({ source: "explore-terrain-dem", exaggeration: 1.35 });
-      const targetPitch = exploreMap.getZoom() >= 8 ? Math.max(58, exploreMap.getPitch()) : exploreMap.getPitch();
-      exploreSuppressNextAutoScan = true;
-      exploreMap.easeTo({
-        pitch: targetPitch,
-        zoom: Math.max(2, exploreMap.getZoom() - 0.001),
-        duration: 650,
-      });
-      exploreMap.triggerRepaint();
-      exploreMap.once("idle", () => exploreMap && exploreMap.triggerRepaint());
+      const attachExploreTerrain = () => {
+        if (!exploreMap || !exploreIsTerrain) return;
+        exploreMap.setTerrain({ source: "explore-terrain-dem", exaggeration: 1.35 });
+        const onDemReady = (ev) => {
+          if (ev.sourceId === "explore-terrain-dem" && ev.isSourceLoaded) {
+            exploreMap.off("sourcedata", onDemReady);
+            exploreMap.resize();
+            exploreMap.triggerRepaint();
+          }
+        };
+        exploreMap.on("sourcedata", onDemReady);
+        setTimeout(() => {
+          if (exploreMap && exploreIsTerrain) {
+            exploreMap.off("sourcedata", onDemReady);
+            exploreMap.resize();
+            exploreMap.triggerRepaint();
+          }
+        }, 900);
+        const targetPitch = exploreMap.getZoom() >= 8 ? Math.max(58, exploreMap.getPitch()) : exploreMap.getPitch();
+        exploreSuppressNextAutoScan = true;
+        exploreMap.easeTo({
+          pitch: targetPitch,
+          zoom: Math.max(2, exploreMap.getZoom() - 0.002),
+          duration: 650,
+        });
+        exploreMap.triggerRepaint();
+      };
+      if (hadGlobe) {
+        requestAnimationFrame(() => requestAnimationFrame(attachExploreTerrain));
+      } else {
+        attachExploreTerrain();
+      }
     } else {
       exploreMap.setTerrain(null);
       exploreSuppressNextAutoScan = true;
@@ -6555,9 +6610,20 @@ async function loadRecordedPacesInfo() {
   } catch {}
 }
 
+async function refreshCacheCountBadge() {
+  try {
+    const res = await api("/api/cache/stats");
+    const el = document.getElementById("cache-count");
+    if (el) el.textContent = res.total_cached ?? 0;
+  } catch {}
+}
+
 const _settingsTabBtn = document.querySelector('.tab-btn[data-tab="settings"]');
 if (_settingsTabBtn) {
-  _settingsTabBtn.addEventListener("click", loadRecordedPacesInfo);
+  _settingsTabBtn.addEventListener("click", () => {
+    loadRecordedPacesInfo();
+    refreshCacheCountBadge();
+  });
 }
 
 /* ==================== STRAVA OAUTH, IMPORT & UPLOAD ==================== */
