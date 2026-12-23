@@ -10,9 +10,11 @@ from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from app.bounded_cache import BoundedTTLCache
 from app.config import AppSettings, BUNDLE_ROOT, DATA_DIR, IS_FROZEN, load_settings, save_settings
 from app.database import (
     get_existing_source_ids,
@@ -31,6 +33,7 @@ from app.devices import (
 )
 from app.downloader import download_manager
 from app.geocoder import warm_up_geocoder
+from app.geometry import simplify_geojson, tolerance_for_zoom
 from app.gpx_health import autofix_trail_gpx, gpx_health_checker
 from app.http_client import close_http_clients
 from app.organizer import delete_trail, enrich_library_trails, ingest_gpx_bytes, scan_library_folder
@@ -77,6 +80,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="FindTrails", version="1.0.0", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -183,7 +187,10 @@ async def _api_trust_boundary(request, call_next):
             )
     response = await call_next(request)
     if path == "/" or path.startswith("/static/"):
-        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        # no-cache = revalidate every load; StaticFiles/FileResponse ETags
+        # turn unchanged assets into tiny 304s instead of full refetches,
+        # while app updates are still picked up immediately.
+        response.headers["Cache-Control"] = "no-cache"
     return response
 
 
@@ -332,7 +339,7 @@ async def api_satellite_date(
     }
 
 
-_LAYER_DATE_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_LAYER_DATE_CACHE: BoundedTTLCache = BoundedTTLCache(maxsize=256, ttl_seconds=None)
 
 
 @app.get("/api/layer-date")
@@ -442,7 +449,7 @@ _WMO_WEATHER = {
 
 
 _RADAR_CACHE: tuple[float, dict[str, Any] | None] = (0.0, None)
-_FORECAST_CACHE: dict[tuple[float, float], tuple[float, dict[str, Any] | None]] = {}
+_FORECAST_CACHE: BoundedTTLCache = BoundedTTLCache(maxsize=128, ttl_seconds=None)
 
 
 @app.get("/api/weather")
@@ -503,8 +510,6 @@ async def api_weather(lat: float = Query(...), lon: float = Query(...)) -> dict[
             if r.status_code != 200:
                 return None
             val = r.json()
-            if len(_FORECAST_CACHE) > 64:
-                _FORECAST_CACHE.clear()
             _FORECAST_CACHE[grid_key] = (now, val)
             return val
         except Exception:
@@ -607,14 +612,44 @@ def api_list_trails(
     return {"count": len(trails), "trails": trails}
 
 
+_GEOJSON_RESPONSE_CACHE: BoundedTTLCache = BoundedTTLCache(maxsize=8, ttl_seconds=300.0)
+
+
 @app.get("/api/trails/geojson")
 def api_trails_geojson(
     q: str | None = Query(default=None),
     country: str | None = Query(default=None),
     state: str | None = Query(default=None),
     source: str | None = Query(default=None),
+    south: float | None = Query(default=None),
+    north: float | None = Query(default=None),
+    west: float | None = Query(default=None),
+    east: float | None = Query(default=None),
+    zoom: float | None = Query(default=None),
 ) -> dict[str, Any]:
-    trails = list_trails(q=q, country=country, state=state, source=source, include_geojson=True)
+    """Library map geometry. Optional bbox scopes to the viewport (SQL);
+    optional zoom simplifies line geometry to ~1.5px tolerance so overview
+    payloads stay small. Full geometry remains at /api/trails/{id}."""
+    bbox = None
+    if south is not None and north is not None and west is not None and east is not None:
+        bbox = (south, north, west, east)
+    # Simplified-geometry responses are expensive to rebuild at 5k trails;
+    # cache by library fingerprint + query shape (any import/delete/edit
+    # changes the fingerprint, so staleness is bounded by construction).
+    fingerprint = get_library_summary().get("library_fingerprint", "")
+    cache_key = (
+        fingerprint, q, country, state, source,
+        tuple(round(v, 5) for v in bbox) if bbox else None,
+        round(zoom, 2) if zoom is not None else None,
+    )
+    cached = _GEOJSON_RESPONSE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    trails = list_trails(
+        q=q, country=country, state=state, source=source,
+        include_geojson=True, bbox=bbox,
+    )
+    tolerance = tolerance_for_zoom(zoom)
     point_features: list[dict[str, Any]] = []
     line_features: list[dict[str, Any]] = []
 
@@ -654,15 +689,17 @@ def api_trails_geojson(
             {
                 "type": "Feature",
                 "id": t["id"],
-                "geometry": t["geojson"],
+                "geometry": simplify_geojson(t["geojson"], tolerance),
                 "properties": props,
             }
         )
 
-    return {
+    result = {
         "points": {"type": "FeatureCollection", "features": point_features},
         "lines": {"type": "FeatureCollection", "features": line_features},
     }
+    _GEOJSON_RESPONSE_CACHE[cache_key] = result
+    return result
 
 
 @app.get("/api/trails/{trail_id}")
@@ -1247,6 +1284,8 @@ async def api_strava_items() -> dict[str, Any]:
 
 @app.post("/api/strava/import")
 async def api_strava_import(req: StravaImportRequest) -> dict[str, Any]:
+    import asyncio
+
     from app.strava import download_strava_item_gpx
 
     if not req.items:
@@ -1258,13 +1297,19 @@ async def api_strava_import(req: StravaImportRequest) -> dict[str, Any]:
             gpx_bytes, fname = await download_strava_item_gpx(
                 it.kind, it.strava_id, it.name, settings
             )
-            res = ingest_gpx_bytes(
-                data=gpx_bytes,
-                original_filename=fname,
-                source="strava",
-                source_id=f"{it.kind.lower()}:{it.strava_id}",
-                allow_spatial_duplicate=True,
-                settings=settings,
+            # Ingest parses GPX and may call the DEM synchronously; keep it
+            # off the event loop so heartbeat/API stay responsive.
+            loop = asyncio.get_running_loop()
+            res = await loop.run_in_executor(
+                get_worker_pool(),
+                lambda gpx_bytes=gpx_bytes, fname=fname, it=it: ingest_gpx_bytes(
+                    data=gpx_bytes,
+                    original_filename=fname,
+                    source="strava",
+                    source_id=f"{it.kind.lower()}:{it.strava_id}",
+                    allow_spatial_duplicate=True,
+                    settings=settings,
+                ),
             )
             results.append({"name": it.name, **res.to_dict()})
         except Exception as exc:
@@ -1380,14 +1425,20 @@ async def api_import_url(req: ImportUrlRequest) -> dict[str, Any]:
             gpx_bytes, fname = await adapter.download_gpx(rid, f"RideWithGPS {rid}")
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Failed to fetch RideWithGPS route: {exc}")
-        res = ingest_gpx_bytes(
-            data=gpx_bytes,
-            original_filename=fname,
-            source="ridewithgps",
-            source_id=rid,
-            source_url=raw_url,
-            allow_spatial_duplicate=req.allow_spatial_duplicate,
-            settings=settings,
+        import asyncio
+
+        loop = asyncio.get_running_loop()
+        res = await loop.run_in_executor(
+            get_worker_pool(),
+            lambda: ingest_gpx_bytes(
+                data=gpx_bytes,
+                original_filename=fname,
+                source="ridewithgps",
+                source_id=rid,
+                source_url=raw_url,
+                allow_spatial_duplicate=req.allow_spatial_duplicate,
+                settings=settings,
+            ),
         )
         return res.to_dict()
 
@@ -1417,21 +1468,26 @@ async def api_import_url(req: ImportUrlRequest) -> dict[str, Any]:
     if Path(fname).suffix.lower() not in (".gpx", ".kml", ".kmz", ".geojson", ".json", ".fit", ".tcx"):
         fname += ".gpx"
 
-    try:
+    def _convert_and_ingest() -> dict[str, Any]:
         gpx_bytes, gpx_name = convert_any_to_gpx(data, fname)
+        res = ingest_gpx_bytes(
+            data=gpx_bytes,
+            original_filename=gpx_name,
+            source=source_tag,
+            source_id=source_id,
+            source_url=raw_url,
+            allow_spatial_duplicate=req.allow_spatial_duplicate,
+            settings=settings,
+        )
+        return res.to_dict()
+
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    try:
+        return await loop.run_in_executor(get_worker_pool(), _convert_and_ingest)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-
-    res = ingest_gpx_bytes(
-        data=gpx_bytes,
-        original_filename=gpx_name,
-        source=source_tag,
-        source_id=source_id,
-        source_url=raw_url,
-        allow_spatial_duplicate=req.allow_spatial_duplicate,
-        settings=settings,
-    )
-    return res.to_dict()
 
 
 @app.post("/api/library/scan")
@@ -1576,10 +1632,18 @@ def api_explore_cached(
 
 
 @app.get("/api/explore/clusters")
-def api_explore_clusters() -> dict[str, Any]:
-    from app.database import list_all_cluster_points
+def api_explore_clusters(
+    south: float | None = Query(default=None),
+    north: float | None = Query(default=None),
+    west: float | None = Query(default=None),
+    east: float | None = Query(default=None),
+) -> dict[str, Any]:
+    from app.database import list_cluster_points
 
-    pts = list_all_cluster_points()
+    bbox = None
+    if south is not None and north is not None and west is not None and east is not None:
+        bbox = (south, north, west, east)
+    pts = list_cluster_points(bbox=bbox)
     return {
         "count": len(pts),
         "geojson": {
@@ -1667,7 +1731,8 @@ async def api_discover_search(
 
         from app.database import get_all_existing_source_keys
 
-        saved_keys = get_all_existing_source_keys()
+        loop = asyncio.get_running_loop()
+        saved_keys = await loop.run_in_executor(get_worker_pool(), get_all_existing_source_keys)
         payload: list[dict[str, Any]] = []
         source_summary: list[dict[str, Any]] = []
 
@@ -1850,7 +1915,7 @@ def api_put_settings(new_settings: AppSettings) -> dict[str, Any]:
 
 
 UI_STATE_FILE = DATA_DIR / "ui_state.json"
-_GEOCODE_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_GEOCODE_CACHE: BoundedTTLCache = BoundedTTLCache(maxsize=256, ttl_seconds=None)
 
 
 @app.get("/api/geocode")
@@ -1906,8 +1971,6 @@ async def api_geocode(q: str = Query(..., min_length=2, max_length=120)) -> dict
         except Exception:
             continue
 
-    if len(_GEOCODE_CACHE) > 128:
-        _GEOCODE_CACHE.clear()
     _GEOCODE_CACHE[key] = (now, results)
     return {"query": q, "results": results}
 
