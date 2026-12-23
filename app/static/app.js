@@ -1958,6 +1958,12 @@ function renderResultRowHtml(item) {
             title="Preview this route on Topo/Satellite map"
             onclick="event.stopPropagation(); window.previewSearchResult('${escapeHtml(key)}')"
           >🗺 Map</button>
+          <button
+            type="button"
+            class="btn btn-sm icon-btn"
+            title="Jump to this area in Explore to discover surrounding trails"
+            onclick="event.stopPropagation(); window.exploreSearchResult('${escapeHtml(key)}')"
+          >🧭 Explore</button>
           ${
             item.lat != null && item.lon != null
               ? `<a class="btn btn-sm btn-ghost icon-btn" href="${drivingDirectionsUrl(item.lat, item.lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" onclick="event.stopPropagation()">${STEERING_WHEEL_SVG}</a>`
@@ -2895,8 +2901,9 @@ function exploreBboxInfo() {
   const east = b.getEast();
   const latSpan = Math.abs(north - south);
   const lonSpan = Math.abs(east - west);
-  const ok = latSpan <= 0.24 && lonSpan <= 0.24;
-  return { south, north, west, east, latSpan, lonSpan, ok };
+  const zoom = exploreMap.getZoom();
+  const ok = latSpan <= 0.65 && lonSpan <= 0.75 && zoom >= 9.5;
+  return { south, north, west, east, latSpan, lonSpan, zoom, ok };
 }
 
 function updateExploreScanButton() {
@@ -3081,9 +3088,35 @@ async function loadCachedInExploreView() {
 let exploreAutoScanTimer = null;
 let exploreScanInFlight = false;
 let exploreLastAutoBbox = "";
+let exploreScanToken = 0;
 
 function _exploreBboxKey(info) {
   return `${info.south.toFixed(2)},${info.west.toFixed(2)},${info.north.toFixed(2)},${info.east.toFixed(2)}`;
+}
+
+function _buildExploreChunks(info) {
+  // Split wider regions into <= 0.08 deg tiles (max 4x4 = 16 chunks) ordered center-outward
+  // so dense city-adjacent parks stay under OSM's 50k-node cap and stream onto the map live.
+  const maxChunk = 0.08;
+  const rows = Math.min(4, Math.max(1, Math.ceil(info.latSpan / maxChunk)));
+  const cols = Math.min(4, Math.max(1, Math.ceil(info.lonSpan / maxChunk)));
+  const dLat = (info.north - info.south) / rows;
+  const dLon = (info.east - info.west) / cols;
+  const midLat = (info.south + info.north) / 2;
+  const midLon = (info.west + info.east) / 2;
+  const chunks = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const s = info.south + r * dLat;
+      const n = r === rows - 1 ? info.north : s + dLat;
+      const w = info.west + c * dLon;
+      const e = c === cols - 1 ? info.east : w + dLon;
+      const dist2 = Math.pow((s + n) / 2 - midLat, 2) + Math.pow((w + e) / 2 - midLon, 2);
+      chunks.push({ south: s, north: n, west: w, east: e, dist2 });
+    }
+  }
+  chunks.sort((a, b) => a.dist2 - b.dist2);
+  return chunks;
 }
 
 function scheduleExploreAutoScan() {
@@ -3095,17 +3128,17 @@ function scheduleExploreAutoScan() {
   const badge = document.getElementById("explore-status-badge");
   if (!info || !info.ok) {
     if (badge && info) {
-      badge.textContent = `Zoom in closer to auto-scan trails (zoom ${info.zoom.toFixed(1)} / 11+)`;
+      badge.textContent = `Zoom in closer to auto-scan trails (zoom ${info.zoom.toFixed(1)} / 9.5+)`;
     }
     return;
   }
   const key = _exploreBboxKey(info);
-  if (key === exploreLastAutoBbox || exploreScanInFlight) return;
+  if (key === exploreLastAutoBbox) return;
   if (badge) badge.textContent = "⏳ Auto-scanning visible area...";
   exploreAutoScanTimer = setTimeout(() => {
     exploreAutoScanTimer = null;
     const nowInfo = exploreBboxInfo();
-    if (!nowInfo || !nowInfo.ok || exploreScanInFlight) return;
+    if (!nowInfo || !nowInfo.ok) return;
     exploreLastAutoBbox = _exploreBboxKey(nowInfo);
     runExploreScan(false);
   }, 850);
@@ -3117,39 +3150,71 @@ async function runExploreScan(refresh = false) {
     toast("Zoom in closer before scanning this area.", "warn");
     return;
   }
-  if (exploreScanInFlight) return;
+  const myToken = ++exploreScanToken;
   exploreScanInFlight = true;
   exploreLastAutoBbox = _exploreBboxKey(info);
   const scanBtn = document.getElementById("btn-explore-scan");
   const refBtn = document.getElementById("btn-explore-refresh");
   const badge = document.getElementById("explore-status-badge");
+  const chunks = _buildExploreChunks(info);
+
   scanBtn.disabled = true;
   refBtn.disabled = true;
-  scanBtn.textContent = "⏳ Scanning 5 GIS sources...";
-  badge.textContent = "⏳ Querying OSM, USFS, NPS, USGS & BLM...";
+  scanBtn.textContent = chunks.length > 1 ? `⏳ Scanning ${chunks.length} chunks...` : "⏳ Scanning 5 GIS sources...";
+  badge.textContent =
+    chunks.length > 1
+      ? `⏳ Scanning region in ${chunks.length} chunks (center outward)...`
+      : "⏳ Querying OSM, USFS, NPS, USGS & BLM...";
+
+  const mergedByKey = new Map();
+  let allFromCache = true;
+  const aggSources = {};
 
   try {
-    const res = await api(
-      `/api/explore/bbox?south=${info.south.toFixed(5)}&north=${info.north.toFixed(5)}&west=${info.west.toFixed(5)}&east=${info.east.toFixed(5)}&refresh=${refresh}`
-    );
-    exploreFeatures = res.geojson.features || [];
-    renderExploreLayer();
-    if (res.count === 0) {
+    for (let i = 0; i < chunks.length; i++) {
+      if (myToken !== exploreScanToken) return; // cancelled by newer pan/zoom
+      const ch = chunks[i];
+      if (chunks.length > 1) {
+        badge.textContent = `⏳ Scanning chunk ${i + 1}/${chunks.length} • ${mergedByKey.size} trail(s) found so far...`;
+      }
+      const res = await api(
+        `/api/explore/bbox?south=${ch.south.toFixed(5)}&north=${ch.north.toFixed(5)}&west=${ch.west.toFixed(5)}&east=${ch.east.toFixed(5)}&refresh=${refresh}`
+      );
+      if (myToken !== exploreScanToken) return;
+      if (!res.from_cache) allFromCache = false;
+      for (const [k, cnt] of Object.entries(res.source_counts || {})) {
+        aggSources[k] = (aggSources[k] || 0) + (cnt || 0);
+      }
+      for (const f of res.geojson?.features || []) {
+        const k = f.properties?.cache_key;
+        if (k) mergedByKey.set(k, f);
+      }
+      // Stream each chunk's discovered trails onto the map & sidebar immediately!
+      exploreFeatures = [...mergedByKey.values()];
+      renderExploreLayer();
+    }
+
+    if (myToken !== exploreScanToken) return;
+    if (exploreFeatures.length === 0) {
       badge.textContent = "No public trails found in this view — pan/zoom or click ↻ Refresh";
-    } else if (res.from_cache) {
-      badge.textContent = `Showing ${res.count} trail(s) from local cache (click ↻ Refresh to re-scan)`;
+    } else if (allFromCache) {
+      badge.textContent = `Showing ${exploreFeatures.length} trail(s) from local cache (click ↻ Refresh to re-scan)`;
     } else {
-      const parts = Object.entries(res.source_counts || {})
+      const parts = Object.entries(aggSources)
         .filter(([, cnt]) => cnt > 0)
         .map(([k, cnt]) => `${k}: ${cnt}`);
-      badge.textContent = `Found ${res.count} trail(s) (${parts.join(", ") || "cached"})`;
+      badge.textContent = `Found ${exploreFeatures.length} trail(s) (${parts.join(", ") || "cached"})`;
     }
   } catch (err) {
-    toast(`Explore failed: ${err.message}`, "err");
-    badge.textContent = `Scan failed: ${err.message}`;
+    if (myToken === exploreScanToken) {
+      toast(`Explore failed: ${err.message}`, "err");
+      badge.textContent = `Scan failed: ${err.message}`;
+    }
   } finally {
-    exploreScanInFlight = false;
-    updateExploreScanButton();
+    if (myToken === exploreScanToken) {
+      exploreScanInFlight = false;
+      updateExploreScanButton();
+    }
   }
 }
 
@@ -3870,6 +3935,56 @@ function applyPreviewData(data) {
   );
 }
 
+let previewLastCoords = null;
+
+window.jumpToExploreAt = (lat, lon, zoom = 12.8) => {
+  if (lat == null || lon == null || Number.isNaN(Number(lat)) || Number.isNaN(Number(lon))) {
+    toast("No coordinates available for this trail.", "warn");
+    return;
+  }
+  const exploreTabBtn = document.querySelector('.tab-btn[data-tab="explore"]');
+  if (exploreTabBtn) exploreTabBtn.click();
+  const jumpAndScan = () => {
+    if (!exploreMap) return;
+    exploreMap.resize();
+    if (exploreIsGlobe) {
+      exploreIsGlobe = false;
+      const projBtn = document.getElementById("btn-explore-projection");
+      if (projBtn) projBtn.textContent = "Flat Map";
+      try { exploreMap.setProjection({ type: "mercator" }); } catch {}
+    }
+    exploreMap.jumpTo({ center: [Number(lon), Number(lat)], zoom, pitch: 0, bearing: 0 });
+    exploreLastAutoBbox = "";
+    updateExploreScanButton();
+    runExploreScan(false);
+  };
+  if (exploreMapLoaded) {
+    setTimeout(jumpAndScan, 80);
+  } else if (exploreMap) {
+    exploreMap.once("load", () => setTimeout(jumpAndScan, 80));
+  }
+};
+
+window.exploreSearchResult = async (key) => {
+  const item = (state.prefetchResults || []).find((r) => `${r.source}:${r.source_id}` === key);
+  if (!item) return;
+  if (item.lat != null && item.lon != null) {
+    window.jumpToExploreAt(item.lat, item.lon, 13.0);
+    return;
+  }
+  toast(`Locating "${item.name}"...`, "ok");
+  try {
+    const data = await api(
+      `/api/discover/preview?source=${encodeURIComponent(item.source)}&source_id=${encodeURIComponent(item.source_id)}&name=${encodeURIComponent(item.name)}`
+    );
+    const lat = data.start?.lat ?? ((data.min_lat + data.max_lat) / 2);
+    const lon = data.start?.lon ?? ((data.min_lon + data.max_lon) / 2);
+    window.jumpToExploreAt(lat, lon, 13.0);
+  } catch (err) {
+    toast(`Could not locate trail coordinates: ${err.message}`, "err");
+  }
+};
+
 window.previewSearchResult = async (key) => {
   const item = state.prefetchResults.find((r) => itemKey(r) === key);
   if (!item) return;
@@ -3878,6 +3993,8 @@ window.previewSearchResult = async (key) => {
   document.getElementById("preview-title").textContent = item.name;
   document.getElementById("preview-meta").textContent = "Loading route geometry & elevation profile...";
   document.getElementById("btn-preview-download").disabled = true;
+  document.getElementById("btn-preview-explore").disabled = true;
+  previewLastCoords = null;
   document.getElementById("preview-elev-wrap").classList.add("hidden");
   document.getElementById("preview-modal").classList.remove("hidden");
 
@@ -3897,6 +4014,12 @@ window.previewSearchResult = async (key) => {
     if (data.est_hike_min) metaParts.push(fmtDuration(data.est_hike_min));
     document.getElementById("preview-meta").textContent = metaParts.join(" • ");
     document.getElementById("btn-preview-download").disabled = false;
+    const pLat = data.start?.lat ?? (data.min_lat != null && data.max_lat != null ? (data.min_lat + data.max_lat) / 2 : null);
+    const pLon = data.start?.lon ?? (data.min_lon != null && data.max_lon != null ? (data.min_lon + data.max_lon) / 2 : null);
+    if (pLat != null && pLon != null) {
+      previewLastCoords = { lat: pLat, lon: pLon };
+      document.getElementById("btn-preview-explore").disabled = false;
+    }
     applyPreviewData(data);
 
     const elevWrap = document.getElementById("preview-elev-wrap");
@@ -3939,6 +4062,13 @@ document.querySelectorAll("#preview-basemap-switcher .map-btn").forEach((btn) =>
       previewMap.setLayoutProperty("p-satellite", "visibility", chosen === "satellite" ? "visible" : "none");
     }
   });
+});
+
+document.getElementById("btn-preview-explore").addEventListener("click", () => {
+  if (!previewLastCoords) return;
+  const { lat, lon } = previewLastCoords;
+  closePreviewModal();
+  window.jumpToExploreAt(lat, lon, 13.0);
 });
 
 document.getElementById("btn-preview-download").addEventListener("click", async () => {
@@ -5325,27 +5455,7 @@ document.getElementById("btn-explore-from-map").addEventListener("click", () => 
   if (!state.map || !state.mapLoaded) return;
   const c = state.map.getCenter();
   const z = Math.min(13.8, Math.max(11.5, state.map.getZoom() - 0.5));
-  const exploreTabBtn = document.querySelector('.tab-btn[data-tab="explore"]');
-  if (exploreTabBtn) exploreTabBtn.click();
-  const jumpAndScan = () => {
-    if (!exploreMap) return;
-    exploreMap.resize();
-    if (exploreIsGlobe) {
-      exploreIsGlobe = false;
-      const projBtn = document.getElementById("btn-explore-projection");
-      if (projBtn) projBtn.textContent = "Flat Map";
-      try { exploreMap.setProjection({ type: "mercator" }); } catch {}
-    }
-    exploreMap.jumpTo({ center: [c.lng, c.lat], zoom: z, pitch: 0, bearing: 0 });
-    exploreLastAutoBbox = "";
-    updateExploreScanButton();
-    runExploreScan(false);
-  };
-  if (exploreMapLoaded) {
-    setTimeout(jumpAndScan, 80);
-  } else if (exploreMap) {
-    exploreMap.once("load", () => setTimeout(jumpAndScan, 80));
-  }
+  window.jumpToExploreAt(c.lat, c.lng, z);
 });
 document.getElementById("btn-explore-snapshot").addEventListener("click", () => openMapSnapshot("explore"));
 document.getElementById("btn-close-snapshot").addEventListener("click", () => {
