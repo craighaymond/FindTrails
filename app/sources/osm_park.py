@@ -5,9 +5,10 @@ from typing import Any
 import gpxpy.gpx
 import httpx
 
+from app.bounded_cache import BoundedTTLCache
 from app.geocoder import reverse_geocode_offline
 from app.gpx_utils import chain_segments, haversine_m
-from app.http_client import fetch_overpass_trail_elements
+from app.http_client import fetch_overpass_trail_elements, get_async_client
 from app.sources.base import USER_AGENT, SearchResult, SourceAdapter
 
 _TRAIL_HIGHWAYS = {"path", "footway", "track", "bridleway"}
@@ -91,7 +92,7 @@ class OSMParkTrailsAdapter(SourceAdapter):
     )
 
     def __init__(self) -> None:
-        self._cache: dict[str, dict[str, Any]] = {}
+        self._cache: BoundedTTLCache[str, dict[str, Any]] = BoundedTTLCache(maxsize=500, ttl_seconds=3600.0)
 
     async def _geocode_area(self, client: httpx.AsyncClient, query: str) -> dict[str, Any]:
         candidates: list[dict[str, Any]] = []
@@ -125,28 +126,24 @@ class OSMParkTrailsAdapter(SourceAdapter):
         if not q:
             return []
 
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=30.0,
-            follow_redirects=True,
-        ) as client:
-            place = await self._geocode_area(client, q)
-            bb = place["boundingbox"]
-            south, north, west, east = _clamp_bbox(
-                float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3])
-            )
-            area_label = place.get("display_name", q)
-            short_area = ", ".join(p.strip() for p in area_label.split(",")[:3])
+        client = get_async_client()  # shared keep-alive client
+        place = await self._geocode_area(client, q)
+        bb = place["boundingbox"]
+        south, north, west, east = _clamp_bbox(
+            float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3])
+        )
+        area_label = place.get("display_name", q)
+        short_area = ", ".join(p.strip() for p in area_label.split(",")[:3])
 
-            try:
-                elements = await fetch_overpass_trail_elements(south, north, west, east)
-            except Exception:
-                resp = await client.get(
-                    "https://api.openstreetmap.org/api/0.6/map.json",
-                    params={"bbox": f"{west},{south},{east},{north}"},
-                )
-                resp.raise_for_status()
-                elements = resp.json().get("elements") or []
+        try:
+            elements = await fetch_overpass_trail_elements(south, north, west, east)
+        except Exception:
+            resp = await client.get(
+                "https://api.openstreetmap.org/api/0.6/map.json",
+                params={"bbox": f"{west},{south},{east},{north}"},
+            )
+            resp.raise_for_status()
+            elements = resp.json().get("elements") or []
 
         nodes: dict[int, tuple[float, float]] = {}
         for el in elements:
@@ -286,16 +283,12 @@ class OSMParkTrailsAdapter(SourceAdapter):
 
         if entry is None:
             way_id = item_id.replace("osm_", "").strip()
-            async with httpx.AsyncClient(
-                headers={"User-Agent": USER_AGENT},
-                timeout=25.0,
-                follow_redirects=True,
-            ) as client:
-                resp = await client.get(
-                    f"https://api.openstreetmap.org/api/0.6/way/{way_id}/full.json"
-                )
-                resp.raise_for_status()
-                elements = resp.json().get("elements") or []
+            client = get_async_client()  # shared keep-alive client
+            resp = await client.get(
+                f"https://api.openstreetmap.org/api/0.6/way/{way_id}/full.json"
+            )
+            resp.raise_for_status()
+            elements = resp.json().get("elements") or []
             nodes = {
                 int(el["id"]): (float(el["lat"]), float(el["lon"]))
                 for el in elements
