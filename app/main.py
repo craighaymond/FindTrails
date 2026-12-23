@@ -26,10 +26,13 @@ from app.database import (
 from app.devices import (
     copy_gpx_to_device,
     detect_usb_gps_devices,
+    device_trail_identities,
+    device_trail_identity,
     fit_bytes_to_gpx,
     read_device_file_bytes,
     scan_device_trails,
 )
+from app.devices import trail_identity_key as _trail_identity_key
 from app.downloader import download_manager
 from app.geocoder import warm_up_geocoder
 from app.geometry import simplify_geojson, tolerance_for_zoom
@@ -1088,7 +1091,9 @@ def api_delete_trail(trail_id: int, delete_file: bool = Query(default=True)) -> 
 
 @app.get("/api/devices")
 def api_list_devices() -> dict[str, Any]:
-    return {"usb_devices": detect_usb_gps_devices()}
+    # Dialog open: re-detect so a just-plugged-in device appears; the
+    # result is the TTL snapshot per-file validation then reuses.
+    return {"usb_devices": detect_usb_gps_devices(force_refresh=True)}
 
 
 @app.get("/api/devices/trails")
@@ -1106,49 +1111,9 @@ def _norm_sync_name(name: str) -> str:
     return s
 
 
-def _trail_identity_key(
-    start_lat: float, start_lon: float, end_lat: float, end_lon: float,
-    distance_km: float,
-) -> tuple:
-    """Geometry identity for device sync matching (name is never identity).
-
-    Start/end rounded to ~1 m (4 dp ≈ 11 m grid, jitter-tolerant) plus
-    distance to 10 m. Direction-insensitive: a course recorded either way
-    is the same trail.
-    """
-    a = (round(float(start_lat), 4), round(float(start_lon), 4))
-    b = (round(float(end_lat), 4), round(float(end_lon), 4))
-    ends = tuple(sorted([a, b]))
-    return (ends, round(float(distance_km or 0.0), 2))
-
-
 def _device_trail_identity(dt: dict[str, Any]) -> tuple | None:
-    """Parse a device trail file for its geometry identity, or None.
-
-    MTP files are not downloaded just to identify them; unparseable or
-    oversized files return None and fall back to ambiguous handling.
-    """
-    fp = str(dt.get("file_path") or "")
-    if not fp or fp.startswith("mtp::"):
-        return None
-    try:
-        from app.formats import convert_any_to_gpx
-        from app.gpx_utils import parse_gpx_bytes
-
-        raw, orig_name = read_device_file_bytes(fp)
-        if Path(orig_name).suffix.lower() == ".fit":
-            gpx_bytes, _ = fit_bytes_to_gpx(raw, fallback_name=orig_name)
-        elif Path(orig_name).suffix.lower() == ".gpx":
-            gpx_bytes = raw
-        else:
-            gpx_bytes, _ = convert_any_to_gpx(raw, orig_name)
-        parsed = parse_gpx_bytes(gpx_bytes, fallback_name=orig_name)
-        return _trail_identity_key(
-            parsed.start_lat, parsed.start_lon, parsed.end_lat, parsed.end_lon,
-            parsed.distance_km,
-        )
-    except Exception:
-        return None
+    """Geometry identity of a device trail (lightweight, cached; see devices)."""
+    return device_trail_identity(dt)
 
 
 def _is_activity_folder_name(folder: str) -> bool:
@@ -1222,6 +1187,19 @@ def api_device_sync_plan(
     ambiguous: list[dict[str, Any]] = []
     already_synced = 0
 
+    # One detection snapshot for the whole plan (empty for a typed custom
+    # folder, whose files validate against the confirmed root), and
+    # identities extracted in parallel with an (path, mtime, size) cache
+    # so reopening the dialog does not re-parse every device file.
+    _needed = [
+        dt for dt in dev_trails
+        if include_activities or not _is_activity_folder_name(str(dt.get("folder") or ""))
+    ]
+    _identities = dict(zip(
+        (id(dt) for dt in _needed),
+        device_trail_identities(_needed, devices=usb_devices),
+    ))
+
     for dt in dev_trails:
         folder = str(dt.get("folder") or "")
         is_act = _is_activity_folder_name(folder)
@@ -1229,7 +1207,7 @@ def api_device_sync_plan(
         dname = str(dt.get("name") or fname)
         norm_fn = _norm_sync_name(fname)
         norm_dn = _norm_sync_name(dname)
-        identity = None if (is_act and not include_activities) else _device_trail_identity(dt)
+        identity = None if (is_act and not include_activities) else _identities.get(id(dt))
         if not is_act:
             if norm_fn:
                 device_norm_names.add(norm_fn)
@@ -1374,8 +1352,10 @@ def api_send_to_usb(trail_id: int, req: SendToDeviceRequest) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="GPX file missing on disk")
 
     target_dir = (req.target_dir or "").strip()
+    devices_snapshot = None
     if not target_dir:
-        devices = detect_usb_gps_devices()
+        devices = detect_usb_gps_devices() or detect_usb_gps_devices(force_refresh=True)
+        devices_snapshot = devices
         if not devices:
             raise HTTPException(
                 status_code=404,
@@ -1384,7 +1364,7 @@ def api_send_to_usb(trail_id: int, req: SendToDeviceRequest) -> dict[str, Any]:
         target_dir = devices[0]["target_dir"]
 
     try:
-        dest = copy_gpx_to_device(src_path, target_dir)
+        dest = copy_gpx_to_device(src_path, target_dir, devices=devices_snapshot)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     except Exception as exc:

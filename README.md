@@ -93,7 +93,8 @@ file before replacing anything and keep a `.bak` copy of the original next
 to it; the background health checker only reports issues, it never rewrites
 files on its own. Device sync only reads/writes detected Garmin devices or
 a custom folder you typed and scanned in the device dialog, and a
-same-named file on the device is backed up instead of silently overwritten.
+same-named file on the device is backed up instead of silently overwritten
+(the newest 3 backups per file are kept on the device).
 Import-from-URL only fetches public internet addresses (no loopback/LAN
 links) and trail imports are capped at 50 MB per file. In-app updates are
 verified against GitHub's published SHA-256 checksum before anything runs;

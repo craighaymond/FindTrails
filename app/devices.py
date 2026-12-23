@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import os
 import shutil
 import string
@@ -10,13 +11,33 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from app.bounded_cache import BoundedTTLCache
+
 _MTP_LOCK = threading.Lock()
 _MTP_PREFIX = "mtp::"
+
+# Device detection is expensive on Windows (a PowerShell COM subprocess for
+# MTP, serialized by _MTP_LOCK), so results are cached briefly. Validation
+# of many files in one operation must never re-detect per file: callers
+# either pass one snapshot or hit this TTL cache. Explicit dialog
+# open/rescan passes force_refresh=True. The cache only ever returns what
+# a fresh detection returned moments ago, so it cannot widen access;
+# after expiry the next call re-detects, and a device unplugged mid-op
+# fails on the actual file operation.
+DETECTION_TTL_SECONDS = 15.0
+_DETECTION_CACHE: dict[str, Any] = {"at": 0.0, "devices": None}
+_DETECTION_LOCK = threading.Lock()
+
+# Geometry-identity cache for sync-plan, keyed by (path, mtime_ns, size):
+# a changed file is a different key, so stale identity is impossible.
+_IDENTITY_CACHE: BoundedTTLCache = BoundedTTLCache(maxsize=2000, ttl_seconds=None)
+MAX_DEVICE_BACKUPS = 3
 
 
 def _run_mtp_ps(
@@ -244,10 +265,16 @@ if (-not $dest) { throw "Target folder '$($env:FT_MTP_SUB)' not found on device.
 $fname0 = [System.IO.Path]::GetFileName($env:FT_MTP_SRC)
 $existing = $dest.GetFolder.Items() | Where-Object { $_.Name -ieq $fname0 } | Select-Object -First 1
 if ($existing) {
-  $bakName = $fname0 + '.bak'
-  $bakExisting = $dest.GetFolder.Items() | Where-Object { $_.Name -ieq $bakName } | Select-Object -First 1
-  if ($bakExisting) { throw "A backup '$bakName' already exists on the device; refusing to overwrite '$fname0'." }
-  $existing.Name = $bakName
+  # Rotate backups, keeping the newest 3 (.bak, .bak2, .bak3); never
+  # silently overwrite the device copy itself.
+  $items = $dest.GetFolder.Items()
+  $bak3 = $items | Where-Object { $_.Name -ieq ($fname0 + '.bak3') } | Select-Object -First 1
+  if ($bak3) { $bak3.InvokeVerb('delete') }
+  $bak2 = $items | Where-Object { $_.Name -ieq ($fname0 + '.bak2') } | Select-Object -First 1
+  if ($bak2) { $bak2.Name = $fname0 + '.bak3' }
+  $bak1 = $items | Where-Object { $_.Name -ieq ($fname0 + '.bak') } | Select-Object -First 1
+  if ($bak1) { $bak1.Name = $fname0 + '.bak2' }
+  $existing.Name = $fname0 + '.bak'
 }
 $dest.GetFolder.CopyHere($env:FT_MTP_SRC, 0x14)
 $fname = [System.IO.Path]::GetFileName($env:FT_MTP_SRC)
@@ -306,18 +333,25 @@ def confirm_device_root(root_dir: str) -> Path:
     return resolved
 
 
-def _allowed_fs_roots() -> list[Path]:
+def _confirmed_roots() -> list[Path]:
+    with _CONFIRMED_LOCK:
+        return sorted(_CONFIRMED_ROOTS)
+
+
+def _detected_fs_roots(devices: list[dict[str, Any]] | None = None) -> list[Path]:
     roots: list[Path] = []
-    for d in detect_usb_gps_devices():
+    for d in detect_usb_gps_devices() if devices is None else devices:
         drive = str(d.get("drive") or "")
         if drive and not drive.startswith(_MTP_PREFIX):
             try:
                 roots.append(Path(drive).resolve())
             except OSError:
                 pass
-    with _CONFIRMED_LOCK:
-        roots.extend(sorted(_CONFIRMED_ROOTS))
     return roots
+
+
+def _allowed_fs_roots(devices: list[dict[str, Any]] | None = None) -> list[Path]:
+    return _detected_fs_roots(devices) + _confirmed_roots()
 
 
 def _is_within(path: Path, roots: list[Path]) -> bool:
@@ -330,14 +364,23 @@ def _is_within(path: Path, roots: list[Path]) -> bool:
     return False
 
 
-def validate_device_file_path(file_path_str: str) -> Path:
-    """A filesystem device-import path must live under an allowed root."""
+def validate_device_file_path(
+    file_path_str: str, devices: list[dict[str, Any]] | None = None
+) -> Path:
+    """A filesystem device-import path must live under an allowed root.
+
+    User-confirmed custom roots are checked first so a typed-folder flow
+    never triggers device detection (a PowerShell subprocess on Windows);
+    detected mounts are the fallback. The allowed set is unchanged.
+    """
     fp = Path(file_path_str)
     if fp.suffix.lower() not in _DEVICE_FILE_EXTS:
         raise ValueError(f"Only .gpx/.fit/.tcx device files can be imported: {fp.name}")
     if not fp.exists() or not fp.is_file():
         raise FileNotFoundError(f"File not found on device: {fp.name}")
-    if not _is_within(fp, _allowed_fs_roots()):
+    if not _is_within(fp, _confirmed_roots()) and not _is_within(
+        fp, _detected_fs_roots(devices)
+    ):
         raise PermissionError(
             "That file is not on a detected Garmin device or in a folder you "
             "scanned in the device dialog. Scan the folder first, then import."
@@ -347,15 +390,21 @@ def validate_device_file_path(file_path_str: str) -> Path:
     return fp
 
 
-def validate_device_target_dir(target_dir: str) -> str:
-    """A send target must be a detected device target or inside a confirmed root."""
+def validate_device_target_dir(
+    target_dir: str, devices: list[dict[str, Any]] | None = None
+) -> str:
+    """A send target must be a detected device target or inside a confirmed root.
+
+    Confirmed custom roots are checked before detection so typed-folder
+    sends never spawn device detection; the allowed set is unchanged.
+    """
     if target_dir.startswith(_MTP_PREFIX):
         parts = target_dir[len(_MTP_PREFIX):].split("|")
         if len(parts) < 4 or parts[3].lower() not in _MTP_FOLDERS:
             raise ValueError("Invalid Garmin MTP target folder.")
         detected = {
             str(d.get("target_dir"))
-            for d in detect_usb_gps_devices()
+            for d in (detect_usb_gps_devices() if devices is None else devices)
             if str(d.get("target_dir", "")).startswith(_MTP_PREFIX)
         }
         if target_dir not in detected:
@@ -364,36 +413,36 @@ def validate_device_target_dir(target_dir: str) -> str:
             )
         return target_dir
     dest = Path(target_dir)
-    detected_targets = {
-        str(Path(str(d["target_dir"])).resolve())
-        for d in detect_usb_gps_devices()
-        if d.get("target_dir") and not str(d["target_dir"]).startswith(_MTP_PREFIX)
-    }
     try:
         resolved = dest.resolve()
     except OSError:
         resolved = dest
-    if str(resolved) in detected_targets:
-        return str(dest)
     # Inside a confirmed custom folder (e.g. its GARMIN/NewFiles subfolder).
     # The folder itself may not exist yet (NewFiles creation), so check the
     # resolved path against confirmed roots without requiring existence.
-    with _CONFIRMED_LOCK:
-        confirmed = sorted(_CONFIRMED_ROOTS)
-    for root in confirmed:
+    for root in _confirmed_roots():
         try:
             rel = resolved.relative_to(root)
         except ValueError:
             continue
         if len(rel.parts) <= 2:  # root, root/NewFiles, root/GARMIN/NewFiles
             return str(dest)
+    detected_targets = {
+        str(Path(str(d["target_dir"])).resolve())
+        for d in (detect_usb_gps_devices() if devices is None else devices)
+        if d.get("target_dir") and not str(d["target_dir"]).startswith(_MTP_PREFIX)
+    }
+    if str(resolved) in detected_targets:
+        return str(dest)
     raise PermissionError(
         "That destination is not a detected Garmin device or a folder you "
         "scanned in the device dialog. Scan the device/folder first, then send."
     )
 
 
-def _validate_mtp_file_ref(file_path_str: str) -> tuple[str, str, str, str, str]:
+def _validate_mtp_file_ref(
+    file_path_str: str, devices: list[dict[str, Any]] | None = None
+) -> tuple[str, str, str, str, str]:
     parts = file_path_str[len(_MTP_PREFIX):].split("|")
     if len(parts) < 5:
         raise ValueError("Invalid MTP file reference.")
@@ -404,21 +453,23 @@ def _validate_mtp_file_ref(file_path_str: str) -> tuple[str, str, str, str, str]
         raise ValueError(f"Only .gpx/.fit/.tcx device files can be imported: {filename}")
     detected = {
         (str(d.get("name")), str(d.get("drive", "")).split("|")[-1])
-        for d in detect_usb_gps_devices()
+        for d in (detect_usb_gps_devices() if devices is None else devices)
         if str(d.get("drive", "")).startswith(_MTP_PREFIX)
     }
     if detected and (dev_name, storage_name) not in detected:
         raise PermissionError("That MTP device is not currently detected.")
     return dev_name, storage_name, garmin_name, folder_name, filename
 
-def read_device_file_bytes(file_path_str: str) -> tuple[bytes, str]:
+def read_device_file_bytes(
+    file_path_str: str, devices: list[dict[str, Any]] | None = None
+) -> tuple[bytes, str]:
     """Read a trail file from either a standard filesystem path or a Windows MTP device."""
     if not file_path_str.startswith(_MTP_PREFIX):
-        fp = validate_device_file_path(file_path_str)
+        fp = validate_device_file_path(file_path_str, devices=devices)
         return fp.read_bytes(), fp.name
 
     dev_name, storage_name, garmin_name, folder_name, filename = _validate_mtp_file_ref(
-        file_path_str
+        file_path_str, devices=devices
     )
     with tempfile.TemporaryDirectory(prefix="findtrails_mtp_") as tmpdir:
         ps = r"""
@@ -488,7 +539,37 @@ def _read_garmin_device_name(garmin_dir: Path) -> str:
     return "Garmin Device"
 
 
-def detect_usb_gps_devices() -> list[dict[str, Any]]:
+def clear_detection_cache() -> None:
+    with _DETECTION_LOCK:
+        _DETECTION_CACHE["at"] = 0.0
+        _DETECTION_CACHE["devices"] = None
+
+
+def detect_usb_gps_devices(force_refresh: bool = False) -> list[dict[str, Any]]:
+    """Detected Garmin devices, cached for DETECTION_TTL_SECONDS.
+
+    Dialog open / rescan passes force_refresh=True so a just-plugged-in
+    device appears immediately; per-file validation inside one operation
+    reuses the snapshot instead of re-running detection (on Windows MTP
+    that is a serialized PowerShell subprocess per call).
+    """
+    now = time.monotonic()
+    with _DETECTION_LOCK:
+        cached = _DETECTION_CACHE["devices"]
+        if (
+            not force_refresh
+            and cached is not None
+            and (now - float(_DETECTION_CACHE["at"])) < DETECTION_TTL_SECONDS
+        ):
+            return [dict(d) for d in cached]
+    devices = _detect_usb_gps_devices_uncached()
+    with _DETECTION_LOCK:
+        _DETECTION_CACHE["at"] = time.monotonic()
+        _DETECTION_CACHE["devices"] = [dict(d) for d in devices]
+    return devices
+
+
+def _detect_usb_gps_devices_uncached() -> list[dict[str, Any]]:
     """Detect mounted USB GPS devices (Garmin Fenix / Forerunner / Edge / eTrex / etc.)."""
     devices: list[dict[str, Any]] = []
     candidate_roots: list[Path] = []
@@ -572,8 +653,35 @@ def detect_usb_gps_devices() -> list[dict[str, Any]]:
     return devices
 
 
-def copy_gpx_to_device(gpx_path: Path, target_dir: str) -> Path:
-    target_dir = validate_device_target_dir(target_dir)
+def _rotate_device_backups(dest_file: Path) -> None:
+    """Move dest_file to .bak, shifting older backups, keeping newest 3.
+
+    .bak is newest, then .bak2, .bak3; anything older (including legacy
+    .bak4+ from unbounded accumulation) is pruned. The file being backed
+    up and the incoming file are never deleted.
+    """
+    def bak(n: int) -> Path:
+        suffix = ".bak" if n == 1 else f".bak{n}"
+        return dest_file.with_name(dest_file.name + suffix)
+
+    # Prune legacy backups beyond the cap first.
+    for old in dest_file.parent.glob(dest_file.name + ".bak*"):
+        tail = old.name[len(dest_file.name) + 4:]
+        if tail.isdigit() and int(tail) > MAX_DEVICE_BACKUPS:
+            old.unlink(missing_ok=True)
+    bak(MAX_DEVICE_BACKUPS).unlink(missing_ok=True)
+    for n in range(MAX_DEVICE_BACKUPS - 1, 0, -1):
+        if bak(n).exists():
+            bak(n).replace(bak(n + 1))
+    dest_file.replace(bak(1))
+
+
+def copy_gpx_to_device(
+    gpx_path: Path,
+    target_dir: str,
+    devices: list[dict[str, Any]] | None = None,
+) -> Path:
+    target_dir = validate_device_target_dir(target_dir, devices=devices)
     if target_dir.startswith(_MTP_PREFIX):
         return _copy_to_windows_mtp(gpx_path, target_dir)
     dest_dir = Path(target_dir)
@@ -586,14 +694,172 @@ def copy_gpx_to_device(gpx_path: Path, target_dir: str) -> Path:
         if same:
             return dest_file  # already on device; nothing to do
         # Never silently overwrite: keep the existing file as a backup.
-        backup = dest_file.with_name(dest_file.name + ".bak")
-        counter = 2
-        while backup.exists():
-            backup = dest_file.with_name(f"{dest_file.name}.bak{counter}")
-            counter += 1
-        dest_file.replace(backup)
+        _rotate_device_backups(dest_file)
     shutil.copy2(str(gpx_path), str(dest_file))
     return dest_file
+
+
+def trail_identity_key(
+    start_lat: float, start_lon: float, end_lat: float, end_lon: float,
+    distance_km: float,
+) -> tuple:
+    """Geometry identity for device sync matching (name is never identity).
+
+    Start/end rounded to ~11 m grid (4 dp, jitter-tolerant) plus distance
+    to 10 m. Direction-insensitive: a course recorded either way is the
+    same trail.
+    """
+    a = (round(float(start_lat), 4), round(float(start_lon), 4))
+    b = (round(float(end_lat), 4), round(float(end_lon), 4))
+    ends = tuple(sorted([a, b]))
+    return (ends, round(float(distance_km or 0.0), 2))
+
+
+def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float, radius: float) -> float:
+    p1 = math.radians(lat1)
+    p2 = math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * radius * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _gpx_identity_from_bytes(data: bytes) -> tuple | None:
+    """Lightweight geometry identity from GPX bytes (no gpxpy object graph,
+    elevation smoothing, or GeoJSON; one ElementTree pass over one file).
+
+    Semantics match parse_gpx_bytes exactly for identity purposes: track
+    points win, then route points, then waypoints; start/end are the
+    first/last point of the winning category; track distance uses
+    gpxpy's earth radius (6378137 m, as track.length_2d does) and route
+    distance the app haversine radius (6371000 m), rounded to 0.01 km
+    in the key. Invalid coordinates raise, as the full parse does.
+    """
+    from app.gpx_utils import validate_coordinate
+
+    def local(tag: str) -> str:
+        return tag.rsplit("}", 1)[-1]
+
+    def points_of(parent: Any, child_name: str) -> list[tuple[float, float]]:
+        pts = []
+        for elem in parent:
+            if local(elem.tag) == child_name:
+                pts.append((float(elem.get("lat")), float(elem.get("lon"))))  # type: ignore[arg-type]
+        return pts
+
+    root = ET.fromstring(data)
+
+    # Tracks: distance accumulates within segments only.
+    first = last = None
+    distance_m = 0.0
+    count = 0
+    for trk in root.iter():
+        if local(trk.tag) != "trk":
+            continue
+        for seg in trk:
+            if local(seg.tag) != "trkseg":
+                continue
+            prev = None
+            for lat, lon in points_of(seg, "trkpt"):
+                validate_coordinate(lat, lon, f"track point {count}")
+                if first is None:
+                    first = (lat, lon)
+                last = (lat, lon)
+                count += 1
+                if prev is not None:
+                    distance_m += _haversine_m(prev[0], prev[1], lat, lon, 6378137.0)
+                prev = (lat, lon)
+    if count:
+        return trail_identity_key(first[0], first[1], last[0], last[1],  # type: ignore[index]
+                                  round(distance_m / 1000.0, 2))
+
+    # Routes.
+    first = last = None
+    distance_m = 0.0
+    count = 0
+    for rte in root.iter():
+        if local(rte.tag) != "rte":
+            continue
+        prev = None
+        for lat, lon in points_of(rte, "rtept"):
+            validate_coordinate(lat, lon, f"route point {count}")
+            if first is None:
+                first = (lat, lon)
+            last = (lat, lon)
+            count += 1
+            if prev is not None:
+                distance_m += _haversine_m(prev[0], prev[1], lat, lon, 6371000.0)
+            prev = (lat, lon)
+    if count:
+        return trail_identity_key(first[0], first[1], last[0], last[1],  # type: ignore[index]
+                                  round(distance_m / 1000.0, 2))
+
+    # Waypoints (direct children, as gpxpy collects them); distance 0.
+    wpts = points_of(root, "wpt")
+    if wpts:
+        for idx, (lat, lon) in enumerate(wpts):
+            validate_coordinate(lat, lon, f"waypoint {idx}")
+        return trail_identity_key(wpts[0][0], wpts[0][1], wpts[-1][0], wpts[-1][1], 0.0)
+    return None
+
+
+def clear_identity_cache() -> None:
+    _IDENTITY_CACHE.clear()
+
+
+def device_trail_identity(
+    dt: dict[str, Any], devices: list[dict[str, Any]] | None = None
+) -> tuple | None:
+    """Geometry identity of a device trail file, or None.
+
+    MTP files are not downloaded just to identify them; unparseable or
+    oversized files return None and fall back to ambiguous handling.
+    Results are cached by (path, mtime_ns, size), bounded at 2000.
+    """
+    fp_str = str(dt.get("file_path") or "")
+    if not fp_str or fp_str.startswith(_MTP_PREFIX):
+        return None
+    try:
+        fp = validate_device_file_path(fp_str, devices=devices)
+        st = fp.stat()
+        cache_key = (str(fp.resolve()), st.st_mtime_ns, st.st_size)
+        sentinel = object()
+        cached = _IDENTITY_CACHE.get(cache_key, sentinel)
+        if cached is not sentinel:
+            return cached
+        raw = fp.read_bytes()
+        suffix = fp.suffix.lower()
+        if suffix == ".fit":
+            gpx_bytes, _ = fit_bytes_to_gpx(raw, fallback_name=fp.name)
+        elif suffix == ".gpx":
+            gpx_bytes = raw
+        else:
+            from app.formats import convert_any_to_gpx
+
+            gpx_bytes, _ = convert_any_to_gpx(raw, fp.name)
+        identity = _gpx_identity_from_bytes(gpx_bytes)
+    except Exception:
+        # Failures are not cached: a device unplugged mid-read must not
+        # poison identity for the rest of the session.
+        return None
+    _IDENTITY_CACHE[cache_key] = identity
+    return identity
+
+
+def device_trail_identities(
+    dts: list[dict[str, Any]],
+    devices: list[dict[str, Any]] | None = None,
+    max_workers: int = 4,
+) -> list[tuple | None]:
+    """Identities for many device trails, parallel, order preserved."""
+    if len(dts) <= 1:
+        return [device_trail_identity(dt, devices=devices) for dt in dts]
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(
+        max_workers=max_workers, thread_name_prefix="device-identity"
+    ) as pool:
+        return list(pool.map(lambda dt: device_trail_identity(dt, devices=devices), dts))
 
 
 _SEMICIRCLE_TO_DEG = 180.0 / (2**31)
@@ -687,17 +953,23 @@ def scan_device_trails(root_dir: str | None = None) -> dict[str, Any]:
     """
     Scan connected Garmin USB device(s) (or a custom folder) for existing .gpx and .fit trails.
     """
-    devices = detect_usb_gps_devices()
     roots_to_scan: list[tuple[str, Path]] = []
     items: list[dict[str, Any]] = []
     seen_paths: set[str] = set()
 
     if root_dir and root_dir.strip():
         # Explicitly typed by the user in the device dialog: confirm + remember
-        # it so subsequent import/send calls may use paths under it.
+        # it so subsequent import/send calls may use paths under it. Scanning
+        # a typed folder needs no device detection at all (on Windows that
+        # would spawn the MTP PowerShell probe for nothing).
+        devices: list[dict[str, Any]] = []
         custom = confirm_device_root(root_dir)
         roots_to_scan.append(("Custom Folder", custom))
     else:
+        # Rescan / dialog open: always re-detect so a just-plugged-in
+        # device shows up; the result then serves as the TTL snapshot for
+        # the sync-plan/import validation that follows.
+        devices = detect_usb_gps_devices(force_refresh=True)
         for d in devices:
             if str(d.get("drive", "")).startswith(_MTP_PREFIX):
                 parts = d["drive"][len(_MTP_PREFIX):].split("|")
