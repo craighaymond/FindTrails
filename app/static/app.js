@@ -3887,12 +3887,17 @@ async function openExploreElevationDrawer(feature) {
       const libTrail = state.trails.find((x) => x.id === p.library_id);
       if (libTrail && data.elevation_gain_m == null) data.elevation_gain_m = libTrail.elevation_gain_m;
     } else {
+      const rawActs = Array.isArray(p.activities)
+        ? p.activities
+        : (typeof p.activities === "string" && p.activities.trim().startsWith("[")
+            ? (() => { try { return JSON.parse(p.activities); } catch { return [p.activities]; } })()
+            : (p.activities ? [String(p.activities)] : []));
       const qs = new URLSearchParams({
         source: p.source || "",
         source_id: p.source_id || "",
         name: p.name || "",
         url: p.url || "",
-        activities: Array.isArray(p.activities) ? p.activities.join(",") : "",
+        activities: rawActs.join(","),
       });
       data = await api(`/api/discover/preview?${qs.toString()}`, { signal: ctrl.signal });
     }

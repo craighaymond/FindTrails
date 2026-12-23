@@ -273,26 +273,30 @@ def detect_trail_activity(
     activities: str = "",
 ) -> str:
     """Infer primary activity ('hike', 'bike', 'horse', 'ohv', 'ski') from metadata."""
-    act_tokens = {a.strip().lower() for a in str(activities or "").split(",") if a.strip()}
-    if act_tokens:
-        act_map = {
-            "ski": "ski",
-            "snow": "ski",
-            "mtb": "bike",
-            "bike": "bike",
-            "ohv": "ohv",
-            "4wd": "ohv",
-            "horse": "horse",
-            "hike": "hike",
-        }
-        if len(act_tokens) == 1:
-            only = next(iter(act_tokens))
-            if only in act_map:
-                return act_map[only]
-        elif "hike" not in act_tokens:
-            for key in ("ski", "snow", "ohv", "4wd", "mtb", "bike", "horse"):
-                if key in act_tokens:
-                    return act_map[key]
+    def _norm_act(tok: str) -> str | None:
+        t = tok.strip().lower()
+        if not t:
+            return None
+        if any(w in t for w in ("ski", "snow", "piste")):
+            return "ski"
+        if any(w in t for w in ("4wd", "4x4", "ohv", "atv", "motor")):
+            return "ohv"
+        if any(w in t for w in ("mtb", "bike", "cycl")):
+            return "bike"
+        if any(w in t for w in ("horse", "equest")):
+            return "horse"
+        if any(w in t for w in ("hik", "walk", "foot")):
+            return "hike"
+        return None
+
+    act_norm = {a for a in (_norm_act(tok) for tok in str(activities or "").split(",")) if a}
+    if act_norm:
+        if len(act_norm) == 1:
+            return next(iter(act_norm))
+        if "hike" not in act_norm:
+            for key in ("ski", "ohv", "bike", "horse"):
+                if key in act_norm:
+                    return key
 
     blob = f"{gpx_type} {trail_name} {source} {notes}".lower()
     if any(w in blob for w in ("4wd", "4x4", "jeep", "ohv", "atv", "off-road", "offroad", "motor")):
