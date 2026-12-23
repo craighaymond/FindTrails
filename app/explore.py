@@ -12,7 +12,7 @@ import httpx
 from app.database import (
     get_all_existing_source_keys,
     get_fresh_scanned_tiles,
-    list_trails,
+    list_trails_in_bbox,
     mark_tile_scanned,
     query_discovered_in_bbox,
     upsert_discovered_trails,
@@ -619,6 +619,8 @@ async def _fetch_arcgis_features_adaptive(
         "spatialRel": "esriSpatialRelIntersects",
         "outFields": out_fields,
         "returnGeometry": "true",
+        "maxAllowableOffset": "0.00005",  # ~5 m server-side simplification
+        "geometryPrecision": "6",
         "outSR": "4326",
         "resultRecordCount": "350",
         "f": "json",
@@ -752,15 +754,9 @@ def _rows_to_geojson(
     # RideWithGPS, Garmin, AllTrails, etc. appear in orange ("In Library") on Explore!
     if bbox is not None:
         south, north, west, east = bbox
-        for t in list_trails(include_geojson=True):
-            if (
-                t.get("max_lat") is None
-                or t["max_lat"] < south
-                or t["min_lat"] > north
-                or t["max_lon"] < west
-                or t["min_lon"] > east
-            ):
-                continue
+        # Bbox filtering in SQL (idx_trails_bounds) instead of loading and
+        # json-parsing the whole library on every explore plan/stream event.
+        for t in list_trails_in_bbox(south, north, west, east, include_geojson=True):
             src_key = f"{t.get('source') or ''}::{t.get('source_id') or ''}"
             if src_key in seen_keys:
                 continue
@@ -899,6 +895,32 @@ def plan_explore_tiles(
     }
 
 
+
+def _cached_bbox_geojson(south: float, north: float, west: float, east: float) -> dict[str, Any]:
+    rows = query_discovered_in_bbox(south, north, west, east, limit=600)
+    saved_keys = get_all_existing_source_keys()
+    gj = _rows_to_geojson(rows, saved_keys, bbox=(south, north, west, east))
+    gj["_discovered_count"] = len(rows)
+    return gj
+
+
+def _persist_records_and_build_geojson(
+    records: list[dict[str, Any]],
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    tile_key: str | None,
+    mark_scanned: bool,
+) -> tuple[int, dict[str, Any]]:
+    newly_cached = upsert_discovered_trails(records)
+    if tile_key and mark_scanned:
+        mark_tile_scanned(tile_key, south, north, west, east, len(records))
+    gj = _cached_bbox_geojson(south, north, west, east)
+    gj.pop("_discovered_count", None)
+    return newly_cached, gj
+
+
 async def explore_bbox(
     south: float,
     north: float,
@@ -918,9 +940,11 @@ async def explore_bbox(
     if not refresh:
         if tile_key:
             if tile_key in get_fresh_scanned_tiles([tile_key], ttl_days=TILE_CACHE_TTL_DAYS):
-                cached = query_discovered_in_bbox(south, north, west, east, limit=600)
-                saved_keys = get_all_existing_source_keys()
-                gj = _rows_to_geojson(cached, saved_keys, bbox=(south, north, west, east))
+                loop = asyncio.get_running_loop()
+                gj = await loop.run_in_executor(
+                    get_worker_pool(), _cached_bbox_geojson, south, north, west, east
+                )
+                gj.pop("_discovered_count", None)
                 return {
                     "count": len(gj["features"]),
                     "from_cache": True,
@@ -930,10 +954,11 @@ async def explore_bbox(
                     "geojson": gj,
                 }
         else:
-            cached = query_discovered_in_bbox(south, north, west, east, limit=600)
-            if cached:
-                saved_keys = get_all_existing_source_keys()
-                gj = _rows_to_geojson(cached, saved_keys, bbox=(south, north, west, east))
+            loop = asyncio.get_running_loop()
+            gj = await loop.run_in_executor(
+                get_worker_pool(), _cached_bbox_geojson, south, north, west, east
+            )
+            if gj.pop("_discovered_count", 0):
                 return {
                     "count": len(gj["features"]),
                     "from_cache": True,
@@ -969,14 +994,15 @@ async def explore_bbox(
         source_counts[label] = len(res)
         all_records.extend(res)
 
-    newly_cached = upsert_discovered_trails(all_records)
     # Only cache tile as scanned when OpenStreetMap succeeded so throttled OSM scans
     # don't permanently lock missing trails into the tile cache.
-    if tile_key and osm_ok and any_succeeded:
-        mark_tile_scanned(tile_key, south, north, west, east, len(all_records))
-    rows = query_discovered_in_bbox(south, north, west, east, limit=600)
-    saved_keys = get_all_existing_source_keys()
-    gj = _rows_to_geojson(rows, saved_keys, bbox=(south, north, west, east))
+    loop = asyncio.get_running_loop()
+    newly_cached, gj = await loop.run_in_executor(
+        get_worker_pool(),
+        lambda: _persist_records_and_build_geojson(
+            all_records, south, north, west, east, tile_key, bool(osm_ok and any_succeeded)
+        ),
+    )
 
     return {
         "count": len(gj["features"]),
@@ -1081,44 +1107,7 @@ async def _scan_waymarked_bbox(
     return [r for r in fetched if r]
 
 
-async def _scan_bc_wfs_bbox(
-    client: httpx.AsyncClient,
-    south: float,
-    north: float,
-    west: float,
-    east: float,
-    country: str,
-    state: str,
-) -> list[dict[str, Any]]:
-    _check_host_cooldown("bc")
-    sem = _get_host_semaphore("bc")
-    async with sem:
-        try:
-            resp = await client.get(
-                _BC_WFS_URL,
-                params={
-                    "service": "WFS",
-                    "version": "1.1.0",
-                    "request": "GetFeature",
-                    "typeName": "pub:WHSE_FOREST_TENURE.FTEN_RECREATION_LINES_SVW",
-                    "outputFormat": "json",
-                    "srsName": "EPSG:4326",
-                    "maxFeatures": "200",
-                    "bbox": f"{west},{south},{east},{north},EPSG:4326",
-                },
-                timeout=14.0,
-            )
-            if resp.status_code in (429, 503):
-                _record_host_throttle("bc", resp.status_code, resp.headers.get("Retry-After"))
-                raise _SourceThrottledError("bc", resp.status_code)
-            if resp.status_code != 200:
-                return []
-            feats = resp.json().get("features") or []
-        except _SourceThrottledError:
-            raise
-        except Exception:
-            return []
-
+def _parse_bc_features(feats, country, state):
     grouped: dict[str, dict[str, Any]] = {}
     for feat in feats:
         props = feat.get("properties") or {}
@@ -1174,43 +1163,8 @@ async def _scan_bc_wfs_bbox(
     return records
 
 
-async def _scan_swisstopo_bbox(
-    client: httpx.AsyncClient,
-    south: float,
-    north: float,
-    west: float,
-    east: float,
-    country: str,
-    state: str,
-) -> list[dict[str, Any]]:
-    _check_host_cooldown("ch")
-    sem = _get_host_semaphore("ch")
-    async with sem:
-        try:
-            resp = await client.get(
-                _SWISSTOPO_IDENTIFY_URL,
-                params={
-                    "geometryType": "esriGeometryEnvelope",
-                    "geometry": f"{west},{south},{east},{north}",
-                    "sr": "4326",
-                    "layers": "all:ch.astra.wanderland,ch.astra.mountainbikeland",
-                    "tolerance": "0",
-                    "returnGeometry": "true",
-                    "geometryFormat": "geojson",
-                },
-                timeout=12.0,
-            )
-            if resp.status_code in (429, 503):
-                _record_host_throttle("ch", resp.status_code, resp.headers.get("Retry-After"))
-                raise _SourceThrottledError("ch", resp.status_code)
-            if resp.status_code != 200:
-                return []
-            feats = resp.json().get("results") or []
-        except _SourceThrottledError:
-            raise
-        except Exception:
-            return []
 
+def _parse_swisstopo_features(feats, country, state):
     adapter = SOURCES["ch_swisstopo"]
     records: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -1260,45 +1214,11 @@ async def _scan_swisstopo_bbox(
     return records
 
 
-async def _scan_norway_wfs_bbox(
-    client: httpx.AsyncClient,
-    south: float,
-    north: float,
-    west: float,
-    east: float,
-    country: str,
-    state: str,
-) -> list[dict[str, Any]]:
+
+def _parse_norway_xml(xml_text, country, state):
     import xml.etree.ElementTree as ET
 
-    _check_host_cooldown("no")
-    sem = _get_host_semaphore("no")
-    async with sem:
-        try:
-            resp = await client.get(
-                _NORWAY_WFS_URL,
-                params={
-                    "service": "WFS",
-                    "version": "2.0.0",
-                    "request": "GetFeature",
-                    "typeNames": "app:Fotrute",
-                    "count": "120",
-                    "srsName": "EPSG:4326",
-                    "bbox": f"{south},{west},{north},{east},urn:ogc:def:crs:EPSG::4326",
-                },
-                timeout=14.0,
-            )
-            if resp.status_code in (429, 503):
-                _record_host_throttle("no", resp.status_code, resp.headers.get("Retry-After"))
-                raise _SourceThrottledError("no", resp.status_code)
-            if resp.status_code != 200:
-                return []
-            root = ET.fromstring(resp.text)
-        except _SourceThrottledError:
-            raise
-        except Exception:
-            return []
-
+    root = ET.fromstring(xml_text)
     ns = {
         "gml": "http://www.opengis.net/gml/3.2",
         "app": "http://skjema.geonorge.no/SOSI/produktspesifikasjon/TurOgFriluftsruter/20171210",
@@ -1355,6 +1275,133 @@ async def _scan_norway_wfs_bbox(
         if rec:
             records.append(rec)
     return records
+
+
+
+async def _scan_bc_wfs_bbox(
+    client: httpx.AsyncClient,
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    country: str,
+    state: str,
+) -> list[dict[str, Any]]:
+    _check_host_cooldown("bc")
+    sem = _get_host_semaphore("bc")
+    async with sem:
+        try:
+            resp = await client.get(
+                _BC_WFS_URL,
+                params={
+                    "service": "WFS",
+                    "version": "1.1.0",
+                    "request": "GetFeature",
+                    "typeName": "pub:WHSE_FOREST_TENURE.FTEN_RECREATION_LINES_SVW",
+                    "outputFormat": "json",
+                    "srsName": "EPSG:4326",
+                    "maxFeatures": "200",
+                    "bbox": f"{west},{south},{east},{north},EPSG:4326",
+                },
+                timeout=14.0,
+            )
+            if resp.status_code in (429, 503):
+                _record_host_throttle("bc", resp.status_code, resp.headers.get("Retry-After"))
+                raise _SourceThrottledError("bc", resp.status_code)
+            if resp.status_code != 200:
+                return []
+            feats = resp.json().get("features") or []
+        except _SourceThrottledError:
+            raise
+        except Exception:
+            return []
+
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(get_worker_pool(), lambda: _parse_bc_features(feats, country, state))
+
+
+async def _scan_swisstopo_bbox(
+    client: httpx.AsyncClient,
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    country: str,
+    state: str,
+) -> list[dict[str, Any]]:
+    _check_host_cooldown("ch")
+    sem = _get_host_semaphore("ch")
+    async with sem:
+        try:
+            resp = await client.get(
+                _SWISSTOPO_IDENTIFY_URL,
+                params={
+                    "geometryType": "esriGeometryEnvelope",
+                    "geometry": f"{west},{south},{east},{north}",
+                    "sr": "4326",
+                    "layers": "all:ch.astra.wanderland,ch.astra.mountainbikeland",
+                    "tolerance": "0",
+                    "returnGeometry": "true",
+                    "geometryFormat": "geojson",
+                },
+                timeout=12.0,
+            )
+            if resp.status_code in (429, 503):
+                _record_host_throttle("ch", resp.status_code, resp.headers.get("Retry-After"))
+                raise _SourceThrottledError("ch", resp.status_code)
+            if resp.status_code != 200:
+                return []
+            feats = resp.json().get("results") or []
+        except _SourceThrottledError:
+            raise
+        except Exception:
+            return []
+
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(get_worker_pool(), lambda: _parse_swisstopo_features(feats, country, state))
+
+
+async def _scan_norway_wfs_bbox(
+    client: httpx.AsyncClient,
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    country: str,
+    state: str,
+) -> list[dict[str, Any]]:
+    import xml.etree.ElementTree as ET
+
+    _check_host_cooldown("no")
+    sem = _get_host_semaphore("no")
+    async with sem:
+        try:
+            resp = await client.get(
+                _NORWAY_WFS_URL,
+                params={
+                    "service": "WFS",
+                    "version": "2.0.0",
+                    "request": "GetFeature",
+                    "typeNames": "app:Fotrute",
+                    "count": "120",
+                    "srsName": "EPSG:4326",
+                    "bbox": f"{south},{west},{north},{east},urn:ogc:def:crs:EPSG::4326",
+                },
+                timeout=14.0,
+            )
+            if resp.status_code in (429, 503):
+                _record_host_throttle("no", resp.status_code, resp.headers.get("Retry-After"))
+                raise _SourceThrottledError("no", resp.status_code)
+            if resp.status_code != 200:
+                return []
+            xml_text = resp.text
+        except _SourceThrottledError:
+            raise
+        except Exception:
+            return []
+
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(get_worker_pool(), lambda: _parse_norway_xml(xml_text, country, state))
 
 
 def _build_explore_tasks(
@@ -1626,9 +1673,11 @@ async def stream_explore_bbox(
 
     if not refresh and tile_key:
         if tile_key in get_fresh_scanned_tiles([tile_key], ttl_days=TILE_CACHE_TTL_DAYS):
-            cached = query_discovered_in_bbox(south, north, west, east, limit=600)
-            saved_keys = get_all_existing_source_keys()
-            gj = _rows_to_geojson(cached, saved_keys, bbox=(south, north, west, east))
+            loop = asyncio.get_running_loop()
+            gj = await loop.run_in_executor(
+                get_worker_pool(), _cached_bbox_geojson, south, north, west, east
+            )
+            gj.pop("_discovered_count", None)
             yield {
                 "event": "done",
                 "count": len(gj["features"]),
@@ -1714,8 +1763,14 @@ async def stream_explore_bbox(
             source_counts[label] = len(res)
             total_records += len(res)
             if res:
-                newly_cached += upsert_discovered_trails(res)
-                gj = _raw_records_to_geojson(res, saved_keys)
+                def _persist_and_convert(records=res):
+                    return upsert_discovered_trails(records), _raw_records_to_geojson(
+                        records, saved_keys
+                    )
+
+                loop = asyncio.get_running_loop()
+                added, gj = await loop.run_in_executor(get_worker_pool(), _persist_and_convert)
+                newly_cached += added
             else:
                 gj = {"type": "FeatureCollection", "features": []}
 
