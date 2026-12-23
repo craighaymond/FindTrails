@@ -96,6 +96,16 @@ links) and trail imports are capped at 50 MB per file. In-app updates are
 verified against GitHub's published SHA-256 checksum before anything runs;
 if no checksum is published, FindTrails asks you to download manually.
 
+## Accessibility & Keyboard
+
+Dialogs behave like real dialogs (focus moves in, Tab stays inside,
+Escape closes, focus returns to the button that opened them). Trail lists
+are keyboard-operable: Tab to a row, use ↑/↓ to move between rows, and
+Enter/Space to select. If the map library (loaded from a CDN) can't load,
+the library, search, and downloads still work and the map area explains
+what happened instead of hanging. A brief server hiccup shows a
+"Reconnecting…" banner rather than declaring the app closed.
+
 ## Support
 
 FindTrails is an open-source side project built for fun and shared freely—zero expectation of sponsorship. If it saved you some time or made planning a trip a little easier, feel free to star the repo or leave a note in the optional **[digital tip jar on GitHub Sponsors](https://github.com/sponsors/craighaymond)**. Thanks for checking it out!
