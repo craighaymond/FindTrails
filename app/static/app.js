@@ -483,8 +483,8 @@ const TRAIL_TYPE_SVGS = {
   hiking: `<svg class="trail-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13" cy="4" r="2"/><path d="M13 7l-2 6 3 3 1 5"/><path d="M11 13l-3 4-2 4"/><path d="M13 8l4 3"/><path d="M18 9v12"/></svg>`,
   // Minimal 2-wheel bicycle outline
   bike: `<svg class="trail-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="17.5" r="3.5"/><circle cx="18.5" cy="17.5" r="3.5"/><path d="M15 6h3l2 4.5"/><path d="M5.5 17.5L10 9h5l3.5 8.5"/><path d="M10 9l2 8.5"/></svg>`,
-  // Simple horse head & neck outline
-  horse: `<svg class="trail-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 20V11l4-6 2-2 2 2 5 3-1 3-3 1-2 2v6"/><path d="M10 8h.01"/></svg>`,
+  // Classic arched-neck horse / knight profile outline
+  horse: `<svg class="trail-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20h12l-2.5-5.5c1-1.5 2-2 3.5-1.5l2-1.5-2.5-4.5-4.5-2.5L11 2l-1.5 3C6.5 7.5 5 12 5 20z"/><circle cx="13" cy="8" r="0.8" fill="currentColor"/></svg>`,
   // Simple boxy 4WD/Jeep outline
   ohv: `<svg class="trail-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 15V9l2-3h9l2 3h5v6h-2"/><path d="M9 15h6"/><circle cx="6.5" cy="16.5" r="2.5"/><circle cx="17.5" cy="16.5" r="2.5"/></svg>`,
   // Crossed skis outline
