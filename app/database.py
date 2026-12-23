@@ -499,6 +499,15 @@ def mark_tile_scanned(
         )
 
 
+def get_discovered_trail_by_key(cache_key: str) -> dict[str, Any] | None:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT * FROM discovered_cache WHERE cache_key = ?",
+            (cache_key,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
 def clear_discovered_cache() -> int:
     with get_db() as conn:
         cur = conn.execute("DELETE FROM discovered_cache")

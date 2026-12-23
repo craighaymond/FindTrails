@@ -164,10 +164,43 @@ class PoliteDownloadManager:
 
                 try:
                     adapter = get_source(next_item.source)
-                    gpx_bytes, filename = await adapter.download_gpx(
-                        next_item.source_id,
-                        fallback_name=next_item.name,
-                    )
+                    try:
+                        gpx_bytes, filename = await adapter.download_gpx(
+                            next_item.source_id,
+                            fallback_name=next_item.name,
+                        )
+                    except Exception:
+                        # Fallback: if this trail was discovered in Explore, build GPX from cached GeoJSON
+                        from app.database import get_discovered_trail_by_key
+                        import json as _json
+                        import gpxpy.gpx as _gpx
+
+                        cached = get_discovered_trail_by_key(f"{next_item.source}::{next_item.source_id}")
+                        if not cached or not cached.get("geojson"):
+                            raise
+                        geom = _json.loads(cached["geojson"]) if isinstance(cached["geojson"], str) else cached["geojson"]
+                        gtype = (geom or {}).get("type")
+                        coords = (geom or {}).get("coordinates") or []
+                        lines = [coords] if gtype == "LineString" else (coords if gtype == "MultiLineString" else [])
+                        if not lines:
+                            raise
+                        gpx = _gpx.GPX()
+                        gpx.creator = f"FindTrails ({next_item.source})"
+                        tname = cached.get("name") or next_item.name
+                        gpx.name = tname
+                        trk = _gpx.GPXTrack(name=tname)
+                        gpx.tracks.append(trk)
+                        for line in lines:
+                            seg = _gpx.GPXTrackSegment()
+                            for pt in line:
+                                if len(pt) >= 2:
+                                    seg.points.append(_gpx.GPXTrackPoint(latitude=float(pt[1]), longitude=float(pt[0])))
+                            if len(seg.points) >= 2:
+                                trk.segments.append(seg)
+                        if not trk.segments:
+                            raise
+                        gpx_bytes = gpx.to_xml().encode("utf-8")
+                        filename = f"{tname}.gpx"
                     result = await asyncio.to_thread(
                         ingest_gpx_bytes,
                         gpx_bytes,
