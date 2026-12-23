@@ -18,6 +18,7 @@ from app.database import (
     update_trail_stats,
 )
 from app.elevation import enrich_gpx_elevation
+from app.file_safety import atomic_replace_with_backup
 from app.geocoder import reverse_geocode_offline, sanitize_fs_name
 from app.gpx_utils import haversine_m, parse_gpx_bytes
 from app.threading_pool import get_worker_pool
@@ -297,8 +298,18 @@ def _enrich_single_trail(t: dict[str, Any]) -> tuple[int, Any, bool] | None:
         if parsed.elevation_gain_m == 0.0 and parsed.elevation_loss_m == 0.0:
             new_data, did_ele = enrich_gpx_elevation(data)
             if did_ele:
-                path.write_bytes(new_data)
-                parsed = parse_gpx_bytes(new_data, fallback_name=path.name, override_name=t["name"])
+                # Validate before replacing: enriched GPX must parse and keep
+                # every point; then atomic replace with a .bak of the original.
+                new_parsed = parse_gpx_bytes(
+                    new_data, fallback_name=path.name, override_name=t["name"]
+                )
+                if new_parsed.point_count != parsed.point_count:
+                    raise ValueError(
+                        "Elevation enrichment changed the point count "
+                        f"({parsed.point_count} -> {new_parsed.point_count}); file left unchanged."
+                    )
+                atomic_replace_with_backup(path, new_data)
+                parsed = new_parsed
         return (t["id"], parsed, did_ele)
     except Exception:
         return None
