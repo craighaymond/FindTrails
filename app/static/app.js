@@ -820,13 +820,25 @@ function initMap() {
       },
     });
 
-    // Click cluster to zoom in
-    map.on("click", "clusters", async (e) => {
-      const features = map.queryRenderedFeatures(e.point, { layers: ["clusters"] });
+    // Click cluster to zoom in (generous 16px hit box so the entire circle & number are easy to click on 3D globe)
+    map.on("click", async (e) => {
+      if (state.isBoxZoom) return;
+      const pad = 16;
+      const box = [
+        [e.point.x - pad, e.point.y - pad],
+        [e.point.x + pad, e.point.y + pad],
+      ];
+      const features = map.queryRenderedFeatures(box, { layers: ["clusters", "cluster-count"] });
       if (!features.length) return;
-      const clusterId = features[0].properties.cluster_id;
-      const zoom = await map.getSource("trail-points").getClusterExpansionZoom(clusterId);
-      map.easeTo({ center: features[0].geometry.coordinates, zoom: Math.min(zoom + 1, 14) });
+      const f = features[0];
+      const clusterId = f.properties.cluster_id;
+      if (clusterId == null) return;
+      try {
+        const zoom = await map.getSource("trail-points").getClusterExpansionZoom(clusterId);
+        map.easeTo({ center: f.geometry.coordinates, zoom: Math.min(zoom + 1, 14) });
+      } catch {
+        map.easeTo({ center: f.geometry.coordinates, zoom: Math.min(map.getZoom() + 2.5, 14) });
+      }
     });
 
     const hoverPopup = new maplibregl.Popup({
@@ -898,7 +910,7 @@ function initMap() {
       setMapHoverDot(state.map, state.mapLoaded, "elev-hover-dot", null);
     });
 
-    ["clusters", "unclustered-point", "trail-lines-layer"].forEach((layer) => {
+    ["clusters", "cluster-count", "unclustered-point", "trail-lines-layer"].forEach((layer) => {
       map.on("mouseenter", layer, () => (map.getCanvas().style.cursor = "pointer"));
       map.on("mouseleave", layer, () => (map.getCanvas().style.cursor = ""));
     });
@@ -1139,6 +1151,12 @@ document.getElementById("btn-terrain").addEventListener("click", (e) => {
   if (state.map && state.mapLoaded) {
     try {
       if (state.isTerrain3D) {
+        if (state.isGlobe) {
+          state.isGlobe = false;
+          const projBtn = document.getElementById("btn-projection");
+          if (projBtn) projBtn.textContent = "Flat Map";
+          try { state.map.setProjection({ type: "mercator" }); } catch {}
+        }
         state.map.setTerrain({ source: "terrain-dem", exaggeration: 1.35 });
         if (hint) {
         hint.textContent = IS_MAC
@@ -1150,10 +1168,12 @@ document.getElementById("btn-terrain").addEventListener("click", (e) => {
           syncTerrainHelpPosition();
         }
         if (state.map.getZoom() >= 8) {
-          state.map.easeTo({ pitch: 58, duration: 700 });
+          state.map.easeTo({ pitch: 58, zoom: state.map.getZoom() - 0.001, duration: 700 });
         } else {
+          state.map.triggerRepaint();
           toast("3D Terrain enabled! Zoom into a trail, then right-click + drag to rotate & tilt.");
         }
+        state.map.once("idle", () => state.map && state.map.triggerRepaint());
       } else {
         state.map.setTerrain(null);
         state.map.easeTo({ pitch: 0, bearing: 0, duration: 500 });
@@ -3279,6 +3299,75 @@ function _exploreFeatureBounds(geom) {
   return minLon <= maxLon && minLat <= maxLat ? [[minLon, minLat], [maxLon, maxLat]] : null;
 }
 
+let exploreHoveredKey = null;
+
+function _applyExploreHighlightPaint() {
+  if (!exploreMap || !exploreMapLoaded || !exploreMap.getLayer("explore-lines-main")) return;
+  const activeKey = exploreHoveredKey || exploreFocusedKey || null;
+  if (activeKey) {
+    const isHit = ["==", ["get", "cache_key"], activeKey];
+    exploreMap.setPaintProperty("explore-lines-casing", "line-color", ["case", isHit, "#ffffff", "#0b1116"]);
+    exploreMap.setPaintProperty("explore-lines-casing", "line-width", ["case", isHit, 9.0, 2.4]);
+    exploreMap.setPaintProperty("explore-lines-casing", "line-opacity", ["case", isHit, 0.95, 0.22]);
+
+    exploreMap.setPaintProperty("explore-lines-main", "line-color", [
+      "case",
+      isHit,
+      "#ff2e97",
+      ["coalesce", ["get", "_color"], "#38bdf8"],
+    ]);
+    exploreMap.setPaintProperty("explore-lines-main", "line-width", ["case", isHit, 5.0, 1.8]);
+    exploreMap.setPaintProperty("explore-lines-main", "line-opacity", ["case", isHit, 1.0, 0.25]);
+
+    if (exploreMap.getLayer("explore-badges-circle")) {
+      exploreMap.setPaintProperty("explore-badges-circle", "circle-radius", ["case", isHit, 14.0, 7.0]);
+      exploreMap.setPaintProperty("explore-badges-circle", "circle-color", [
+        "case",
+        isHit,
+        "#ff2e97",
+        ["coalesce", ["get", "_color"], "#38bdf8"],
+      ]);
+      exploreMap.setPaintProperty("explore-badges-circle", "circle-opacity", ["case", isHit, 1.0, 0.3]);
+      exploreMap.setPaintProperty("explore-badges-circle", "circle-stroke-width", ["case", isHit, 3, 2]);
+      exploreMap.setPaintProperty("explore-badges-circle", "circle-stroke-color", ["case", isHit, "#ffffff", "#0b1116"]);
+    }
+  } else {
+    exploreMap.setPaintProperty("explore-lines-casing", "line-color", "#0b1116");
+    exploreMap.setPaintProperty("explore-lines-casing", "line-width", 4.2);
+    exploreMap.setPaintProperty("explore-lines-casing", "line-opacity", 0.72);
+
+    exploreMap.setPaintProperty("explore-lines-main", "line-color", ["coalesce", ["get", "_color"], "#38bdf8"]);
+    exploreMap.setPaintProperty("explore-lines-main", "line-width", 2.4);
+    exploreMap.setPaintProperty("explore-lines-main", "line-opacity", 0.95);
+
+    if (exploreMap.getLayer("explore-badges-circle")) {
+      exploreMap.setPaintProperty("explore-badges-circle", "circle-radius", 9.5);
+      exploreMap.setPaintProperty("explore-badges-circle", "circle-color", ["coalesce", ["get", "_color"], "#38bdf8"]);
+      exploreMap.setPaintProperty("explore-badges-circle", "circle-opacity", 1.0);
+      exploreMap.setPaintProperty("explore-badges-circle", "circle-stroke-width", 2);
+      exploreMap.setPaintProperty("explore-badges-circle", "circle-stroke-color", "#0b1116");
+    }
+  }
+}
+
+function setExploreHoverHighlight(key) {
+  const next = key || null;
+  if (next === exploreHoveredKey) return;
+  exploreHoveredKey = next;
+  _applyExploreHighlightPaint();
+}
+
+const _exploreTrailListEl = document.getElementById("explore-trail-list");
+if (_exploreTrailListEl) {
+  _exploreTrailListEl.addEventListener("mouseover", (e) => {
+    const row = e.target.closest(".explore-trail-row");
+    setExploreHoverHighlight(row ? row.dataset.exploreKey : null);
+  });
+  _exploreTrailListEl.addEventListener("mouseleave", () => {
+    setExploreHoverHighlight(null);
+  });
+}
+
 function renderExploreLayer() {
   if (!exploreMap || !exploreMapLoaded) return;
   const visible = getVisibleExploreFeatures();
@@ -3312,6 +3401,7 @@ function renderExploreLayer() {
   if (exploreMap.getSource("explore-badges")) {
     exploreMap.getSource("explore-badges").setData({ type: "FeatureCollection", features: badgeFeatures });
   }
+  _applyExploreHighlightPaint();
   renderExploreSidebarList(decorated);
 }
 
@@ -3997,27 +4087,36 @@ function ensureExploreMap() {
       },
     });
 
-    exploreMap.on("click", "explore-clusters", async (e) => {
-      const f = e.features?.[0];
-      if (!f) return;
-      const cid = f.properties.cluster_id;
+    // Generous 16px hit box so the entire cluster circle & number are easily clickable even in 3D Globe projection
+    exploreMap.on("click", async (e) => {
+      if (exploreIsBoxZoom) return;
+      if (exploreMap.getZoom() >= 9.8) return;
+      const pad = 16;
+      const box = [
+        [e.point.x - pad, e.point.y - pad],
+        [e.point.x + pad, e.point.y + pad],
+      ];
+      const hits = exploreMap.queryRenderedFeatures(box, {
+        layers: ["explore-clusters", "explore-cluster-count", "explore-cluster-single"],
+      });
+      if (!hits.length) return;
+      const f = hits[0];
       const coords = f.geometry.coordinates;
-      try {
-        const expZoom = await exploreMap.getSource("explore-cluster-pts").getClusterExpansionZoom(cid);
-        const targetZoom = Math.min(12.2, Math.max(expZoom + 1.0, exploreMap.getZoom() + 2.5));
-        exploreMap.easeTo({ center: coords, zoom: targetZoom, duration: 650 });
-      } catch {
-        exploreMap.easeTo({ center: coords, zoom: Math.min(12.2, exploreMap.getZoom() + 2.5), duration: 650 });
+      const cid = f.properties?.cluster_id;
+      if (cid != null) {
+        try {
+          const expZoom = await exploreMap.getSource("explore-cluster-pts").getClusterExpansionZoom(cid);
+          const targetZoom = Math.min(12.2, Math.max(expZoom + 1.0, exploreMap.getZoom() + 2.5));
+          exploreMap.easeTo({ center: coords, zoom: targetZoom, duration: 650 });
+        } catch {
+          exploreMap.easeTo({ center: coords, zoom: Math.min(12.2, exploreMap.getZoom() + 2.5), duration: 650 });
+        }
+      } else {
+        exploreMap.easeTo({ center: coords, zoom: 12.2, duration: 650 });
       }
     });
 
-    exploreMap.on("click", "explore-cluster-single", (e) => {
-      const f = e.features?.[0];
-      if (!f) return;
-      exploreMap.easeTo({ center: f.geometry.coordinates, zoom: 12.2, duration: 650 });
-    });
-
-    ["explore-clusters", "explore-cluster-single"].forEach((lid) => {
+    ["explore-clusters", "explore-cluster-count", "explore-cluster-single"].forEach((lid) => {
       exploreMap.on("mouseenter", lid, () => {
         exploreMap.getCanvas().style.cursor = "pointer";
       });
@@ -4298,10 +4397,27 @@ document.getElementById("btn-explore-terrain").addEventListener("click", (e) => 
   e.target.classList.toggle("active", exploreIsTerrain);
   if (exploreMap && exploreMapLoaded) {
     if (exploreIsTerrain) {
+      // MapLibre GL v5 3D terrain draping can render black in globe projection;
+      // switch cleanly to mercator before attaching the DEM terrain mesh.
+      if (exploreIsGlobe) {
+        exploreIsGlobe = false;
+        const projBtn = document.getElementById("btn-explore-projection");
+        if (projBtn) projBtn.textContent = "Flat Map";
+        try { exploreMap.setProjection({ type: "mercator" }); } catch {}
+      }
       exploreMap.setTerrain({ source: "explore-terrain-dem", exaggeration: 1.35 });
-      if (exploreMap.getZoom() >= 8) exploreMap.easeTo({ pitch: 58, duration: 700 });
+      const targetPitch = exploreMap.getZoom() >= 8 ? Math.max(58, exploreMap.getPitch()) : exploreMap.getPitch();
+      exploreSuppressNextAutoScan = true;
+      exploreMap.easeTo({
+        pitch: targetPitch,
+        zoom: Math.max(2, exploreMap.getZoom() - 0.001),
+        duration: 650,
+      });
+      exploreMap.triggerRepaint();
+      exploreMap.once("idle", () => exploreMap && exploreMap.triggerRepaint());
     } else {
       exploreMap.setTerrain(null);
+      exploreSuppressNextAutoScan = true;
       exploreMap.easeTo({ pitch: 0, bearing: 0, duration: 500 });
     }
   }
