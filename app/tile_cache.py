@@ -37,6 +37,9 @@ from app.version import APP_VERSION
 USER_AGENT = f"FindTrails/{APP_VERSION} (+https://github.com/craighaymond/FindTrails)"
 MAX_TILE_BYTES = 2 * 1024 * 1024
 _DAY = 86400
+# LRU last-access writes are throttled: a hit only rewrites last_access if
+# it is at least this old, so serving tiles is not a SQLite write per tile.
+TOUCH_THROTTLE_SECONDS = 3600
 
 
 @dataclass(frozen=True)
@@ -46,7 +49,7 @@ class TileSource:
     max_zoom: int
     default_ttl: int  # seconds, used when upstream sends no cache headers
     min_ttl: int = 0  # policy floor (OSM: 7 days)
-    concurrency: int = 4
+    concurrency: int = 12  # parallel upstream fetches (OSM policy: 2)
 
 
 TILE_SOURCES: dict[str, TileSource] = {
@@ -133,8 +136,19 @@ class TileCache:
     def __init__(self, root: Path | None = None):
         self.root = root or cache_dir()
         self._lock = threading.Lock()
-        self._semaphores: dict[str, asyncio.Semaphore] = {}
+        self._semaphores: dict[str, tuple[asyncio.AbstractEventLoop,
+                                          asyncio.Semaphore]] = {}
         self._evict_task: asyncio.Task | None = None
+        # Shared pooled upstream client: one keep-alive connection pool for
+        # all tile fetches instead of a DNS+TCP+TLS handshake per tile.
+        # Keyed by transport (None = real network; tests inject a mock) and
+        # recreated when the event loop changes (tests use asyncio.run).
+        self._clients: dict[int, tuple[asyncio.AbstractEventLoop,
+                                       httpx.AsyncClient]] = {}
+        self._inflight: dict[tuple, asyncio.Task] = {}
+        # In-memory last-access overlay: hits update this (no SQLite write);
+        # DB writes are throttled, eviction consults both so LRU stays exact.
+        self._recent: dict[tuple, float] = {}
 
     # -- index ------------------------------------------------------------
     def _db(self) -> sqlite3.Connection:
@@ -156,24 +170,33 @@ class TileCache:
     def _lookup(self, source: str, z: int, x: int, y: int) -> dict | None:
         with self._lock, self._db() as conn:
             row = conn.execute(
-                "SELECT ext,size,content_type,etag,last_modified,expires_at "
+                "SELECT ext,size,content_type,etag,last_modified,expires_at,last_access "
                 "FROM tiles WHERE source=? AND z=? AND x=? AND y=?",
                 (source, z, x, y),
             ).fetchone()
         if not row:
             return None
-        ext, size, ctype, etag, lm, expires = row
+        ext, size, ctype, etag, lm, expires, last_access = row
         path = self._path(source, z, x, y, ext)
         if not path.exists():
             return None
         return {"path": path, "size": size, "content_type": ctype,
-                "etag": etag, "last_modified": lm, "expires_at": expires}
+                "etag": etag, "last_modified": lm, "expires_at": expires,
+                "last_access": max(
+                    last_access or 0,
+                    self._recent.get((source, z, x, y), 0))}
 
-    def _touch(self, source: str, z: int, x: int, y: int) -> None:
+    def _touch(self, source: str, z: int, x: int, y: int,
+               last_access: float | None = None) -> None:
+        now = time.time()
+        self._recent[(source, z, x, y)] = now
+        if last_access is not None \
+                and now - last_access < TOUCH_THROTTLE_SECONDS:
+            return  # recent enough in DB; in-memory overlay has it
         with self._lock, self._db() as conn:
             conn.execute(
                 "UPDATE tiles SET last_access=? WHERE source=? AND z=? AND x=? AND y=?",
-                (time.time(), source, z, x, y),
+                (now, source, z, x, y),
             )
 
     def _store(self, source: TileSource, z: int, x: int, y: int, data: bytes,
@@ -248,9 +271,11 @@ class TileCache:
             if total <= cap_bytes:
                 return 0
             rows = conn.execute(
-                "SELECT source,z,x,y,ext,size FROM tiles ORDER BY last_access ASC"
+                "SELECT source,z,x,y,ext,size,last_access FROM tiles"
             ).fetchall()
-            for source, z, x, y, ext, size in rows:
+            rows.sort(key=lambda r: max(
+                r[6] or 0, self._recent.get((r[0], r[1], r[2], r[3]), 0)))
+            for source, z, x, y, ext, size, _la in rows:
                 if total <= cap_bytes:
                     break
                 self._path(source, z, x, y, ext).unlink(missing_ok=True)
@@ -273,10 +298,30 @@ class TileCache:
 
     # -- fetch --------------------------------------------------------------
     def _semaphore(self, source: TileSource) -> asyncio.Semaphore:
-        sem = self._semaphores.get(source.name)
-        if sem is None:
-            sem = self._semaphores[source.name] = asyncio.Semaphore(source.concurrency)
-        return sem
+        loop = asyncio.get_running_loop()
+        cached = self._semaphores.get(source.name)
+        if cached is None or cached[0] is not loop:
+            sem = asyncio.Semaphore(source.concurrency)
+            self._semaphores[source.name] = (loop, sem)
+            return sem
+        return cached[1]
+
+    def _client(self, transport: httpx.AsyncBaseTransport | None
+                ) -> httpx.AsyncClient:
+        """Shared pooled client (keep-alive), recreated per event loop."""
+        loop = asyncio.get_running_loop()
+        key = id(transport)
+        cached = self._clients.get(key)
+        if cached is not None and cached[0] is loop and not cached[1].is_closed:
+            return cached[1]
+        client = httpx.AsyncClient(
+            transport=transport, timeout=15.0, trust_env=False,
+            follow_redirects=True,
+            limits=httpx.Limits(max_connections=32,
+                                max_keepalive_connections=32,
+                                keepalive_expiry=60.0))
+        self._clients[key] = (loop, client)
+        return client
 
     async def get_tile(self, source_name: str, z: int, x: int, y: int, *,
                        enabled: bool, cap_bytes: int,
@@ -285,13 +330,33 @@ class TileCache:
         """Return (status, body, content_type, cache_state).
 
         cache_state: hit | miss | stale | revalidated | passthrough | error
+        Concurrent requests for the same tile share one upstream fetch.
         """
+        key = (source_name, z, x, y, enabled)
+        task = self._inflight.get(key)
+        if task is None:
+            task = asyncio.ensure_future(self._get_tile(
+                source_name, z, x, y, enabled=enabled,
+                cap_bytes=cap_bytes, transport=transport))
+            self._inflight[key] = task
+            task.add_done_callback(
+                lambda _t, k=key: self._inflight.pop(k, None))
+        return await asyncio.shield(task)
+
+    async def _get_tile(self, source_name: str, z: int, x: int, y: int, *,
+                        enabled: bool, cap_bytes: int,
+                        transport: httpx.AsyncBaseTransport | None = None,
+                        ) -> tuple[int, bytes, str, str]:
         source = TILE_SOURCES[source_name]
         now = time.time()
-        entry = self._lookup(source_name, z, x, y) if enabled else None
+        # All cache disk/SQLite work runs off the event loop.
+        entry = await asyncio.to_thread(
+            self._lookup, source_name, z, x, y) if enabled else None
         if entry and entry["expires_at"] > now:
-            self._touch(source_name, z, x, y)
-            return 200, entry["path"].read_bytes(), entry["content_type"], "hit"
+            await asyncio.to_thread(
+                self._touch, source_name, z, x, y, entry["last_access"])
+            data = await asyncio.to_thread(entry["path"].read_bytes)
+            return 200, data, entry["content_type"], "hit"
 
         headers = {"User-Agent": USER_AGENT, "Accept": "image/png,image/*"}
         if entry:  # expired: conditional revalidation, never no-cache
@@ -300,30 +365,34 @@ class TileCache:
             if entry["last_modified"]:
                 headers["If-Modified-Since"] = entry["last_modified"]
 
+        async def stale() -> tuple[int, bytes, str, str]:
+            await asyncio.to_thread(
+                self._touch, source_name, z, x, y, entry["last_access"])
+            data = await asyncio.to_thread(entry["path"].read_bytes)
+            return 200, data, entry["content_type"], "stale"
+
         try:
             async with self._semaphore(source):
-                async with httpx.AsyncClient(
-                        transport=transport, timeout=15.0, trust_env=False,
-                        follow_redirects=True) as client:
-                    resp = await client.get(upstream_url(source, z, x, y),
-                                            headers=headers)
+                resp = await self._client(transport).get(
+                    upstream_url(source, z, x, y), headers=headers)
         except Exception:
             if entry:  # offline grace: stale beats blank
-                self._touch(source_name, z, x, y)
-                return 200, entry["path"].read_bytes(), entry["content_type"], "stale"
+                return await stale()
             return 502, b"", "text/plain", "error"
 
         if resp.status_code == 304 and entry:
-            self._refresh_expiry(source, z, x, y, resp.headers, now)
-            return 200, entry["path"].read_bytes(), entry["content_type"], "revalidated"
+            await asyncio.to_thread(
+                self._refresh_expiry, source, z, x, y, resp.headers, now)
+            data = await asyncio.to_thread(entry["path"].read_bytes)
+            return 200, data, entry["content_type"], "revalidated"
         if resp.status_code == 404:
             if entry:
-                self._drop(source_name, z, x, y)  # respect upstream deletion
+                # respect upstream deletion
+                await asyncio.to_thread(self._drop, source_name, z, x, y)
             return 404, b"", "text/plain", "error"
         if resp.status_code != 200:
             if entry:
-                self._touch(source_name, z, x, y)
-                return 200, entry["path"].read_bytes(), entry["content_type"], "stale"
+                return await stale()
             return 502, b"", "text/plain", "error"
 
         data = resp.content
@@ -336,13 +405,14 @@ class TileCache:
             if detected is not None and len(data) <= MAX_TILE_BYTES * 4:
                 return 200, data, detected[0], "passthrough"
             if entry:
-                return 200, entry["path"].read_bytes(), entry["content_type"], "stale"
+                return await stale()
             return 502, b"", "text/plain", "error"
 
         ctype, ext = detected
         if not enabled:
             return 200, data, ctype, "passthrough"
-        self._store(source, z, x, y, data, ctype, ext, resp.headers, now)
+        await asyncio.to_thread(
+            self._store, source, z, x, y, data, ctype, ext, resp.headers, now)
         self._schedule_eviction(cap_bytes)
         return 200, data, ctype, "miss"
 

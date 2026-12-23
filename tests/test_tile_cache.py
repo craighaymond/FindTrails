@@ -240,3 +240,79 @@ def test_frontend_uses_proxy_and_esri_stays_direct():
     assert "server.arcgisonline.com/ArcGIS/rest/services/World_Imagery" in js
     assert "© OpenTopoMap" in js and "© OpenStreetMap contributors" in js
     assert "onclick=" not in js
+
+
+# ------------------------------------------------- speed regression fix ----
+
+def test_concurrency_osm_policy_others_parallel():
+    assert TILE_SOURCES["osm"].concurrency == 2  # OSM tile policy
+    for name in ("opentopo", "terrarium", "blm"):
+        assert TILE_SOURCES[name].concurrency == 12
+
+
+def test_shared_client_reused_across_fetches(tmp_path):
+    cache = TileCache(tmp_path)
+    transport, calls = make_transport(ok_tile())
+
+    async def go():
+        first = cache._client(transport)
+        assert cache._client(transport) is first  # pooled, not per-tile
+        await cache.get_tile("opentopo", 5, 1, 2, enabled=True,
+                             cap_bytes=10**9, transport=transport)
+        await cache.get_tile("opentopo", 5, 1, 3, enabled=True,
+                             cap_bytes=10**9, transport=transport)
+        assert cache._client(transport) is first
+        await first.aclose()
+    run(go())
+    assert len(calls) == 2
+
+
+def test_parallel_fetch_and_duplicate_dedupe(tmp_path):
+    cache = TileCache(tmp_path)
+    state = {"cur": 0, "max": 0, "calls": 0}
+
+    async def handler(request):
+        state["cur"] += 1
+        state["calls"] += 1
+        state["max"] = max(state["max"], state["cur"])
+        await asyncio.sleep(0.05)
+        state["cur"] -= 1
+        return httpx.Response(200, content=PNG,
+                              headers={"content-type": "image/png"})
+    transport = httpx.MockTransport(handler)
+
+    async def go():
+        tiles = [(12, 1000 + i, 1500) for i in range(24)]
+        # 24 distinct + 6 duplicates of the first tile requested at once
+        reqs = tiles + [tiles[0]] * 6
+        return await asyncio.gather(*[
+            cache.get_tile("opentopo", z, x, y, enabled=True,
+                           cap_bytes=10**9, transport=transport)
+            for z, x, y in reqs])
+    t0 = time.perf_counter()
+    results = run(go())
+    elapsed = time.perf_counter() - t0
+    assert all(r[0] == 200 for r in results)
+    assert state["calls"] == 24  # duplicates shared one upstream fetch
+    assert state["max"] > 4  # no longer throttled to the old limit of 4
+    assert elapsed < 0.45  # 2 waves of 12 x 50ms, not 6 waves of 4
+
+
+def test_touch_throttled_on_hits(tmp_path):
+    cache = TileCache(tmp_path)
+    transport, calls = make_transport(ok_tile())
+    run(cache.get_tile("opentopo", 5, 1, 2, enabled=True,
+                       cap_bytes=10**9, transport=transport))
+    entry = cache._lookup("opentopo", 5, 1, 2)
+    before = entry["last_access"]
+    # Fresh last_access: no SQLite write per hit (DB value unchanged),
+    # but the in-memory LRU overlay still records the access.
+    cache._touch("opentopo", 5, 1, 2, before)
+    with cache._db() as conn:
+        db_value = conn.execute(
+            "SELECT last_access FROM tiles").fetchone()[0]
+    assert db_value == before
+    assert cache._lookup("opentopo", 5, 1, 2)["last_access"] >= before
+    # Stale last_access (> throttle): touch updates it for LRU
+    cache._touch("opentopo", 5, 1, 2, before - 7200)
+    assert cache._lookup("opentopo", 5, 1, 2)["last_access"] > before
