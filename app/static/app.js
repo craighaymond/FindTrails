@@ -1247,13 +1247,28 @@ function populateLocationFilters(locations) {
   if (uniqueStates.includes(prevState)) stateSel.value = prevState;
 }
 
+function _matchesTrailTypeBlob(chip, blob) {
+  if (chip === "hiking") return /hik|foot|pedestrian|walk|trail/.test(blob) && !/\b(only|exclusive)\b.*(ohv|4wd|ski)/.test(blob);
+  if (chip === "bike") return /bike|mtb|cycl|ebike|bicycl|ridewithgps/.test(blob);
+  if (chip === "horse") return /horse|saddle|equest|bridle|stock|livestock|pack/.test(blob);
+  if (chip === "ohv") return /4wd|4x4|jeep|ohv|atv|motor|dirt\s*bike/.test(blob);
+  if (chip === "ski") return /ski|snow|nordic|winter/.test(blob);
+  if (chip === "dogs") return /dog|pet/.test(blob);
+  return true;
+}
+
 function getFilteredLibraryTrails() {
   const chip = state.libChip;
   return state.trails.filter((t) => {
     const mi = Number(t.distance_km || 0) * 0.621371;
     const rt = (t.route_type || "One-Way").toLowerCase();
     const isDev = String(t.source || "").startsWith("device");
+    const blob = `${t.name || ""} ${t.source || ""} ${t.notes || ""}`.toLowerCase();
     if (chip === "device") return isDev;
+    if (["hiking", "bike", "horse", "ohv", "ski"].includes(chip)) {
+      if (chip === "hiking") return !/4wd|4x4|jeep|ohv|atv|ski|snow/.test(blob) || /hik|walk|foot/.test(blob);
+      return _matchesTrailTypeBlob(chip, blob);
+    }
     if (chip === "loop") return rt === "loop";
     if (chip === "oneway") return rt === "one-way";
     if (chip === "short") return mi < 5;
@@ -2009,14 +2024,19 @@ function getVisiblePrefetchResults() {
     const mi = item.distance_km != null ? Number(item.distance_km) * 0.621371 : null;
     const diffStr = (item.difficulty || "").toLowerCase();
     const acts = (item.activities || []).map((a) => a.toLowerCase());
+    const typeBlob = `${acts.join(" ")} ${item.source || ""} ${item.category || ""} ${item.name || ""}`.toLowerCase();
     if (chip === "loop" && (item.route_type || "").toLowerCase() !== "loop") return false;
     if (chip === "short" && (mi == null || mi >= 5)) return false;
     if (chip === "medium" && (mi == null || mi < 5 || mi > 10)) return false;
     if (chip === "long" && (mi == null || mi <= 10)) return false;
     if (chip === "easy" && !(diffStr.includes("easy") || diffStr.includes("mod") || diffStr.includes("class 2") || diffStr.includes("class 3"))) return false;
     if (chip === "hard" && !(diffStr.includes("hard") || diffStr.includes("alpine") || diffStr.includes("expert") || diffStr.includes("class 1"))) return false;
-    if (chip === "bike" && !(acts.some((a) => a.includes("bike")) || (item.source || "").includes("mtb") || (item.source || "").includes("cycling") || item.source === "ridewithgps")) return false;
-    if (chip === "dogs" && !acts.some((a) => a.includes("dog"))) return false;
+    if (chip === "hiking" && !(_matchesTrailTypeBlob("hiking", typeBlob) || acts.length === 0)) return false;
+    if (chip === "bike" && !_matchesTrailTypeBlob("bike", typeBlob)) return false;
+    if (chip === "horse" && !_matchesTrailTypeBlob("horse", typeBlob)) return false;
+    if (chip === "ohv" && !_matchesTrailTypeBlob("ohv", typeBlob)) return false;
+    if (chip === "ski" && !_matchesTrailTypeBlob("ski", typeBlob)) return false;
+    if (chip === "dogs" && !_matchesTrailTypeBlob("dogs", typeBlob)) return false;
 
     if (!q) return true;
     const hay = [
@@ -2117,7 +2137,7 @@ function renderResultRowHtml(item) {
       </td>
       <td>
         <div>
-          ${activityIconsHtml(item.tags || [], `${item.source || ""} ${item.name || ""}`)} <b>${escapeHtml(item.name)}</b>
+          ${activityIconsHtml(item.activities || item.tags || [], `${item.source || ""} ${item.name || ""}`)} <b>${escapeHtml(item.name)}</b>
           ${
             item.url
               ? ` <a href="${escapeHtml(item.url)}" target="_blank" rel="noopener" class="muted small" title="View on source site" onclick="event.stopPropagation()">↗</a>`
