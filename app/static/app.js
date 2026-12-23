@@ -4266,7 +4266,7 @@ window.jumpToExploreAt = (lat, lon, zoom = 12.8) => {
 };
 
 window.exploreSearchResult = async (key) => {
-  const item = (state.prefetchResults || []).find((r) => `${r.source}:${r.source_id}` === key);
+  const item = (state.prefetchResults || []).find((r) => itemKey(r) === key);
   if (!item) return;
   if (item.lat != null && item.lon != null) {
     window.jumpToExploreAt(item.lat, item.lon, 13.0);
