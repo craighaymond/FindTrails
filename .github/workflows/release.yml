@@ -69,6 +69,9 @@ jobs:
       - name: Build FindTrails.app
         run: pyinstaller --clean --noconfirm packaging/findtrails_macos.spec
 
+      - name: Ad-hoc sign FindTrails.app
+        run: codesign --force --deep --sign - dist/FindTrails.app
+
       - name: Create macOS DMG
         run: |
           mkdir -p dist/dmg_root
@@ -97,4 +100,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          body: |
+            > **First-launch note (unsigned open-source build):**
+            > - **Windows:** If SmartScreen appears, click **More info → Run anyway**.
+            > - **macOS:** After dragging `FindTrails.app` to Applications, if macOS says it can't verify the app, open **System Settings → Privacy & Security → Open Anyway** (or run `xattr -cr /Applications/FindTrails.app` in Terminal).
           files: release-files/*

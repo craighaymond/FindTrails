@@ -7756,6 +7756,40 @@ document.getElementById("map-context-menu").addEventListener("click", async (e) 
   } else if (act === "box-zoom") {
     const bzBtn = document.getElementById(mode === "explore" ? "btn-explore-box-zoom" : "btn-box-zoom");
     if (bzBtn) bzBtn.click();
+  } else if (act === "reset-view") {
+    if (mode === "explore") {
+      if (exploreIsTerrain) {
+        exploreIsTerrain = false;
+        const tBtn = document.getElementById("btn-explore-terrain");
+        if (tBtn) tBtn.classList.remove("active");
+        try { m.setTerrain(null); } catch {}
+      }
+      exploreIsGlobe = true;
+      const projBtn = document.getElementById("btn-explore-projection");
+      if (projBtn) projBtn.textContent = "3D Globe";
+      try { m.setProjection({ type: "globe" }); } catch {}
+      closeExploreElevationDrawer();
+      if (exploreFocusPopup) {
+        try { exploreFocusPopup.remove(); } catch {}
+        exploreFocusPopup = null;
+      }
+      exploreSuppressNextAutoScan = true;
+      m.easeTo({ center: [-98.5, 39.5], zoom: 2.6, pitch: 0, bearing: 0, duration: 750 });
+    } else {
+      if (state.isTerrain3D) {
+        state.isTerrain3D = false;
+        const tBtn = document.getElementById("btn-terrain");
+        if (tBtn) tBtn.classList.remove("active");
+        try { m.setTerrain(null); } catch {}
+        const helpCard = document.getElementById("terrain-help-card");
+        if (helpCard) helpCard.classList.add("hidden");
+      }
+      state.isGlobe = true;
+      const projBtn = document.getElementById("btn-projection");
+      if (projBtn) projBtn.textContent = "3D Globe";
+      try { m.setProjection({ type: "globe" }); } catch {}
+      m.easeTo({ center: [-98.5, 39.5], zoom: 2.4, pitch: 0, bearing: 0, duration: 750 });
+    }
   } else if (act === "explore-here") {
     if (mode === "explore") {
       m.easeTo({ center: lngLat, zoom: Math.max(12.2, m.getZoom()), duration: 400 });
