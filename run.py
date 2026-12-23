@@ -13,6 +13,7 @@ import webbrowser
 import uvicorn
 
 from app.config import DATA_DIR
+from app.security import get_or_create_token
 
 RUNTIME_FILE = DATA_DIR / "runtime.json"
 
@@ -99,7 +100,7 @@ def main() -> None:
     if existing_url:
         print(f"FindTrails is already running at {existing_url}")
         if not args.no_browser:
-            webbrowser.open(existing_url)
+            webbrowser.open(f"{existing_url}/#ft_token={get_or_create_token()}")
         return
 
     # 2. Never step on an occupied port—find the first guaranteed-free port
@@ -111,10 +112,18 @@ def main() -> None:
     _write_runtime(args.host, port, url)
     atexit.register(_cleanup_runtime, os.getpid())
 
+    launch_url = f"{url}/#ft_token={get_or_create_token()}"
     print(f"FindTrails v{APP_VERSION} running at {url}")
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        print(
+            f"WARNING: binding to {args.host} makes FindTrails reachable from other "
+            "devices. The API still requires the access token; only open the "
+            "token link below on devices you trust, and never share it."
+        )
+        print(f"Open this link on the other device: {launch_url}")
     print('Keep this window open while using FindTrails, or click "Exit App" in your browser to stop.')
     if not args.no_browser:
-        threading.Thread(target=_open_browser_later, args=(url,), daemon=True).start()
+        threading.Thread(target=_open_browser_later, args=(launch_url,), daemon=True).start()
 
     from app.main import app as fastapi_app
 
