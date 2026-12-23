@@ -19,6 +19,7 @@ from app.database import (
     reset_gpx_health_cache,
     upsert_gpx_health,
 )
+from app.file_safety import atomic_replace_with_backup, restore_from_backup
 from app.gpx_utils import haversine_m, parse_gpx_bytes
 
 GPS_SPIKE_M = 2500.0  # > 2.5 km single-step jump within one segment
@@ -237,6 +238,12 @@ def autofix_trail_gpx(trail_id: int) -> dict[str, Any]:
 
     raw = fp.read_bytes()
     gpx = gpxpy.parse(raw.decode("utf-8", errors="replace"))
+    if not gpx.tracks and gpx.routes:
+        # Rewriting would drop route points; refuse rather than destroy data.
+        raise ValueError(
+            "Auto-fix does not support route-only GPX files; the file was left unchanged."
+        )
+    original_points = sum(len(seg.points) for trk in gpx.tracks for seg in trk.segments)
 
     changes: list[str] = []
     removed_bad = 0
@@ -312,9 +319,38 @@ def autofix_trail_gpx(trail_id: int) -> dict[str, Any]:
     if cleared_ts:
         changes.append("cleared out-of-order timestamps")
 
+    if not changes:
+        status, issues, fixable = inspect_gpx_file(fp)
+        return {
+            "trail_id": trail_id,
+            "status": status,
+            "changes": [],
+            "remaining_issues": issues,
+            "backup_path": None,
+        }
+
     new_bytes = gpx.to_xml().encode("utf-8")
-    fp.write_bytes(new_bytes)
-    new_sha = _sync_trail_row_from_disk(trail_id, fp, trail["name"]) or hashlib.sha256(new_bytes).hexdigest()
+    # Validate BEFORE touching disk: the fixed file must parse and still
+    # contain a non-trivial track. Any failure leaves the original intact.
+    try:
+        parsed = parse_gpx_bytes(new_bytes, fallback_name=fp.name, override_name=trail["name"])
+    except Exception as exc:
+        raise ValueError(f"Auto-fix produced an invalid GPX ({exc}); original left unchanged.") from exc
+    if parsed.point_count < 2:
+        raise ValueError(
+            "Auto-fix would leave fewer than 2 GPS points "
+            f"(original had {original_points}); original left unchanged."
+        )
+
+    backup = atomic_replace_with_backup(fp, new_bytes)
+    try:
+        new_sha = _sync_trail_row_from_disk(trail_id, fp, trail["name"]) or hashlib.sha256(
+            new_bytes
+        ).hexdigest()
+    except Exception:
+        # DB sync failed: roll the file back so disk and DB stay consistent.
+        restore_from_backup(fp)
+        raise
 
     status, issues, fixable = inspect_gpx_file(fp)
     upsert_gpx_health(trail_id, new_sha, status, issues, fixable)
@@ -323,6 +359,7 @@ def autofix_trail_gpx(trail_id: int) -> dict[str, Any]:
         "status": status,
         "changes": changes,
         "remaining_issues": issues,
+        "backup_path": str(backup),
     }
 
 
@@ -454,28 +491,18 @@ class GpxHealthChecker:
                             except Exception:
                                 pass
 
+                    # Background pass is check-and-report only. It must never
+                    # rewrite a user's file silently; fixable warnings surface
+                    # in Needs Attention and the user clicks Auto-Fix (which
+                    # validates first and keeps a .bak of the original).
                     status, issues, fixable = inspect_gpx_file(fp)
-                    if fixable and status == "warning":
-                        # Silently auto-fix safe issues (invalid coords, GPS jumps, elev spikes, bad timestamps)
-                        # without bothering the user; only flag in Needs Attention if issues remain.
-                        try:
-                            autofix_trail_gpx(int(t["id"]))
-                        except Exception:
-                            upsert_gpx_health(
-                                int(t["id"]),
-                                db_sha,
-                                status,
-                                issues,
-                                fixable,
-                            )
-                    else:
-                        upsert_gpx_health(
-                            int(t["id"]),
-                            db_sha,
-                            status,
-                            issues,
-                            fixable,
-                        )
+                    upsert_gpx_health(
+                        int(t["id"]),
+                        db_sha,
+                        status,
+                        issues,
+                        fixable,
+                    )
                     self._checked_count += 1
                     self._pending_count = max(0, len(to_check) - self._checked_count)
                     # Gentle low-priority pacing between files
