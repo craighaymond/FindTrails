@@ -902,6 +902,7 @@ function initMap() {
   });
 
   attachBoxZoomHandlers(map);
+  attachMapContextMenu(map, "map");
   state.map = map;
 }
 
@@ -3890,6 +3891,7 @@ function ensureExploreMap() {
     });
     updateExploreScanButton();
     attachExploreBoxZoom(exploreMap);
+    attachMapContextMenu(exploreMap, "explore");
   });
 }
 
@@ -5876,6 +5878,129 @@ document.getElementById("btn-snapshot-print").addEventListener("click", () => {
   <script>window.onload = () => { setTimeout(() => window.print(), 250); };<\/script>
 </body></html>`);
   win.document.close();
+});
+
+/* ==================== MAP RIGHT-CLICK CONTEXT MENU & KEYBOARD NAV ==================== */
+let ctxMenuTarget = null;
+
+function hideMapContextMenu() {
+  const menu = document.getElementById("map-context-menu");
+  if (menu) menu.classList.add("hidden");
+  ctxMenuTarget = null;
+}
+
+function attachMapContextMenu(targetMap, mode) {
+  if (!targetMap) return;
+  const canvas = targetMap.getCanvas();
+  let rightDownPt = null;
+
+  canvas.addEventListener("mousedown", (e) => {
+    if (e.button === 2) {
+      rightDownPt = { x: e.clientX, y: e.clientY };
+    } else {
+      hideMapContextMenu();
+    }
+  });
+
+  canvas.addEventListener("contextmenu", (e) => {
+    // If user dragged right mouse button (>= 6px), it was a 3D rotate/tilt gesture — don't open menu
+    if (rightDownPt && Math.hypot(e.clientX - rightDownPt.x, e.clientY - rightDownPt.y) >= 6) {
+      rightDownPt = null;
+      return;
+    }
+    rightDownPt = null;
+    e.preventDefault();
+
+    const rect = canvas.getBoundingClientRect();
+    const lngLat = targetMap.unproject([e.clientX - rect.left, e.clientY - rect.top]);
+    ctxMenuTarget = { map: targetMap, mode, lngLat };
+
+    const menu = document.getElementById("map-context-menu");
+    if (!menu) return;
+    menu.classList.remove("hidden");
+    const mw = menu.offsetWidth || 190;
+    const mh = menu.offsetHeight || 170;
+    const left = Math.min(window.innerWidth - mw - 10, Math.max(8, e.clientX));
+    const top = Math.min(window.innerHeight - mh - 10, Math.max(8, e.clientY));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  });
+
+  targetMap.on("movestart", hideMapContextMenu);
+}
+
+document.getElementById("map-context-menu").addEventListener("click", async (e) => {
+  const btn = e.target.closest(".ctx-item");
+  if (!btn || !ctxMenuTarget) return;
+  const { map: m, mode, lngLat } = ctxMenuTarget;
+  const act = btn.dataset.act;
+  hideMapContextMenu();
+
+  if (act === "zoom-in") {
+    m.easeTo({ center: lngLat, zoom: Math.min(18, m.getZoom() + 1.5), duration: 320 });
+  } else if (act === "zoom-out") {
+    m.easeTo({ center: lngLat, zoom: Math.max(1.5, m.getZoom() - 1.5), duration: 320 });
+  } else if (act === "explore-here") {
+    if (mode === "explore") {
+      m.easeTo({ center: lngLat, zoom: Math.max(12.2, m.getZoom()), duration: 400 });
+      exploreLastAutoBbox = "";
+      setTimeout(() => runExploreScan(false), 450);
+    } else {
+      window.jumpToExploreAt(lngLat.lat, lngLat.lng, Math.max(12.2, m.getZoom()));
+    }
+  } else if (act === "copy-coords") {
+    const coords = `${lngLat.lat.toFixed(5)}, ${lngLat.lng.toFixed(5)}`;
+    try {
+      await navigator.clipboard.writeText(coords);
+      toast(`Copied coordinates: ${coords}`, "ok");
+    } catch {
+      toast(`Coordinates: ${coords}`, "ok");
+    }
+  } else if (act === "drive-here") {
+    window.open(drivingDirectionsUrl(lngLat.lat, lngLat.lng), "_blank", "noopener");
+  }
+});
+
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#map-context-menu")) hideMapContextMenu();
+});
+
+// Keyboard navigation (+/- to zoom, arrow keys to pan) on My Trails & Explore maps
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    hideMapContextMenu();
+    return;
+  }
+  const tag = (document.activeElement?.tagName || "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable) {
+    return;
+  }
+  if (document.querySelector(".modal-backdrop:not(.hidden)")) return;
+
+  const isExploreActive = document.getElementById("tab-explore")?.classList.contains("active");
+  const isMapActive = document.getElementById("tab-map")?.classList.contains("active");
+  const activeMap = isExploreActive ? exploreMap : isMapActive ? state.map : null;
+  if (!activeMap) return;
+
+  if (e.key === "+" || e.key === "=") {
+    e.preventDefault();
+    activeMap.zoomIn({ duration: 220 });
+  } else if (e.key === "-" || e.key === "_") {
+    e.preventDefault();
+    activeMap.zoomOut({ duration: 220 });
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    activeMap.panBy([0, -140], { duration: 180 });
+  } else if (e.key === "ArrowDown") {
+    e.preventDefault();
+    activeMap.panBy([0, 140], { duration: 180 });
+  } else if (e.key === "ArrowLeft") {
+    e.preventDefault();
+    activeMap.panBy([-140, 0], { duration: 180 });
+  } else if (e.key === "ArrowRight") {
+    e.preventDefault();
+    activeMap.panBy([140, 0], { duration: 180 });
+  }
 });
 
 /* ==================== AUTO-UPDATE CHECKER ==================== */

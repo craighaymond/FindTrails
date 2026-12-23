@@ -2238,3 +2238,44 @@ input:focus, select:focus {
   background: #22c55e;
   flex-shrink: 0;
 }
+
+/* ==================== MAP RIGHT-CLICK CONTEXT MENU ==================== */
+.map-context-menu {
+  position: fixed;
+  min-width: 185px;
+  background: rgba(15, 20, 25, 0.96);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 5px;
+  z-index: 1200;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ctx-item {
+  background: transparent;
+  border: none;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ctx-item:hover {
+  background: rgba(56, 189, 248, 0.16);
+  color: #f8fafc;
+}
+
+.ctx-sep {
+  height: 1px;
+  background: rgba(42, 54, 66, 0.8);
+  margin: 3px 4px;
+}
