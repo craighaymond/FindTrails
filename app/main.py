@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -34,6 +34,23 @@ from app.geocoder import warm_up_geocoder
 from app.gpx_health import autofix_trail_gpx, gpx_health_checker
 from app.http_client import close_http_clients
 from app.organizer import delete_trail, enrich_library_trails, ingest_gpx_bytes, scan_library_folder
+from app.security import (
+    TOKEN_COOKIE,
+    host_is_allowed,
+    merge_settings_update,
+    origin_is_same_site,
+    public_settings,
+    token_matches,
+)
+from app.url_safety import (
+    MAX_UPLOAD_FILES,
+    MAX_UPLOAD_FILE_BYTES,
+    MAX_UPLOAD_TOTAL_BYTES,
+    ResponseTooLargeError,
+    UnsafeUrlError,
+    fetch_public_url_capped,
+    validate_public_url,
+)
 from app.sources import get_source, list_sources
 from app.threading_pool import MAX_WORKERS, get_worker_pool, shutdown_worker_pool
 from app.updater import apply_update, check_for_update
@@ -124,12 +141,73 @@ class SaveEditedTrailRequest(BaseModel):
     enrich_elevation: bool = True
 
 
+# Paths reachable without the API token. The index/static shell contains no
+# secrets; /api/health is liveness-only for the launcher; the Strava callback
+# is protected by a one-time OAuth state nonce; bootstrap exchanges the
+# launch-URL token for the session cookie.
+_PUBLIC_PATHS = {"/", "/favicon.ico", "/api/health", "/api/auth/bootstrap", "/api/strava/callback"}
+_STATE_CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
+
+
 @app.middleware("http")
-async def _no_cache_static_ui(request, call_next):
+async def _api_trust_boundary(request, call_next):
+    path = request.url.path
+    host = request.headers.get("host")
+    if not host_is_allowed(host):
+        return JSONResponse(
+            status_code=400,
+            content={"detail": "Unrecognized Host header. Open FindTrails via its local address."},
+        )
+    if request.method in _STATE_CHANGING:
+        if request.headers.get("sec-fetch-site", "").lower() == "cross-site":
+            return JSONResponse(status_code=403, content={"detail": "Cross-site request rejected."})
+        if not origin_is_same_site(
+            request.headers.get("origin"), request.headers.get("referer"), host
+        ):
+            return JSONResponse(status_code=403, content={"detail": "Cross-origin request rejected."})
+    if path.startswith("/api/") and path not in _PUBLIC_PATHS:
+        auth = request.headers.get("authorization", "")
+        candidate = (
+            auth[7:].strip()
+            if auth.lower().startswith("bearer ")
+            else request.headers.get("x-findtrails-token")
+            or request.cookies.get(TOKEN_COOKIE)
+        )
+        if not token_matches(candidate):
+            return JSONResponse(
+                status_code=401,
+                content={
+                    "detail": "Unauthorized. Relaunch FindTrails (or reopen it from the "
+                    "launcher) so this browser gets a fresh access token."
+                },
+            )
     response = await call_next(request)
-    p = request.url.path
-    if p == "/" or p.startswith("/static/"):
+    if path == "/" or path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    return response
+
+
+@app.post("/api/auth/bootstrap")
+async def api_auth_bootstrap(request: Request) -> Response:
+    """Exchange the launch-URL token for an HttpOnly session cookie."""
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    candidate = str((payload or {}).get("token") or "") or request.headers.get(
+        "x-findtrails-token", ""
+    )
+    if not token_matches(candidate):
+        return JSONResponse(status_code=401, content={"detail": "Invalid access token."})
+    response = JSONResponse(content={"ok": True})
+    response.set_cookie(
+        TOKEN_COOKIE,
+        candidate.strip(),
+        httponly=True,
+        samesite="lax",
+        path="/",
+        max_age=60 * 60 * 24 * 365,
+    )
     return response
 
 
@@ -514,7 +592,7 @@ def api_shutdown() -> dict[str, str]:
 def api_summary() -> dict[str, Any]:
     summary = get_library_summary()
     summary["watcher"] = downloads_watcher.get_status()
-    summary["settings"] = load_settings().model_dump()
+    summary["settings"] = public_settings(load_settings())
     return summary
 
 
@@ -867,7 +945,10 @@ def api_list_devices() -> dict[str, Any]:
 
 @app.get("/api/devices/trails")
 def api_list_device_trails(root_dir: str | None = Query(default=None)) -> dict[str, Any]:
-    return scan_device_trails(root_dir=root_dir)
+    try:
+        return scan_device_trails(root_dir=root_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 def _norm_sync_name(name: str) -> str:
@@ -891,7 +972,10 @@ def api_device_sync_plan(
     Compute a non-destructive two-way sync plan between the connected Garmin device
     (or custom folder) and the local FindTrails library.
     """
-    scan = scan_device_trails(root_dir=root_dir)
+    try:
+        scan = scan_device_trails(root_dir=root_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     dev_trails = scan.get("trails") or []
     usb_devices = scan.get("usb_devices") or []
 
@@ -1084,6 +1168,8 @@ def api_send_to_usb(trail_id: int, req: SendToDeviceRequest) -> dict[str, Any]:
 
     try:
         dest = copy_gpx_to_device(src_path, target_dir)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Failed to copy GPX to device: {exc}")
 
@@ -1120,10 +1206,11 @@ def api_strava_auth_url(request: Request) -> dict[str, Any]:
 async def api_strava_callback(
     code: str | None = Query(default=None),
     error: str | None = Query(default=None),
+    state: str | None = Query(default=None),
 ):
-    from app.strava import exchange_strava_code
+    from app.strava import consume_oauth_state, exchange_strava_code
 
-    if error or not code:
+    if error or not code or not consume_oauth_state(state):
         return RedirectResponse(url="/?strava=error", status_code=302)
     try:
         await exchange_strava_code(code, load_settings())
@@ -1211,7 +1298,39 @@ async def api_import_files(
     import asyncio
 
     settings = load_settings()
-    raw_items = [(upload.filename or "upload.gpx", await upload.read()) for upload in files]
+    if len(files) > MAX_UPLOAD_FILES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Too many files at once ({len(files)}; limit is {MAX_UPLOAD_FILES}). "
+            "Import in smaller batches.",
+        )
+    raw_items: list[tuple[str, bytes]] = []
+    total_bytes = 0
+    for upload in files:
+        fname = upload.filename or "upload.gpx"
+        chunks: list[bytes] = []
+        size = 0
+        while True:
+            chunk = await upload.read(65536)
+            if not chunk:
+                break
+            size += len(chunk)
+            total_bytes += len(chunk)
+            if size > MAX_UPLOAD_FILE_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"'{fname}' is too large (limit is "
+                    f"{MAX_UPLOAD_FILE_BYTES // (1024 * 1024)} MB per trail file).",
+                )
+            if total_bytes > MAX_UPLOAD_TOTAL_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Upload batch is too large (limit is "
+                    f"{MAX_UPLOAD_TOTAL_BYTES // (1024 * 1024)} MB total). "
+                    "Import in smaller batches.",
+                )
+            chunks.append(chunk)
+        raw_items.append((fname, b"".join(chunks)))
 
     loop = asyncio.get_running_loop()
     pool = get_worker_pool()
@@ -1242,12 +1361,13 @@ async def api_import_files(
 @app.post("/api/import-url")
 async def api_import_url(req: ImportUrlRequest) -> dict[str, Any]:
     import re
-    import httpx
     from app.sources.base import USER_AGENT
 
     raw_url = req.url.strip()
-    if not raw_url.startswith(("http://", "https://")):
-        raise HTTPException(status_code=400, detail="Please enter a valid http(s) URL.")
+    try:
+        await validate_public_url(raw_url)
+    except UnsafeUrlError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
     settings = load_settings()
 
@@ -1283,14 +1403,11 @@ async def api_import_url(req: ImportUrlRequest) -> dict[str, Any]:
         source_id = map_id
 
     try:
-        async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
-            timeout=25.0,
-            follow_redirects=True,
-        ) as client:
-            resp = await client.get(fetch_url)
-            resp.raise_for_status()
-            data = resp.content
+        data, fetch_url = await fetch_public_url_capped(
+            fetch_url, headers={"User-Agent": USER_AGENT}, timeout=25.0
+        )
+    except (UnsafeUrlError, ResponseTooLargeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Failed to download GPX from URL: {exc}")
 
@@ -1713,7 +1830,7 @@ async def api_recorded_paces() -> dict[str, Any]:
 @app.get("/api/settings")
 def api_get_settings() -> dict[str, Any]:
     return {
-        "settings": load_settings().model_dump(),
+        "settings": public_settings(load_settings()),
         "watcher": downloads_watcher.get_status(),
     }
 
@@ -1721,21 +1838,13 @@ def api_get_settings() -> dict[str, Any]:
 @app.put("/api/settings")
 def api_put_settings(new_settings: AppSettings) -> dict[str, Any]:
     cur = load_settings()
-    # Preserve OAuth tokens unless the user explicitly changed their Strava Client ID
-    if (
-        not new_settings.strava_refresh_token
-        and cur.strava_refresh_token
-        and new_settings.strava_client_id == cur.strava_client_id
-    ):
-        new_settings.strava_access_token = cur.strava_access_token
-        new_settings.strava_refresh_token = cur.strava_refresh_token
-        new_settings.strava_token_expires_at = cur.strava_token_expires_at
-        new_settings.strava_athlete_id = cur.strava_athlete_id
-        new_settings.strava_athlete_name = cur.strava_athlete_name
-    saved = save_settings(new_settings)
+    # Masked secrets mean "keep stored value"; empty clears a user-typed
+    # secret; OAuth tokens are preserved unless the Strava client changed.
+    merged = merge_settings_update(cur, new_settings)
+    saved = save_settings(merged)
     downloads_watcher.sync_with_settings(saved)
     return {
-        "settings": saved.model_dump(),
+        "settings": public_settings(saved),
         "watcher": downloads_watcher.get_status(),
     }
 
