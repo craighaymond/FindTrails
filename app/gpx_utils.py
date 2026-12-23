@@ -4,11 +4,13 @@ import hashlib
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import timezone
 from pathlib import Path
 from typing import Any
 
 import gpxpy
+import gpxpy.geo
 
 
 @dataclass
@@ -32,6 +34,8 @@ class ParsedGPX:
     end_lon: float
     point_count: int
     geojson_str: str
+    # Evenly sampled (lat, lon) interior points for spatial dedup shape checks.
+    sample_points: list[tuple[float, float]] = field(default_factory=list)
 
 
 def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -42,6 +46,75 @@ def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dl = math.radians(lon2 - lon1)
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
     return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+def validate_coordinate(lat: float, lon: float, context: str = "point") -> None:
+    """Reject non-finite / out-of-range / Null Island coordinates.
+
+    Consistent with the GPX health checker, which treats (0, 0) as a GPS
+    dropout marker rather than a real location.
+    """
+    if not (math.isfinite(lat) and math.isfinite(lon)):
+        raise ValueError(f"Invalid coordinate at {context}: lat={lat!r}, lon={lon!r} (not finite).")
+    if abs(lat) > 90.0:
+        raise ValueError(f"Invalid latitude at {context}: {lat} (must be within ±90).")
+    if abs(lon) > 180.0:
+        raise ValueError(f"Invalid longitude at {context}: {lon} (must be within ±180).")
+    if lat == 0.0 and lon == 0.0:
+        raise ValueError(
+            f"Invalid coordinate at {context}: (0, 0) Null Island GPS dropout point."
+        )
+
+
+def elevation_gain_loss(elevations: list[float | None]) -> tuple[float, float]:
+    """Single gain/loss computation path for DB stats and elevation profile.
+
+    Uses gpxpy's 0.3/0.4/0.3 smoothing (same as GPXTrack.get_uphill_downhill)
+    so the stored trail stats and the profile chart always agree.
+    """
+    up, down = gpxpy.geo.calculate_uphill_downhill(list(elevations))
+    return float(up or 0.0), float(down or 0.0)
+
+
+def _gpx_date_str(dt: Any) -> str:
+    """Calendar date of a GPX timestamp in UTC (naive timestamps as-is)."""
+    if dt is None:
+        return ""
+    try:
+        if getattr(dt, "tzinfo", None) is not None:
+            dt = dt.astimezone(timezone.utc)
+        return dt.strftime("%Y-%m-%d")
+    except Exception:
+        return ""
+
+
+def _longitude_bounds(lons: list[float]) -> tuple[float, float, float]:
+    """Minimal longitudinal arc covering lons: (west, east, center).
+
+    When the arc crosses the antimeridian, west > east (e.g. 179.9, -179.8),
+    matching the bbox convention used by database._bbox_clause.
+    """
+    uniq = sorted(set(lons))
+    if len(uniq) == 1:
+        return uniq[0], uniq[0], uniq[0]
+    # Largest empty gap between consecutive longitudes (wrapping) is the
+    # part of the circle the trail does NOT cover.
+    best_gap = -1.0
+    best_idx = 0
+    for i in range(len(uniq)):
+        cur = uniq[i]
+        nxt = uniq[(i + 1) % len(uniq)]
+        gap = (nxt - cur) % 360.0
+        if gap > best_gap:
+            best_gap = gap
+            best_idx = i
+    west = uniq[(best_idx + 1) % len(uniq)]
+    east = uniq[best_idx]
+    width = (east - west) % 360.0
+    center = west + width / 2.0
+    if center > 180.0:
+        center -= 360.0
+    return west, east, center
 
 
 def chain_segments(
@@ -127,6 +200,17 @@ def _downsample_coords(coords: list[list[float]], max_points: int = 400) -> list
     return sampled
 
 
+def _sample_points(
+    points: list[tuple[float, float]], max_points: int = 25
+) -> list[tuple[float, float]]:
+    if len(points) <= max_points:
+        return list(points)
+    step = (len(points) - 1) / (max_points - 1)
+    sampled = [points[round(i * step)] for i in range(max_points - 1)]
+    sampled.append(points[-1])
+    return sampled
+
+
 def parse_gpx_bytes(
     data: bytes,
     fallback_name: str = "Untitled Trail",
@@ -152,16 +236,19 @@ def parse_gpx_bytes(
     if gpx.name and gpx.name.strip():
         detected_name = gpx.name.strip()
     if gpx.time is not None:
-        detected_date = gpx.time.strftime("%Y-%m-%d")
+        detected_date = _gpx_date_str(gpx.time)
 
     for track in gpx.tracks:
         if not detected_name and track.name and track.name.strip():
             detected_name = track.name.strip()
-        length = track.length_3d() or track.length_2d() or 0.0
-        distance_m += length
-        up, down = track.get_uphill_downhill()
-        uphill += up or 0.0
-        downhill += down or 0.0
+        # Trail distance is 2D (horizontal) haversine, matching other tools;
+        # length_3d inflated steep trails (100 m across + 100 m up counted
+        # as 141 m). No 3D distance figure is kept anywhere.
+        distance_m += track.length_2d() or 0.0
+        for seg in track.segments:
+            up, down = elevation_gain_loss([p.elevation for p in seg.points])
+            uphill += up
+            downhill += down
 
         for seg in track.segments:
             if not seg.points:
@@ -169,8 +256,10 @@ def parse_gpx_bytes(
             if not detected_date:
                 for p in seg.points[:20]:
                     if p.time is not None:
-                        detected_date = p.time.strftime("%Y-%m-%d")
+                        detected_date = _gpx_date_str(p.time)
                         break
+            for idx, p in enumerate(seg.points):
+                validate_coordinate(p.latitude, p.longitude, f"track point {idx}")
             coords = [[round(p.longitude, 6), round(p.latitude, 6)] for p in seg.points]
             lines.append(_downsample_coords(coords, max_points=350))
             all_points.extend((p.latitude, p.longitude) for p in seg.points)
@@ -182,6 +271,11 @@ def parse_gpx_bytes(
                 detected_name = route.name.strip()
             if not route.points:
                 continue
+            for idx, p in enumerate(route.points):
+                validate_coordinate(p.latitude, p.longitude, f"route point {idx}")
+            up, down = elevation_gain_loss([p.elevation for p in route.points])
+            uphill += up
+            downhill += down
             coords = [[round(p.longitude, 6), round(p.latitude, 6)] for p in route.points]
             lines.append(_downsample_coords(coords, max_points=350))
             pts = [(p.latitude, p.longitude) for p in route.points]
@@ -191,6 +285,8 @@ def parse_gpx_bytes(
 
     # Fallback to waypoints (<wpt>) if neither tracks nor routes exist
     if not all_points and gpx.waypoints:
+        for idx, w in enumerate(gpx.waypoints):
+            validate_coordinate(w.latitude, w.longitude, f"waypoint {idx}")
         pts = [(w.latitude, w.longitude) for w in gpx.waypoints]
         all_points.extend(pts)
         coords = [[round(w.longitude, 6), round(w.latitude, 6)] for w in gpx.waypoints]
@@ -202,10 +298,10 @@ def parse_gpx_bytes(
     lats = [p[0] for p in all_points]
     lons = [p[1] for p in all_points]
     min_lat, max_lat = min(lats), max(lats)
-    min_lon, max_lon = min(lons), max(lons)
+    min_lon, max_lon, center_lon = _longitude_bounds(lons)
 
     mid_idx = len(all_points) // 2
-    center_lat, center_lon = all_points[mid_idx]
+    center_lat = all_points[mid_idx][0]
     start_lat, start_lon = all_points[0]
     end_lat, end_lon = all_points[-1]
 
@@ -264,6 +360,7 @@ def parse_gpx_bytes(
         end_lon=end_lon,
         point_count=len(all_points),
         geojson_str=json.dumps(geometry, separators=(",", ":")),
+        sample_points=_sample_points(all_points, max_points=25),
     )
 
 
@@ -473,15 +570,18 @@ def extract_elevation_profile(
     series: list[tuple[float, float, float, float | None]] = [
         (0.0, raw_pts[0][0], raw_pts[0][1], raw_pts[0][2])
     ]
+    # Same computation path as the stored DB stats (per-segment smoothed
+    # gain/loss), so profile and library numbers always agree.
     gain_m = 0.0
+    loss_m = 0.0
+    for seg in raw_segments:
+        up, down = elevation_gain_loss([pt[2] for pt in seg])
+        gain_m += up
+        loss_m += down
     for i in range(1, len(raw_pts)):
         d_m = haversine_m(raw_pts[i - 1][0], raw_pts[i - 1][1], raw_pts[i][0], raw_pts[i][1])
         cum_km += d_m / 1000.0
-        e_prev = raw_pts[i - 1][2]
-        e_cur = raw_pts[i][2]
-        if e_prev is not None and e_cur is not None and e_cur > e_prev:
-            gain_m += e_cur - e_prev
-        series.append((cum_km, raw_pts[i][0], raw_pts[i][1], e_cur))
+        series.append((cum_km, raw_pts[i][0], raw_pts[i][1], raw_pts[i][2]))
 
     # Downsample cleanly for chart rendering
     if len(series) > max_points:
@@ -530,6 +630,8 @@ def extract_elevation_profile(
         "max_ele_m": round(max(eles), 1) if eles else None,
         "avg_grade_pct": round(sum(grades) / len(grades), 1) if grades else None,
         "max_grade_pct": round(max(grades), 1) if grades else None,
+        "elevation_gain_m": round(gain_m, 1),
+        "elevation_loss_m": round(loss_m, 1),
         "est_hike_min": est_min,
         "est_activity": activity,
         "recorded_min": recorded_min,
