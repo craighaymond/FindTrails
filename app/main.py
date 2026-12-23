@@ -1065,6 +1065,27 @@ def api_explore_cached(
     return get_cached_explore_bbox(south, north, west, east)
 
 
+@app.get("/api/explore/clusters")
+def api_explore_clusters() -> dict[str, Any]:
+    from app.database import list_all_cluster_points
+
+    pts = list_all_cluster_points()
+    return {
+        "count": len(pts),
+        "geojson": {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [p["lon"], p["lat"]]},
+                    "properties": {"name": p["name"], "kind": p["kind"]},
+                }
+                for p in pts
+            ],
+        },
+    }
+
+
 @app.get("/api/cache/stats")
 def api_cache_stats() -> dict[str, Any]:
     from app.database import get_cache_stats

@@ -3423,6 +3423,16 @@ function _buildExploreChunks(info) {
   return chunks;
 }
 
+async function refreshExploreClusterPoints() {
+  if (!exploreMap || !exploreMapLoaded || !exploreMap.getSource("explore-cluster-pts")) return;
+  try {
+    const res = await api("/api/explore/clusters");
+    if (res?.geojson && exploreMap.getSource("explore-cluster-pts")) {
+      exploreMap.getSource("explore-cluster-pts").setData(res.geojson);
+    }
+  } catch {}
+}
+
 function scheduleExploreAutoScan() {
   if (exploreAutoScanTimer) {
     clearTimeout(exploreAutoScanTimer);
@@ -3514,6 +3524,7 @@ async function runExploreScan(refresh = false) {
         .filter(([, cnt]) => cnt > 0)
         .map(([k, cnt]) => `${k}: ${cnt}`);
       badge.textContent = `Found ${exploreFeatures.length} trail(s) (${parts.join(", ") || "cached"})`;
+      refreshExploreClusterPoints();
     }
   } catch (err) {
     if (myToken === exploreScanToken) {
@@ -3712,6 +3723,107 @@ function ensureExploreMap() {
       type: "geojson",
       data: { type: "FeatureCollection", features: [] },
     });
+
+    // Zoomed-out cluster circles showing total cached + My Library trails per region
+    exploreMap.addSource("explore-cluster-pts", {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+      cluster: true,
+      clusterMaxZoom: 9,
+      clusterRadius: 48,
+    });
+
+    exploreMap.addLayer({
+      id: "explore-clusters",
+      type: "circle",
+      source: "explore-cluster-pts",
+      maxzoom: 9.8,
+      filter: ["has", "point_count"],
+      paint: {
+        "circle-color": [
+          "step",
+          ["get", "point_count"],
+          "#22c55e",
+          15,
+          "#38bdf8",
+          50,
+          "#fb923c",
+        ],
+        "circle-radius": [
+          "step",
+          ["get", "point_count"],
+          16,
+          15,
+          20,
+          50,
+          25,
+        ],
+        "circle-stroke-width": 2.5,
+        "circle-stroke-color": "#ffffff",
+        "circle-opacity": 0.92,
+      },
+    });
+
+    exploreMap.addLayer({
+      id: "explore-cluster-count",
+      type: "symbol",
+      source: "explore-cluster-pts",
+      maxzoom: 9.8,
+      filter: ["has", "point_count"],
+      layout: {
+        "text-field": "{point_count_abbreviated}",
+        "text-size": 12,
+        "text-allow-overlap": true,
+      },
+      paint: {
+        "text-color": "#0b1116",
+      },
+    });
+
+    exploreMap.addLayer({
+      id: "explore-cluster-single",
+      type: "circle",
+      source: "explore-cluster-pts",
+      maxzoom: 9.8,
+      filter: ["!", ["has", "point_count"]],
+      paint: {
+        "circle-color": ["match", ["get", "kind"], "library", "#ff6b2b", "#22c55e"],
+        "circle-radius": 6.5,
+        "circle-stroke-width": 2,
+        "circle-stroke-color": "#ffffff",
+      },
+    });
+
+    exploreMap.on("click", "explore-clusters", async (e) => {
+      const f = e.features?.[0];
+      if (!f) return;
+      const cid = f.properties.cluster_id;
+      const coords = f.geometry.coordinates;
+      try {
+        const expZoom = await exploreMap.getSource("explore-cluster-pts").getClusterExpansionZoom(cid);
+        const targetZoom = Math.min(12.2, Math.max(expZoom + 1.0, exploreMap.getZoom() + 2.5));
+        exploreMap.easeTo({ center: coords, zoom: targetZoom, duration: 650 });
+      } catch {
+        exploreMap.easeTo({ center: coords, zoom: Math.min(12.2, exploreMap.getZoom() + 2.5), duration: 650 });
+      }
+    });
+
+    exploreMap.on("click", "explore-cluster-single", (e) => {
+      const f = e.features?.[0];
+      if (!f) return;
+      exploreMap.easeTo({ center: f.geometry.coordinates, zoom: 12.2, duration: 650 });
+    });
+
+    ["explore-clusters", "explore-cluster-single"].forEach((lid) => {
+      exploreMap.on("mouseenter", lid, () => {
+        exploreMap.getCanvas().style.cursor = "pointer";
+      });
+      exploreMap.on("mouseleave", lid, () => {
+        exploreMap.getCanvas().style.cursor = exploreIsBoxZoom ? "crosshair" : "";
+      });
+    });
+
+    refreshExploreClusterPoints();
 
     exploreMap.addLayer({
       id: "explore-lines-casing",

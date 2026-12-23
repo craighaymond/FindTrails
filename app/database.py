@@ -401,6 +401,41 @@ def get_cache_stats() -> dict[str, Any]:
         }
 
 
+def list_all_cluster_points() -> list[dict[str, Any]]:
+    """Return lightweight (lat, lon, name, kind) points for all cached & saved library trails."""
+    points: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    with get_db() as conn:
+        for r in conn.execute(
+            "SELECT cache_key, name, start_lat, start_lon FROM discovered_cache WHERE start_lat IS NOT NULL AND start_lon IS NOT NULL"
+        ).fetchall():
+            k = r["cache_key"]
+            seen_keys.add(k)
+            points.append(
+                {
+                    "lat": float(r["start_lat"]),
+                    "lon": float(r["start_lon"]),
+                    "name": r["name"],
+                    "kind": "cached",
+                }
+            )
+        for r in conn.execute(
+            "SELECT id, source, source_id, name, start_lat, start_lon FROM trails WHERE start_lat IS NOT NULL AND start_lon IS NOT NULL"
+        ).fetchall():
+            sk = f"{r['source'] or ''}:{r['source_id'] or ''}"
+            if sk in seen_keys:
+                continue
+            points.append(
+                {
+                    "lat": float(r["start_lat"]),
+                    "lon": float(r["start_lon"]),
+                    "name": r["name"],
+                    "kind": "library",
+                }
+            )
+    return points
+
+
 def clear_discovered_cache() -> int:
     with get_db() as conn:
         cur = conn.execute("DELETE FROM discovered_cache")
