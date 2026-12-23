@@ -10,6 +10,7 @@ import gpxpy
 import gpxpy.gpx
 
 from app.devices import fit_bytes_to_gpx
+from app.url_safety import MAX_IMPORT_BYTES, MAX_KMZ_DECOMPRESSED_BYTES
 
 SUPPORTED_IMPORT_EXTS = {".gpx", ".kml", ".kmz", ".geojson", ".json", ".fit", ".tcx"}
 
@@ -89,7 +90,29 @@ def _kmz_bytes_to_gpx(data: bytes, fallback_name: str) -> tuple[bytes, str]:
         kml_names = [n for n in zf.namelist() if n.lower().endswith(".kml")]
         if not kml_names:
             raise ValueError("KMZ archive contains no .kml file.")
-        kml_bytes = zf.read(kml_names[0])
+        info = zf.getinfo(kml_names[0])
+        if info.file_size > MAX_KMZ_DECOMPRESSED_BYTES:
+            raise ValueError(
+                f"KMZ contents are too large when decompressed "
+                f"({info.file_size / 1e6:.0f} MB; limit is "
+                f"{MAX_KMZ_DECOMPRESSED_BYTES // (1024 * 1024)} MB)."
+            )
+        # Stream with a hard cap too: header sizes can lie.
+        chunks: list[bytes] = []
+        total = 0
+        with zf.open(info) as fh:
+            while True:
+                chunk = fh.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_KMZ_DECOMPRESSED_BYTES:
+                    raise ValueError(
+                        "KMZ contents exceeded the "
+                        f"{MAX_KMZ_DECOMPRESSED_BYTES // (1024 * 1024)} MB decompressed limit."
+                    )
+                chunks.append(chunk)
+        kml_bytes = b"".join(chunks)
     return _kml_bytes_to_gpx(kml_bytes, fallback_name)
 
 
@@ -205,6 +228,11 @@ def _tcx_bytes_to_gpx(data: bytes, fallback_name: str) -> tuple[bytes, str]:
 
 def convert_any_to_gpx(data: bytes, filename: str) -> tuple[bytes, str]:
     """Convert .gpx, .kml, .kmz, .geojson, .fit, or .tcx bytes into clean GPX 1.1 bytes."""
+    if len(data) > MAX_IMPORT_BYTES:
+        raise ValueError(
+            f"Trail file is too large ({len(data) / 1e6:.0f} MB; limit is "
+            f"{MAX_IMPORT_BYTES // (1024 * 1024)} MB)."
+        )
     ext = Path(filename).suffix.lower()
     if ext == ".gpx":
         return data, filename
