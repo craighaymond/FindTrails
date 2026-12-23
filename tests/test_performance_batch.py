@@ -116,17 +116,23 @@ def test_geojson_bbox_and_zoom_simplification(db):
     _insert_trail(db, "outside", 40.0, -105.0, npts=250)
     kw = dict(q=None, country=None, state=None, source=None)
 
-    scoped = api_trails_geojson(**kw, south=33.3, north=33.6, west=-112.2, east=-111.9, zoom=10)
+    def geo(**gkw):
+        return json.loads(api_trails_geojson(**kw, **gkw).body)
+
+    scoped = geo(south=33.3, north=33.6, west=-112.2, east=-111.9, zoom=10)
     assert [f["properties"]["name"] for f in scoped["lines"]["features"]] == ["inside"]
 
-    overview = api_trails_geojson(**kw, south=None, north=None, west=None, east=None, zoom=6)
+    overview = geo(south=None, north=None, west=None, east=None, zoom=6)
     assert len(overview["lines"]["features"]) == 2
     for f in overview["lines"]["features"]:
         coords = f["geometry"]["coordinates"]
         assert 2 <= len(coords) < 250  # simplified, endpoints kept
-    full = api_trails_geojson(**kw, south=None, north=None, west=None, east=None, zoom=15)
-    for f in full["lines"]["features"]:
-        assert len(f["geometry"]["coordinates"]) == 250
+    # Full geometry is viewport-scoped only (library-geometry batch):
+    full = geo(south=33.3, north=33.6, west=-112.2, east=-111.9, zoom=15)
+    assert len(full["lines"]["features"][0]["geometry"]["coordinates"]) == 250
+    unscoped = geo(south=None, north=None, west=None, east=None, zoom=15)
+    for f in unscoped["lines"]["features"]:
+        assert len(f["geometry"]["coordinates"]) < 250
 
 
 def test_simplify_line_endpoints_and_tolerance():

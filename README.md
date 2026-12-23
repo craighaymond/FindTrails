@@ -86,7 +86,9 @@ Binding with `--host 0.0.0.0` still requires the token, but only open the
 token link on devices you trust. If you use FindTrails that way over a
 slow network/LAN from another device, Settings has an optional
 "Compress responses (gzip)" toggle; it is off by default because on
-this computer compression just costs CPU.
+this computer compression just costs CPU. Map geometry is viewport-scoped
+at street zoom (nearest 1,000 trails in view, with a notice if more exist),
+so large libraries stay fast to pan and zoom.
 
 Trail-file safety: GPX auto-fix and elevation enrichment validate the new
 file before replacing anything and keep a `.bak` copy of the original next

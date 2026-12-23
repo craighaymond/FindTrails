@@ -1338,7 +1338,7 @@ function initMap() {
     });
 
     map.on("moveend", () => {
-      if (_libraryGeoZoomBucket != null && Math.abs(Math.floor(map.getZoom()) - _libraryGeoZoomBucket) >= 2) {
+      if (_libraryGeoCache && _libraryGeoNeedsFetch(_libraryGeoCache.fingerprint)) {
         refreshLibrary();
       }
       updateSatelliteDateBadge(map, "sat-date-badge", state.currentBasemap);
@@ -1768,8 +1768,46 @@ function getLibraryParams() {
   return params;
 }
 
-let _libraryGeoCache = null; // {signature, points, lines}
+let _libraryGeoCache = null; // {fingerprint, bucket, bbox, points, lines, meta}
 let _libraryGeoZoomBucket = null;
+
+// Library geometry scoping: below z12 the whole library at simplified
+// geometry is the overview; at z12+ only the (padded) viewport is fetched
+// so street zoom never pulls whole-library full geometry. Buckets step by
+// 2 so small zoom changes reuse cached geometry.
+const LIBRARY_GEO_VIEWPORT_MIN_ZOOM = 12;
+function _libraryGeoBucket(zoom) {
+  return Math.min(14, Math.max(4, Math.floor(zoom / 2) * 2));
+}
+function _libraryViewportBbox(padFraction) {
+  if (!state.map) return null;
+  const b = state.map.getBounds();
+  const south = b.getSouth(), north = b.getNorth();
+  const west = b.getWest(), east = b.getEast();
+  const latPad = (north - south) * padFraction;
+  const lonPad = (east - west) * padFraction;
+  return {
+    south: Math.max(-90, south - latPad), north: Math.min(90, north + latPad),
+    west: west - lonPad, east: east + lonPad,
+  };
+}
+function _bboxContains(outer, inner) {
+  if (!outer || !inner) return false;
+  // Antimeridian-crossing viewports (west > east) never reuse; refetch.
+  if (outer.west > outer.east || inner.west > inner.east) return false;
+  return inner.south >= outer.south && inner.north <= outer.north
+    && inner.west >= outer.west && inner.east <= outer.east;
+}
+function _libraryGeoNeedsFetch(fingerprint) {
+  if (!_libraryGeoCache || _libraryGeoCache.fingerprint !== fingerprint) return true;
+  const zoom = state.map ? state.map.getZoom() : 8;
+  if (_libraryGeoBucket(zoom) !== _libraryGeoCache.bucket) return true;
+  if (zoom >= LIBRARY_GEO_VIEWPORT_MIN_ZOOM) {
+    // Pan within the padded bbox reuses geometry; leaving it refetches.
+    return !_bboxContains(_libraryGeoCache.bbox, _libraryViewportBbox(0));
+  }
+  return _libraryGeoCache.bbox != null; // zoomed back out to overview
+}
 
 function _applyLibraryGeometry(listTrails) {
   if (!_libraryGeoCache || !state.map || !state.mapLoaded) return;
@@ -1809,12 +1847,27 @@ async function refreshLibrary() {
     // fingerprint or zoom bucket changes. Search typing / country / state
     // filtering reuses the cached geometry and filters it client-side by
     // the (server-filtered) list IDs, instead of refetching megabytes.
-    const zoomBucket = state.map ? Math.floor(state.map.getZoom()) : 8;
-    const signature = `${summary.library_fingerprint || tN}|z${zoomBucket}`;
-    if (!_libraryGeoCache || _libraryGeoCache.signature !== signature) {
-      const geoRes = await api(`/api/trails/geojson?zoom=${zoomBucket}`);
-      _libraryGeoCache = { signature, points: geoRes.points, lines: geoRes.lines };
+    const fingerprint = summary.library_fingerprint || String(tN);
+    const zoom = state.map ? state.map.getZoom() : 8;
+    const zoomBucket = _libraryGeoBucket(zoom);
+    if (_libraryGeoNeedsFetch(fingerprint)) {
+      const bbox = zoom >= LIBRARY_GEO_VIEWPORT_MIN_ZOOM ? _libraryViewportBbox(0.5) : null;
+      const geoParams = new URLSearchParams({ zoom: String(zoomBucket) });
+      if (bbox) {
+        geoParams.set("south", bbox.south.toFixed(5));
+        geoParams.set("north", bbox.north.toFixed(5));
+        geoParams.set("west", bbox.west.toFixed(5));
+        geoParams.set("east", bbox.east.toFixed(5));
+      }
+      const geoRes = await api(`/api/trails/geojson?${geoParams.toString()}`);
+      _libraryGeoCache = {
+        fingerprint, bucket: zoomBucket, bbox,
+        points: geoRes.points, lines: geoRes.lines, meta: geoRes.meta || null,
+      };
       _libraryGeoZoomBucket = zoomBucket;
+      if (geoRes.meta?.truncated) {
+        toast(`Showing nearest ${geoRes.meta.shown} of ${geoRes.meta.total} trails in view — zoom in for the rest`, "warn");
+      }
       state.trailCoordsById = new Map();
       for (const f of geoRes.lines?.features || []) {
         const fid = Number(f.properties?.id);
@@ -2707,14 +2760,10 @@ async function uploadFiles(fileList) {
         else if (String(r.status).startsWith("duplicate")) dups++;
         else errs++;
       }
-      if ((i + 1) % 3 === 0 || i === files.length - 1) {
-        refreshLibrary();
-      }
     }
+    if (imported > 0) refreshLibrary();
     if (!cancelled) {
       toast(`Import complete: ${imported} imported, ${dups} duplicate(s), ${errs} error(s)`, errs ? "warn" : "ok");
-    } else if (imported > 0) {
-      refreshLibrary();
     }
   } catch (err) {
     if (err?.name !== "AbortError") {
@@ -7758,7 +7807,6 @@ if (_btnFullSync) {
           if (cancelled || err?.name === "AbortError") break;
           errs++;
         }
-        if ((i + 1) % 3 === 0 || i === toImport.length - 1) refreshLibrary();
       }
 
       // 2. Push missing local trails from FindTrails -> watch
@@ -7842,21 +7890,14 @@ document.getElementById("btn-dev-import").addEventListener("click", async () => 
         else if (String(r.status).startsWith("duplicate")) dups++;
         else errs++;
       }
-      // Stream newly imported trails into My Trails as they arrive
-      if ((i + 1) % 3 === 0 || i === paths.length - 1) {
-        refreshLibrary();
-      }
     }
+    if (ok > 0) refreshLibrary();
     if (!cancelled) {
       toast(`Device import: ${ok} imported, ${dups} duplicate(s), ${errs} error(s)`, errs ? "warn" : "ok");
-    } else if (ok > 0) {
-      refreshLibrary();
     }
   } catch (err) {
     if (err?.name !== "AbortError") {
       toast(`Device import failed: ${err.message}`, "err");
-    } else if (ok > 0) {
-      refreshLibrary();
     }
   } finally {
     bgTaskEnd("device-import");
@@ -8208,8 +8249,8 @@ if (_btnStravaImport) {
           else if (String(r.status).startsWith("duplicate")) dups++;
           else errs++;
         }
-        if ((i + 1) % 3 === 0 || i === chosen.length - 1) refreshLibrary();
       }
+      if (ok > 0) refreshLibrary();
       if (!cancelled) {
         toast(`Strava import: ${ok} imported, ${dups} duplicate(s), ${errs} error(s)`, errs ? "warn" : "ok");
       } else if (ok > 0) {

@@ -326,21 +326,10 @@ def _center_order_clause(
     return expr, [clat, clat, clon, clon]
 
 
-def list_trails(
-    q: str | None = None,
-    country: str | None = None,
-    state: str | None = None,
-    source: str | None = None,
-    include_geojson: bool = False,
-    bbox: tuple[float, float, float, float] | None = None,
-    limit: int | None = None,
-    offset: int = 0,
-    order_center: tuple[float, float] | None = None,
-) -> list[dict[str, Any]]:
+def _trail_where(q, country, state, source, bbox):
     clauses: list[str] = []
     params: list[Any] = []
     if q:
-        # Escape LIKE wildcards so a literal search for "%" or "_" works.
         escaped = (
             q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         )
@@ -363,12 +352,31 @@ def list_trails(
         clause, bbox_params = _bbox_clause(bbox)
         clauses.append(f"({clause})")
         params.extend(bbox_params)
-
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return where, params
+
+
+def count_trails(q=None, country=None, state=None, source=None, bbox=None) -> int:
+    where, params = _trail_where(q, country, state, source, bbox)
+    with get_db() as conn:
+        row = conn.execute(f"SELECT COUNT(*) AS cnt FROM trails {where}", params).fetchone()
+        return int(row["cnt"])
+
+
+def list_trails(
+    q: str | None = None,
+    country: str | None = None,
+    state: str | None = None,
+    source: str | None = None,
+    include_geojson: bool = False,
+    bbox: tuple[float, float, float, float] | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+    order_center: tuple[float, float] | None = None,
+) -> list[dict[str, Any]]:
+    where, params = _trail_where(q, country, state, source, bbox)
     columns = _TRAIL_COLUMNS_GEOJSON if include_geojson else _TRAIL_COLUMNS
     if order_center is not None:
-        # Nearest-to-viewport-center first, so a LIMIT cap keeps the trails
-        # the user is actually looking at instead of an alphabetical slice.
         expr, center_params = _center_order_clause(order_center, "center_lat", "center_lon")
         order = f"ORDER BY {expr} ASC, name ASC, id ASC"
         params.extend(center_params)

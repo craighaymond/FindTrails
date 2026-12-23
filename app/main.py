@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 from app.bounded_cache import BoundedTTLCache
 from app.config import AppSettings, BUNDLE_ROOT, DATA_DIR, IS_FROZEN, load_settings, save_settings
 from app.database import (
+    count_trails,
     get_existing_source_ids,
     get_library_summary,
     get_trail_by_id,
@@ -666,7 +667,18 @@ def api_list_trails(
     return {"count": len(trails), "trails": trails}
 
 
-_GEOJSON_RESPONSE_CACHE: BoundedTTLCache = BoundedTTLCache(maxsize=8, ttl_seconds=300.0)
+# Pre-serialized bytes: a dict cache still paid full json.dumps on every
+# hit (~1.7s at 5k trails / z15 before this batch). Fingerprint in the key
+# means ingest/delete/edit invalidates by construction.
+_GEOJSON_RESPONSE_CACHE: BoundedTTLCache = BoundedTTLCache(maxsize=16, ttl_seconds=300.0)
+# Viewport geometry cap: nearest-to-center trails win, truncation disclosed
+# in meta (never a silent alphabetical slice).
+LIBRARY_GEO_VIEWPORT_CAP = 1000
+# Full geometry is only ever served viewport-scoped. Without a bbox, zoom
+# is capped at z10 tolerance (the overview bucket; finer unscoped
+# simplification of a 5k library costs seconds of DP for no viewer) so no request can pull whole-library full
+# geometry (46 MB at 5k trails before this batch).
+LIBRARY_GEO_UNSCOPED_MAX_ZOOM = 10.0
 
 
 @app.get("/api/trails/geojson")
@@ -680,80 +692,78 @@ def api_trails_geojson(
     west: float | None = Query(default=None),
     east: float | None = Query(default=None),
     zoom: float | None = Query(default=None),
-) -> dict[str, Any]:
-    """Library map geometry. Optional bbox scopes to the viewport (SQL);
-    optional zoom simplifies line geometry to ~1.5px tolerance so overview
-    payloads stay small. Full geometry remains at /api/trails/{id}."""
+) -> Response:
+    """Library map geometry as pre-serialized JSON bytes.
+
+    Bbox scopes to the viewport in SQL; zoom simplifies to ~1.5px.
+    Full geometry (zoom >= 14) requires a bbox and is capped at the
+    nearest LIBRARY_GEO_VIEWPORT_CAP trails with meta disclosure.
+    Full single-trail geometry remains at /api/trails/{id}."""
     bbox = None
     if south is not None and north is not None and west is not None and east is not None:
         bbox = (south, north, west, east)
-    # Simplified-geometry responses are expensive to rebuild at 5k trails;
-    # cache by library fingerprint + query shape (any import/delete/edit
-    # changes the fingerprint, so staleness is bounded by construction).
+    effective_zoom = zoom
+    if bbox is None and zoom is not None:
+        effective_zoom = min(float(zoom), LIBRARY_GEO_UNSCOPED_MAX_ZOOM)
     fingerprint = get_library_summary().get("library_fingerprint", "")
     cache_key = (
         fingerprint, q, country, state, source,
         tuple(round(v, 5) for v in bbox) if bbox else None,
-        round(zoom, 2) if zoom is not None else None,
+        round(effective_zoom, 2) if effective_zoom is not None else None,
     )
     cached = _GEOJSON_RESPONSE_CACHE.get(cache_key)
     if cached is not None:
-        return cached
+        return Response(content=cached, media_type="application/json")
+    total = count_trails(q=q, country=country, state=state, source=source, bbox=bbox)
+    cap = LIBRARY_GEO_VIEWPORT_CAP if bbox is not None else None
+    center = None
+    if bbox is not None and total > cap:
+        center = ((bbox[0] + bbox[1]) / 2.0, (bbox[2] + bbox[3]) / 2.0)
     trails = list_trails(
         q=q, country=country, state=state, source=source,
-        include_geojson=True, bbox=bbox,
+        include_geojson=True, bbox=bbox, limit=cap, order_center=center,
     )
-    tolerance = tolerance_for_zoom(zoom)
+    tolerance = tolerance_for_zoom(effective_zoom)
     point_features: list[dict[str, Any]] = []
     line_features: list[dict[str, Any]] = []
-
     for t in trails:
         props = {
-            "id": t["id"],
-            "name": t["name"],
-            "country": t["country"],
-            "state": t["state"],
-            "source": t["source"],
+            "id": t["id"], "name": t["name"], "country": t["country"],
+            "state": t["state"], "source": t["source"],
             "distance_km": t["distance_km"],
             "elevation_gain_m": t["elevation_gain_m"],
             "route_type": t.get("route_type") or "One-Way",
             "gpx_date": t.get("gpx_date") or "",
             "user_rating": t.get("user_rating"),
-            "filename": t["filename"],
-            "file_path": t["file_path"],
-            "min_lat": t["min_lat"],
-            "max_lat": t["max_lat"],
-            "min_lon": t["min_lon"],
-            "max_lon": t["max_lon"],
-            "start_lat": t["start_lat"],
-            "start_lon": t["start_lon"],
+            "filename": t["filename"], "file_path": t["file_path"],
+            "min_lat": t["min_lat"], "max_lat": t["max_lat"],
+            "min_lon": t["min_lon"], "max_lon": t["max_lon"],
+            "start_lat": t["start_lat"], "start_lon": t["start_lon"],
         }
-        point_features.append(
-            {
-                "type": "Feature",
-                "id": t["id"],
-                "geometry": {
-                    "type": "Point",
-                    "coordinates": [t["center_lon"], t["center_lat"]],
-                },
-                "properties": props,
-            }
-        )
-        line_features.append(
-            {
-                "type": "Feature",
-                "id": t["id"],
-                "geometry": simplify_geojson(t["geojson"], tolerance),
-                "properties": props,
-            }
-        )
-
+        point_features.append({
+            "type": "Feature", "id": t["id"],
+            "geometry": {"type": "Point",
+                         "coordinates": [t["center_lon"], t["center_lat"]]},
+            "properties": props,
+        })
+        line_features.append({
+            "type": "Feature", "id": t["id"],
+            "geometry": simplify_geojson(t["geojson"], tolerance),
+            "properties": props,
+        })
     result = {
         "points": {"type": "FeatureCollection", "features": point_features},
         "lines": {"type": "FeatureCollection", "features": line_features},
+        "meta": {
+            "total": total, "shown": len(trails),
+            "truncated": len(trails) < total,
+            "scoped": bbox is not None,
+            "effective_zoom": effective_zoom,
+        },
     }
-    _GEOJSON_RESPONSE_CACHE[cache_key] = result
-    return result
+    body = json.dumps(result, separators=(",", ":")).encode("utf-8")
+    _GEOJSON_RESPONSE_CACHE[cache_key] = body
+    return Response(content=body, media_type="application/json")
 
 
 @app.get("/api/trails/{trail_id}")
