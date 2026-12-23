@@ -2000,6 +2000,68 @@ input:focus, select:focus {
   flex-wrap: wrap;
 }
 
+.explore-place-search {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.explore-place-input {
+  width: 230px;
+  max-width: 44vw;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 12px;
+  padding: 4px 8px;
+  outline: none;
+}
+.explore-place-input:focus {
+  border-color: var(--blue);
+}
+.explore-place-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  width: 310px;
+  max-width: 70vw;
+  max-height: 240px;
+  overflow-y: auto;
+  background: rgba(15, 20, 25, 0.97);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+  z-index: 40;
+}
+.explore-place-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  padding: 7px 10px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.explore-place-item:last-child {
+  border-bottom: none;
+}
+.explore-place-item:hover {
+  background: rgba(56, 189, 248, 0.14);
+}
+.explore-place-item-sub {
+  display: block;
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 1px;
+}
+
 .explore-zoom-notice {
   position: absolute;
   bottom: 78px;

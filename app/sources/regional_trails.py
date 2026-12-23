@@ -23,6 +23,20 @@ _BC_WFS_URL = (
 _SWISSTOPO_IDENTIFY_URL = "https://api3.geo.admin.ch/rest/services/api/MapServer/identify"
 _SWISSTOPO_FIND_URL = "https://api3.geo.admin.ch/rest/services/api/MapServer/find"
 
+_PARKS_CANADA_QUERY_URL = (
+    "https://services2.arcgis.com/wCOMu5IS7YdSyPNx/arcgis/rest/services/"
+    "Trails_Sentiers_APCA_Temporary_Temporaire_APCA_OpenOuvert/FeatureServer/0/query"
+)
+_QLD_PARKS_QUERY_URL = (
+    "https://spatial-gis.information.qld.gov.au/arcgis/rest/services/"
+    "Environment/ParksTerrestrialProtectedAreas/MapServer/5/query"
+)
+_UK_NATIONAL_TRAILS_QUERY_URL = (
+    "https://services.arcgis.com/JJzESW51TqeY9uat/arcgis/rest/services/"
+    "National_Trails_England/FeatureServer/0/query"
+)
+_NORWAY_WFS_URL = "https://wfs.geonorge.no/skwms1/wfs.turogfriluftsruter"
+
 
 def _paths_to_gpx(paths: list[list[list[float]]], name: str, creator: str) -> bytes:
     gpx = gpxpy.gpx.GPX()
@@ -449,3 +463,385 @@ class SwissMobilTrailsAdapter(SourceAdapter):
             raise ValueError(f"No geometry for SwitzerlandMobility route {item_id}")
         name = str(props.get("chmobil_title") or props.get("label") or fallback_name).strip()
         return _paths_to_gpx(paths, name, "FindTrails (SwitzerlandMobility)"), f"{name}.gpx"
+
+
+class ParksCanadaTrailsAdapter(SourceAdapter):
+    source_id = "parks_canada"
+    label = "Parks Canada Trails"
+    description = "Official Parks Canada federal trail network across Canadian National Parks (Banff, Jasper, Yoho, Gros Morne, etc.)."
+    website = "https://parks.canada.ca"
+
+    def __init__(self) -> None:
+        self._cache: dict[str, dict[str, Any]] = {}
+
+    async def search(self, query: str, max_results: int = 250) -> list[SearchResult]:
+        terms = [t.replace("'", "''") for t in meaningful_terms(query) if len(t) >= 3]
+        filtered = [t for t in terms if t.lower() not in ("canada", "canadian", "parks", "national", "park")]
+        use_terms = filtered or terms
+        if not use_terms:
+            return []
+
+        clauses = [
+            f"(UPPER(Name_Official_e) LIKE UPPER('%{t}%') OR UPPER(Nom_Officiel_f) LIKE UPPER('%{t}%') OR UPPER(URL_e) LIKE UPPER('%{t}%'))"
+            for t in use_terms[:3]
+        ]
+        where = " AND ".join(clauses)
+
+        async with httpx.AsyncClient(
+            headers={"User-Agent": USER_AGENT},
+            timeout=20.0,
+            follow_redirects=True,
+        ) as client:
+            resp = await client.get(
+                _PARKS_CANADA_QUERY_URL,
+                params={
+                    "where": where,
+                    "outFields": "OBJECTID,Name_Official_e,Nom_Officiel_f,URL_e,General_Activity",
+                    "returnGeometry": "true",
+                    "outSR": "4326",
+                    "resultRecordCount": str(min(max_results * 2, 400)),
+                    "f": "json",
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+
+        grouped: dict[str, dict[str, Any]] = {}
+        for feat in data.get("features") or []:
+            attrs = feat.get("attributes") or {}
+            paths = (feat.get("geometry") or {}).get("paths") or []
+            name = str(attrs.get("Name_Official_e") or attrs.get("Nom_Officiel_f") or "").strip()
+            if not name or not paths:
+                continue
+            key = name.lower()
+            entry = grouped.get(key)
+            if entry is None:
+                entry = {
+                    "name": name,
+                    "oid": str(attrs.get("OBJECTID") or ""),
+                    "paths": [],
+                    "url": str(attrs.get("URL_e") or self.website).strip(),
+                }
+                grouped[key] = entry
+            entry["paths"].extend(paths)
+
+        results: list[SearchResult] = []
+        for entry in grouped.values():
+            paths = entry["paths"]
+            first_pt = paths[0][0]
+            lat, lon = float(first_pt[1]), float(first_pt[0])
+            country, state = reverse_geocode_offline(lat, lon)
+            sid = f"pc_{entry['oid']}"
+            self._cache[sid] = {"name": entry["name"], "paths": paths}
+            dist_km = _paths_distance_km(paths)
+            results.append(
+                SearchResult(
+                    source=self.source_id,
+                    source_id=sid,
+                    name=entry["name"],
+                    region="Parks Canada",
+                    country=country or "Canada",
+                    state=state or "",
+                    distance_km=round(dist_km, 2) if dist_km > 0 else None,
+                    category="National Park Trail",
+                    route_type="Trail",
+                    activities=["Hiking"],
+                    description="Official Parks Canada Trail",
+                    lat=round(lat, 5),
+                    lon=round(lon, 5),
+                    url=entry["url"] or self.website,
+                )
+            )
+            if len(results) >= max_results:
+                break
+        return results
+
+    async def download_gpx(self, item_id: str, fallback_name: str = "Parks Canada Trail") -> tuple[bytes, str]:
+        cached = self._cache.get(item_id)
+        if cached and cached.get("paths"):
+            name = cached.get("name") or fallback_name
+            return _paths_to_gpx(cached["paths"], name, "FindTrails (Parks Canada)"), f"{name}.gpx"
+
+        oid = re.sub(r"^pc_", "", str(item_id))
+        async with httpx.AsyncClient(
+            headers={"User-Agent": USER_AGENT},
+            timeout=20.0,
+            follow_redirects=True,
+        ) as client:
+            resp = await client.get(
+                _PARKS_CANADA_QUERY_URL,
+                params={
+                    "where": f"OBJECTID={int(oid)}" if oid.isdigit() else "1=0",
+                    "outFields": "OBJECTID,Name_Official_e,Nom_Officiel_f",
+                    "returnGeometry": "true",
+                    "outSR": "4326",
+                    "f": "json",
+                },
+            )
+            resp.raise_for_status()
+            feats = resp.json().get("features") or []
+        if not feats:
+            raise ValueError(f"Parks Canada trail {item_id} not found.")
+        attrs = feats[0].get("attributes") or {}
+        paths = (feats[0].get("geometry") or {}).get("paths") or []
+        name = str(attrs.get("Name_Official_e") or attrs.get("Nom_Officiel_f") or fallback_name).strip()
+        return _paths_to_gpx(paths, name, "FindTrails (Parks Canada)"), f"{name}.gpx"
+
+
+class QLDParksTrailsAdapter(SourceAdapter):
+    source_id = "au_qld_parks"
+    label = "Queensland Parks Tracks (Australia)"
+    description = "Official Queensland Parks and Wildlife Service (QPWS) walking, MTB, horse, and 4WD tracks."
+    website = "https://parks.desi.qld.gov.au"
+
+    def __init__(self) -> None:
+        self._cache: dict[str, dict[str, Any]] = {}
+
+    async def search(self, query: str, max_results: int = 250) -> list[SearchResult]:
+        terms = [t.replace("'", "''") for t in meaningful_terms(query) if len(t) >= 3]
+        filtered = [t for t in terms if t.lower() not in ("australia", "australian", "queensland", "qld")]
+        use_terms = filtered or terms
+        if not use_terms:
+            return []
+
+        clauses = [f"UPPER(name) LIKE UPPER('%{t}%')" for t in use_terms[:3]]
+        where = " AND ".join(clauses)
+
+        async with httpx.AsyncClient(
+            headers={"User-Agent": USER_AGENT},
+            timeout=20.0,
+            follow_redirects=True,
+        ) as client:
+            resp = await client.get(
+                _QLD_PARKS_QUERY_URL,
+                params={
+                    "where": where,
+                    "outFields": "objectid,name,subcat,material,status,ped,mtb,horse,traffic",
+                    "returnGeometry": "true",
+                    "outSR": "4326",
+                    "resultRecordCount": str(min(max_results * 2, 300)),
+                    "f": "json",
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+
+        grouped: dict[str, dict[str, Any]] = {}
+        for feat in data.get("features") or []:
+            attrs = feat.get("attributes") or {}
+            paths = (feat.get("geometry") or {}).get("paths") or []
+            name = str(attrs.get("name") or "").strip()
+            if not name or not paths:
+                continue
+            key = name.lower()
+            entry = grouped.get(key)
+            if entry is None:
+                acts: list[str] = []
+                if str(attrs.get("ped") or "").lower() not in ("no", "prohibited"):
+                    acts.append("Hiking")
+                if str(attrs.get("mtb") or "").lower() in ("yes", "y", "permitted"):
+                    acts.append("Bike")
+                if str(attrs.get("horse") or "").lower() in ("yes", "y", "permitted"):
+                    acts.append("Horse")
+                if "4wd" in str(attrs.get("traffic") or "").lower():
+                    acts.append("4WD")
+                entry = {
+                    "name": name,
+                    "oid": str(attrs.get("objectid") or ""),
+                    "paths": [],
+                    "surf": str(attrs.get("material") or "").strip(),
+                    "cat": str(attrs.get("subcat") or "QPWS Track").strip(),
+                    "acts": acts or ["Hiking"],
+                }
+                grouped[key] = entry
+            entry["paths"].extend(paths)
+
+        results: list[SearchResult] = []
+        for entry in grouped.values():
+            paths = entry["paths"]
+            first_pt = paths[0][0]
+            lat, lon = float(first_pt[1]), float(first_pt[0])
+            sid = f"qld_{entry['oid']}"
+            self._cache[sid] = {"name": entry["name"], "paths": paths}
+            dist_km = _paths_distance_km(paths)
+            results.append(
+                SearchResult(
+                    source=self.source_id,
+                    source_id=sid,
+                    name=entry["name"],
+                    region="Queensland Parks",
+                    country="Australia",
+                    state="Queensland",
+                    distance_km=round(dist_km, 2) if dist_km > 0 else None,
+                    category=entry["cat"],
+                    route_type="Trail",
+                    surface=entry["surf"],
+                    activities=entry["acts"],
+                    description="Queensland Parks and Wildlife Service",
+                    lat=round(lat, 5),
+                    lon=round(lon, 5),
+                    url=self.website,
+                )
+            )
+            if len(results) >= max_results:
+                break
+        return results
+
+    async def download_gpx(self, item_id: str, fallback_name: str = "QLD Track") -> tuple[bytes, str]:
+        cached = self._cache.get(item_id)
+        if cached and cached.get("paths"):
+            name = cached.get("name") or fallback_name
+            return _paths_to_gpx(cached["paths"], name, "FindTrails (QLD Parks)"), f"{name}.gpx"
+
+        oid = re.sub(r"^qld_", "", str(item_id))
+        async with httpx.AsyncClient(
+            headers={"User-Agent": USER_AGENT},
+            timeout=20.0,
+            follow_redirects=True,
+        ) as client:
+            resp = await client.get(
+                _QLD_PARKS_QUERY_URL,
+                params={
+                    "where": f"objectid={int(oid)}" if oid.isdigit() else "1=0",
+                    "outFields": "objectid,name",
+                    "returnGeometry": "true",
+                    "outSR": "4326",
+                    "f": "json",
+                },
+            )
+            resp.raise_for_status()
+            feats = resp.json().get("features") or []
+        if not feats:
+            raise ValueError(f"QLD track {item_id} not found.")
+        attrs = feats[0].get("attributes") or {}
+        paths = (feats[0].get("geometry") or {}).get("paths") or []
+        name = str(attrs.get("name") or fallback_name).strip()
+        return _paths_to_gpx(paths, name, "FindTrails (QLD Parks)"), f"{name}.gpx"
+
+
+class UKNationalTrailsAdapter(SourceAdapter):
+    source_id = "uk_national_trails"
+    label = "UK National Trails (Natural England)"
+    description = "Official Natural England National Trails (Pennine Way, South Downs Way, Cotswold Way, etc.)."
+    website = "https://www.nationaltrail.co.uk"
+
+    def __init__(self) -> None:
+        self._cache: dict[str, dict[str, Any]] = {}
+
+    async def search(self, query: str, max_results: int = 250) -> list[SearchResult]:
+        terms = [t.replace("'", "''") for t in meaningful_terms(query) if len(t) >= 3]
+        filtered = [t for t in terms if t.lower() not in ("uk", "england", "united", "kingdom", "britain", "national")]
+        use_terms = filtered or terms
+        if not use_terms:
+            return []
+
+        clauses = [f"(UPPER(Name) LIKE UPPER('%{t}%') OR UPPER(Start) LIKE UPPER('%{t}%') OR UPPER(End_) LIKE UPPER('%{t}%'))" for t in use_terms[:3]]
+        where = " AND ".join(clauses)
+
+        async with httpx.AsyncClient(
+            headers={"User-Agent": USER_AGENT},
+            timeout=20.0,
+            follow_redirects=True,
+        ) as client:
+            resp = await client.get(
+                _UK_NATIONAL_TRAILS_QUERY_URL,
+                params={
+                    "where": where,
+                    "outFields": "OBJECTID,Name,Start,End_,Length_Km",
+                    "returnGeometry": "true",
+                    "outSR": "4326",
+                    "f": "json",
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+
+        results: list[SearchResult] = []
+        for feat in data.get("features") or []:
+            attrs = feat.get("attributes") or {}
+            paths = (feat.get("geometry") or {}).get("paths") or []
+            name = str(attrs.get("Name") or "").strip()
+            if not name or not paths:
+                continue
+            first_pt = paths[0][0]
+            lat, lon = float(first_pt[1]), float(first_pt[0])
+            oid = str(attrs.get("OBJECTID") or "")
+            sid = f"uknt_{oid}"
+            self._cache[sid] = {"name": name, "paths": paths}
+            start_s = str(attrs.get("Start") or "").strip()
+            end_s = str(attrs.get("End_") or "").strip()
+            desc = f"{start_s} → {end_s}" if start_s and end_s else "UK National Trail"
+            lkm = attrs.get("Length_Km")
+            results.append(
+                SearchResult(
+                    source=self.source_id,
+                    source_id=sid,
+                    name=name,
+                    region="National Trails (UK)",
+                    country="United Kingdom",
+                    state="England",
+                    distance_km=round(float(lkm), 2) if lkm else round(_paths_distance_km(paths), 2),
+                    category="National Trail",
+                    route_type="Trail",
+                    activities=["Hiking"],
+                    description=desc,
+                    lat=round(lat, 5),
+                    lon=round(lon, 5),
+                    url=self.website,
+                )
+            )
+            if len(results) >= max_results:
+                break
+        return results
+
+    async def download_gpx(self, item_id: str, fallback_name: str = "UK National Trail") -> tuple[bytes, str]:
+        cached = self._cache.get(item_id)
+        if cached and cached.get("paths"):
+            name = cached.get("name") or fallback_name
+            return _paths_to_gpx(cached["paths"], name, "FindTrails (Natural England)"), f"{name}.gpx"
+
+        oid = re.sub(r"^uknt_", "", str(item_id))
+        async with httpx.AsyncClient(
+            headers={"User-Agent": USER_AGENT},
+            timeout=20.0,
+            follow_redirects=True,
+        ) as client:
+            resp = await client.get(
+                _UK_NATIONAL_TRAILS_QUERY_URL,
+                params={
+                    "where": f"OBJECTID={int(oid)}" if oid.isdigit() else "1=0",
+                    "outFields": "OBJECTID,Name",
+                    "returnGeometry": "true",
+                    "outSR": "4326",
+                    "f": "json",
+                },
+            )
+            resp.raise_for_status()
+            feats = resp.json().get("features") or []
+        if not feats:
+            raise ValueError(f"UK National Trail {item_id} not found.")
+        attrs = feats[0].get("attributes") or {}
+        paths = (feats[0].get("geometry") or {}).get("paths") or []
+        name = str(attrs.get("Name") or fallback_name).strip()
+        return _paths_to_gpx(paths, name, "FindTrails (Natural England)"), f"{name}.gpx"
+
+
+class NorwayKartverketAdapter(SourceAdapter):
+    source_id = "no_kartverket"
+    label = "Norway Turrutebasen (Kartverket)"
+    description = "Official Norwegian national hiking trail network (Kartverket / Geonorge Turrutebasen)."
+    website = "https://www.geonorge.no"
+
+    def __init__(self) -> None:
+        self._cache: dict[str, dict[str, Any]] = {}
+
+    async def search(self, query: str, max_results: int = 250) -> list[SearchResult]:
+        # Turrutebasen WFS is spatial-first (best used in Explore); keyword search is covered by OSM + Waymarked.
+        return []
+
+    async def download_gpx(self, item_id: str, fallback_name: str = "Norway Trail") -> tuple[bytes, str]:
+        cached = self._cache.get(item_id)
+        if cached and cached.get("paths"):
+            name = cached.get("name") or fallback_name
+            return _paths_to_gpx(cached["paths"], name, "FindTrails (Kartverket Norway)"), f"{name}.gpx"
+        raise ValueError(f"Norway Kartverket route {item_id} not in session cache; re-scan area in Explore.")

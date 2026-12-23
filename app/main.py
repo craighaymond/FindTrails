@@ -1370,13 +1370,13 @@ async def api_discover_search(
             if is_us_only_source(sid):
                 if detected_region in ("us", "global"):
                     selected_sids.append(sid)
-            elif sid == "bc_trails":
+            elif sid in ("parks_canada", "bc_trails"):
                 if detected_region == "canada":
                     selected_sids.append(sid)
-            elif sid == "nz_doc":
+            elif sid in ("nz_doc", "au_qld_parks"):
                 if detected_region == "oceania":
                     selected_sids.append(sid)
-            elif sid == "ch_swisstopo":
+            elif sid in ("ch_swisstopo", "no_kartverket", "uk_national_trails"):
                 if detected_region == "europe":
                     selected_sids.append(sid)
             else:
@@ -1590,6 +1590,66 @@ def api_put_settings(new_settings: AppSettings) -> dict[str, Any]:
 
 
 UI_STATE_FILE = DATA_DIR / "ui_state.json"
+_GEOCODE_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+
+
+@app.get("/api/geocode")
+async def api_geocode(q: str = Query(..., min_length=2, max_length=120)) -> dict[str, Any]:
+    import time
+    from app.http_client import get_async_client
+
+    key = q.strip().lower()
+    now = time.monotonic()
+    cached = _GEOCODE_CACHE.get(key)
+    if cached and (now - cached[0]) < 1800.0:
+        return {"query": q, "results": cached[1]}
+
+    client = get_async_client()
+    try:
+        resp = await client.get(
+            "https://nominatim.openstreetmap.org/search",
+            params={
+                "q": q.strip(),
+                "format": "jsonv2",
+                "limit": "6",
+                "accept-language": "en",
+            },
+            headers={"Accept-Language": "en"},
+            timeout=8.0,
+        )
+        if resp.status_code != 200:
+            return {"query": q, "results": []}
+        raw = resp.json() or []
+    except Exception:
+        return {"query": q, "results": []}
+
+    results: list[dict[str, Any]] = []
+    for item in raw:
+        try:
+            lat = float(item["lat"])
+            lon = float(item["lon"])
+            bb = item.get("boundingbox") or []
+            if len(bb) == 4:
+                south, north, west, east = float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3])
+            else:
+                south, north, west, east = lat - 0.15, lat + 0.15, lon - 0.15, lon + 0.15
+            results.append(
+                {
+                    "name": (item.get("name") or item.get("display_name", "").split(",")[0]).strip(),
+                    "display_name": (item.get("display_name") or "").strip(),
+                    "type": (item.get("type") or item.get("addresstype") or "").replace("_", " ").strip(),
+                    "lat": round(lat, 5),
+                    "lon": round(lon, 5),
+                    "bbox": [round(west, 5), round(south, 5), round(east, 5), round(north, 5)],
+                }
+            )
+        except Exception:
+            continue
+
+    if len(_GEOCODE_CACHE) > 128:
+        _GEOCODE_CACHE.clear()
+    _GEOCODE_CACHE[key] = (now, results)
+    return {"query": q, "results": results}
 
 
 @app.get("/api/ui-state")

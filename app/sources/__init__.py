@@ -8,7 +8,15 @@ from app.sources.federal_trails import (
     USGSTrailsAdapter,
 )
 from app.sources.osm_park import OSMParkTrailsAdapter
-from app.sources.regional_trails import BCRecTrailsAdapter, NZDOCTrailsAdapter, SwissMobilTrailsAdapter
+from app.sources.regional_trails import (
+    BCRecTrailsAdapter,
+    NorwayKartverketAdapter,
+    NZDOCTrailsAdapter,
+    ParksCanadaTrailsAdapter,
+    QLDParksTrailsAdapter,
+    SwissMobilTrailsAdapter,
+    UKNationalTrailsAdapter,
+)
 from app.sources.ridewithgps import RideWithGPSAdapter
 from app.sources.waymarked import WaymarkedAdapter
 
@@ -18,9 +26,13 @@ SOURCES: dict[str, SourceAdapter] = {
     "usfs_trails": USFSTrailsAdapter(),
     "nps_trails": NPSTrailsAdapter(),
     "blm_trails": BLMTrailsAdapter(),
+    "parks_canada": ParksCanadaTrailsAdapter(),
     "bc_trails": BCRecTrailsAdapter(),
     "nz_doc": NZDOCTrailsAdapter(),
+    "au_qld_parks": QLDParksTrailsAdapter(),
     "ch_swisstopo": SwissMobilTrailsAdapter(),
+    "no_kartverket": NorwayKartverketAdapter(),
+    "uk_national_trails": UKNationalTrailsAdapter(),
     "ridewithgps": RideWithGPSAdapter(),
     "waymarked_hiking": WaymarkedAdapter(theme="hiking", label="Waymarked Trails — Hiking (OSM)"),
     "waymarked_mtb": WaymarkedAdapter(theme="mtb", label="Waymarked Trails — MTB (OSM)"),

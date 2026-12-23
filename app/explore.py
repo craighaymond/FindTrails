@@ -35,7 +35,15 @@ from app.sources.federal_trails import (
     _friendly_trail_class,
 )
 from app.sources.osm_park import _SAC_LABELS, _TRAIL_HIGHWAYS
-from app.sources.regional_trails import _BC_WFS_URL, _NZ_DOC_QUERY_URL, _SWISSTOPO_IDENTIFY_URL
+from app.sources.regional_trails import (
+    _BC_WFS_URL,
+    _NORWAY_WFS_URL,
+    _NZ_DOC_QUERY_URL,
+    _PARKS_CANADA_QUERY_URL,
+    _QLD_PARKS_QUERY_URL,
+    _SWISSTOPO_IDENTIFY_URL,
+    _UK_NATIONAL_TRAILS_QUERY_URL,
+)
 from app.sources.waymarked import _extract_linestrings
 
 MAX_BBOX_SPAN_DEG = 0.24  # ~25 km max scan window per chunk
@@ -51,9 +59,13 @@ _HOST_LIMITS: dict[str, int] = {
     "nps": 2,
     "usgs": 2,
     "blm": 2,
+    "pc": 2,
     "nzdoc": 2,
     "bc": 2,
     "ch": 2,
+    "no": 2,
+    "uknt": 2,
+    "qld": 2,
     "wm_hiking": 2,
     "wm_mtb": 2,
 }
@@ -487,6 +499,36 @@ def _parse_arcgis_features(
             dogs = str(attrs.get("CharValue6") or "").lower()
             if "yes" in dogs or "leash" in dogs or "permit" in dogs:
                 acts.append("Dogs OK")
+            display = name
+        elif source == "parks_canada":
+            name = str(attrs.get("Name_Official_e") or attrs.get("Nom_Officiel_f") or "").strip()
+            oid = str(attrs.get("OBJECTID") or "")
+            diff = ""
+            surf = ""
+            acts = ["Hiking"]
+            display = name
+        elif source == "au_qld_parks":
+            name = str(attrs.get("name") or "").strip()
+            oid = str(attrs.get("objectid") or "")
+            diff = str(attrs.get("subcat") or "").strip()
+            surf = str(attrs.get("material") or "").strip()
+            acts = []
+            if str(attrs.get("ped") or "").lower() not in ("no", "prohibited"):
+                acts.append("Hiking")
+            if str(attrs.get("mtb") or "").lower() in ("yes", "y", "permitted"):
+                acts.append("Bike")
+            if str(attrs.get("horse") or "").lower() in ("yes", "y", "permitted"):
+                acts.append("Horse")
+            if "4wd" in str(attrs.get("traffic") or "").lower():
+                acts.append("4WD")
+            acts = acts or ["Hiking"]
+            display = name
+        elif source == "uk_national_trails":
+            name = str(attrs.get("Name") or "").strip()
+            oid = str(attrs.get("OBJECTID") or "")
+            diff = ""
+            surf = ""
+            acts = ["Hiking"]
             display = name
         else:  # blm_trails
             name = str(attrs.get("ROUTE_PRMRY_NM") or "").strip()
@@ -969,8 +1011,7 @@ async def _scan_waymarked_bbox(
     state: str,
 ) -> list[dict[str, Any]]:
     host_key = f"wm_{theme}"
-    if _host_in_cooldown(host_key):
-        return []
+    _check_host_cooldown(host_key)
     sem = _get_host_semaphore(host_key)
     min_x, min_y = _wgs84_to_mercator(west, south)
     max_x, max_y = _wgs84_to_mercator(east, north)
@@ -984,7 +1025,7 @@ async def _scan_waymarked_bbox(
                 timeout=10.0,
             )
             if resp.status_code in (429, 503):
-                _trip_host_cooldown(host_key, resp.status_code)
+                _record_host_throttle(host_key, resp.status_code, resp.headers.get("Retry-After"))
                 raise _SourceThrottledError(host_key, resp.status_code)
             if resp.status_code != 200:
                 return []
@@ -999,28 +1040,27 @@ async def _scan_waymarked_bbox(
         return []
     # Prefer local/regional routes over huge continental super-routes so geometry fetches stay fast
     local_first = [r for r in relations if str(r.get("group") or "").upper() != "INT"]
-    chosen = (local_first or relations)[:8]
+    chosen = (local_first or relations)[:5]
 
-    records: list[dict[str, Any]] = []
-    for it in chosen:
+    async def _fetch_one(it: dict[str, Any]) -> dict[str, Any] | None:
         rid = str(it["id"]).strip()
         name = str(it.get("name") or it.get("ref") or f"Route {rid}").strip()
         async with sem:
             try:
-                dresp = await client.get(f"{base_url}/api/v1/details/relation/{rid}", timeout=8.0)
+                dresp = await client.get(f"{base_url}/api/v1/details/relation/{rid}", timeout=6.0)
                 if dresp.status_code in (429, 503):
-                    _trip_host_cooldown(host_key, dresp.status_code)
-                    break
+                    _record_host_throttle(host_key, dresp.status_code, dresp.headers.get("Retry-After"))
+                    return None
                 if dresp.status_code != 200:
-                    continue
+                    return None
                 data = dresp.json()
             except Exception:
-                continue
+                return None
         segments: list[list[tuple[float, float]]] = []
         _extract_linestrings(data.get("route") or {}, segments)
         if not segments:
-            continue
-        rec = _build_cache_record(
+            return None
+        return _build_cache_record(
             source=source,
             source_id=rid,
             source_label=source_label,
@@ -1032,9 +1072,9 @@ async def _scan_waymarked_bbox(
             activities=[default_activity],
             url=f"{base_url}/#route?id={rid}",
         )
-        if rec:
-            records.append(rec)
-    return records
+
+    fetched = await asyncio.gather(*(_fetch_one(it) for it in chosen))
+    return [r for r in fetched if r]
 
 
 async def _scan_bc_wfs_bbox(
@@ -1046,8 +1086,7 @@ async def _scan_bc_wfs_bbox(
     country: str,
     state: str,
 ) -> list[dict[str, Any]]:
-    if _host_in_cooldown("bc"):
-        return []
+    _check_host_cooldown("bc")
     sem = _get_host_semaphore("bc")
     async with sem:
         try:
@@ -1066,7 +1105,7 @@ async def _scan_bc_wfs_bbox(
                 timeout=14.0,
             )
             if resp.status_code in (429, 503):
-                _trip_host_cooldown("bc", resp.status_code)
+                _record_host_throttle("bc", resp.status_code, resp.headers.get("Retry-After"))
                 raise _SourceThrottledError("bc", resp.status_code)
             if resp.status_code != 200:
                 return []
@@ -1140,8 +1179,7 @@ async def _scan_swisstopo_bbox(
     country: str,
     state: str,
 ) -> list[dict[str, Any]]:
-    if _host_in_cooldown("ch"):
-        return []
+    _check_host_cooldown("ch")
     sem = _get_host_semaphore("ch")
     async with sem:
         try:
@@ -1159,7 +1197,7 @@ async def _scan_swisstopo_bbox(
                 timeout=12.0,
             )
             if resp.status_code in (429, 503):
-                _trip_host_cooldown("ch", resp.status_code)
+                _record_host_throttle("ch", resp.status_code, resp.headers.get("Retry-After"))
                 raise _SourceThrottledError("ch", resp.status_code)
             if resp.status_code != 200:
                 return []
@@ -1211,6 +1249,103 @@ async def _scan_swisstopo_bbox(
             state=state,
             region="Mountainbikeland" if is_mtb else "Wanderland",
             activities=["Bike"] if is_mtb else ["Hiking"],
+            url=adapter.website,
+        )
+        if rec:
+            records.append(rec)
+    return records
+
+
+async def _scan_norway_wfs_bbox(
+    client: httpx.AsyncClient,
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    country: str,
+    state: str,
+) -> list[dict[str, Any]]:
+    import xml.etree.ElementTree as ET
+
+    _check_host_cooldown("no")
+    sem = _get_host_semaphore("no")
+    async with sem:
+        try:
+            resp = await client.get(
+                _NORWAY_WFS_URL,
+                params={
+                    "service": "WFS",
+                    "version": "2.0.0",
+                    "request": "GetFeature",
+                    "typeNames": "app:Fotrute",
+                    "count": "120",
+                    "srsName": "EPSG:4326",
+                    "bbox": f"{south},{west},{north},{east},urn:ogc:def:crs:EPSG::4326",
+                },
+                timeout=14.0,
+            )
+            if resp.status_code in (429, 503):
+                _record_host_throttle("no", resp.status_code, resp.headers.get("Retry-After"))
+                raise _SourceThrottledError("no", resp.status_code)
+            if resp.status_code != 200:
+                return []
+            root = ET.fromstring(resp.text)
+        except _SourceThrottledError:
+            raise
+        except Exception:
+            return []
+
+    ns = {
+        "gml": "http://www.opengis.net/gml/3.2",
+        "app": "http://skjema.geonorge.no/SOSI/produktspesifikasjon/TurOgFriluftsruter/20171210",
+    }
+    grouped: dict[str, dict[str, Any]] = {}
+    for elem in root.findall(".//app:Fotrute", ns):
+        name = (elem.findtext(".//app:rutenavn", "", ns) or "").strip()
+        if not name:
+            continue
+        gid = elem.attrib.get("{http://www.opengis.net/gml/3.2}id") or name
+        pos_elems = elem.findall(".//gml:posList", ns)
+        paths: list[list[list[float]]] = []
+        segs: list[list[tuple[float, float]]] = []
+        for pe in pos_elems:
+            nums = (pe.text or "").split()
+            if len(nums) < 4:
+                continue
+            path_pts: list[list[float]] = []
+            seg_pts: list[tuple[float, float]] = []
+            for i in range(0, len(nums) - 1, 2):
+                lon_v, lat_v = float(nums[i]), float(nums[i + 1])
+                path_pts.append([lon_v, lat_v])
+                seg_pts.append((lat_v, lon_v))
+            if len(seg_pts) >= 2:
+                paths.append(path_pts)
+                segs.append(seg_pts)
+        if not segs:
+            continue
+        key = name.lower()
+        entry = grouped.get(key)
+        if entry is None:
+            entry = {"name": name, "oid": gid, "paths": [], "segments": []}
+            grouped[key] = entry
+        entry["paths"].extend(paths)
+        entry["segments"].extend(segs)
+
+    adapter = SOURCES["no_kartverket"]
+    records: list[dict[str, Any]] = []
+    for entry in grouped.values():
+        sid = f"no_{re.sub(r'[^A-Za-z0-9_.-]+', '_', str(entry['oid']))}"
+        adapter._cache[sid] = {"name": entry["name"], "paths": entry["paths"]}
+        rec = _build_cache_record(
+            source="no_kartverket",
+            source_id=sid,
+            source_label="Norway Turrutebasen",
+            name=entry["name"],
+            segments=entry["segments"],
+            country=country or "Norway",
+            state=state,
+            region="Kartverket Turrutebasen",
+            activities=["Hiking"],
             url=adapter.website,
         )
         if rec:
@@ -1344,6 +1479,27 @@ def _build_explore_tasks(
                 ),
             ]
         )
+    if region.is_canada:
+        tasks.append(
+            (
+                "Parks Canada",
+                _scan_arcgis_bbox(
+                    client,
+                    _PARKS_CANADA_QUERY_URL,
+                    "parks_canada",
+                    "Parks Canada",
+                    "pc",
+                    "OBJECTID,Name_Official_e,Nom_Officiel_f,URL_e",
+                    "Name_Official_e IS NOT NULL OR Nom_Officiel_f IS NOT NULL",
+                    south,
+                    north,
+                    west,
+                    east,
+                    country or "Canada",
+                    state,
+                ),
+            )
+        )
     if region.is_bc:
         tasks.append(
             ("BC Rec Trails", _scan_bc_wfs_bbox(client, south, north, west, east, country, state))
@@ -1369,9 +1525,55 @@ def _build_explore_tasks(
                 ),
             )
         )
+    if region.is_qld:
+        tasks.append(
+            (
+                "QLD Parks",
+                _scan_arcgis_bbox(
+                    client,
+                    _QLD_PARKS_QUERY_URL,
+                    "au_qld_parks",
+                    "Queensland Parks",
+                    "qld",
+                    "objectid,name,subcat,material,ped,mtb,horse,traffic",
+                    "name IS NOT NULL AND name <> ''",
+                    south,
+                    north,
+                    west,
+                    east,
+                    country or "Australia",
+                    state or "Queensland",
+                ),
+            )
+        )
     if region.is_switzerland:
         tasks.append(
             ("SwitzerlandMobility", _scan_swisstopo_bbox(client, south, north, west, east, country, state))
+        )
+    if region.is_norway:
+        tasks.append(
+            ("Norway Turrutebasen", _scan_norway_wfs_bbox(client, south, north, west, east, country, state))
+        )
+    if region.is_uk:
+        tasks.append(
+            (
+                "UK National Trails",
+                _scan_arcgis_bbox(
+                    client,
+                    _UK_NATIONAL_TRAILS_QUERY_URL,
+                    "uk_national_trails",
+                    "UK National Trails",
+                    "uknt",
+                    "OBJECTID,Name",
+                    "Name IS NOT NULL AND Name <> ''",
+                    south,
+                    north,
+                    west,
+                    east,
+                    country or "United Kingdom",
+                    state,
+                ),
+            )
         )
     return tasks
 

@@ -14,6 +14,9 @@ class GeoRegion:
     is_bc: bool
     is_nz: bool
     is_switzerland: bool = False
+    is_norway: bool = False
+    is_uk: bool = False
+    is_qld: bool = False
 
 
 def _in_us_bbox(lat: float, lon: float) -> bool:
@@ -42,6 +45,18 @@ def _in_nz_bbox(lat: float, lon: float) -> bool:
 
 def _in_switzerland_bbox(lat: float, lon: float) -> bool:
     return 45.8 <= lat <= 47.85 and 5.9 <= lon <= 10.55
+
+
+def _in_norway_bbox(lat: float, lon: float) -> bool:
+    return 57.9 <= lat <= 71.3 and 4.4 <= lon <= 31.3
+
+
+def _in_uk_bbox(lat: float, lon: float) -> bool:
+    return 49.8 <= lat <= 60.9 and -8.2 <= lon <= 1.8
+
+
+def _in_qld_bbox(lat: float, lon: float) -> bool:
+    return -29.2 <= lat <= -10.0 and 138.0 <= lon <= 153.6
 
 
 _EUROPE_COUNTRIES = {
@@ -88,6 +103,11 @@ def detect_region_from_coords(
     is_bc = (is_canada and s_low in ("british columbia", "bc")) or (is_canada and _in_bc_bbox(lat, lon))
     is_nz = c_low == "new zealand" or _in_nz_bbox(lat, lon)
     is_switzerland = c_low == "switzerland" or _in_switzerland_bbox(lat, lon)
+    is_norway = c_low == "norway" or (not c_low and _in_norway_bbox(lat, lon))
+    is_uk = c_low in ("united kingdom", "england", "wales", "scotland") or (not c_low and _in_uk_bbox(lat, lon))
+    is_qld = (c_low == "australia" and (s_low in ("queensland", "qld") or _in_qld_bbox(lat, lon))) or (
+        not c_low and _in_qld_bbox(lat, lon)
+    )
 
     if is_us:
         macro = "us"
@@ -115,6 +135,9 @@ def detect_region_from_coords(
         is_bc=is_bc,
         is_nz=is_nz,
         is_switzerland=is_switzerland,
+        is_norway=is_norway,
+        is_uk=is_uk,
+        is_qld=is_qld,
     )
 
 

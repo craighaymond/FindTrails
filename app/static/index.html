@@ -385,6 +385,17 @@
 
         <div class="explore-top-bar">
           <div class="explore-action-row">
+            <div class="explore-place-search" id="explore-place-search">
+              <input
+                type="search"
+                id="explore-place-input"
+                class="explore-place-input"
+                placeholder="🌍 Jump to park, city, country"
+                autocomplete="off"
+              />
+              <button class="btn btn-sm" id="btn-explore-place-go" type="button" title="Jump Explore map to this location">Go</button>
+              <div class="explore-place-dropdown hidden" id="explore-place-dropdown"></div>
+            </div>
             <button class="btn btn-primary btn-sm" id="btn-explore-scan" type="button" disabled>
               Zoom in closer to explore
             </button>

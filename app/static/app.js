@@ -5065,6 +5065,123 @@ document.getElementById("explore-hide-saved").addEventListener("change", () => {
   scheduleSaveUiState();
 });
 
+/* ==================== EXPLORE PLACE JUMP (GEOCODE) ==================== */
+(function initExplorePlaceSearch() {
+  const input = document.getElementById("explore-place-input");
+  const goBtn = document.getElementById("btn-explore-place-go");
+  const dropdown = document.getElementById("explore-place-dropdown");
+  if (!input || !goBtn || !dropdown) return;
+
+  let timer = null;
+  let lastResults = [];
+
+  const hideDropdown = () => dropdown.classList.add("hidden");
+
+  const jumpToPlace = (place) => {
+    if (!place || !exploreMap) return;
+    hideDropdown();
+    input.value = place.name || place.display_name || "";
+    const [west, south, east, north] = place.bbox || [
+      place.lon - 0.15,
+      place.lat - 0.15,
+      place.lon + 0.15,
+      place.lat + 0.15,
+    ];
+    const span = Math.max(Math.abs(north - south), Math.abs(east - west));
+    const wantGlobe = span > 12;
+    if (exploreIsGlobe !== wantGlobe) {
+      exploreIsGlobe = wantGlobe;
+      const projBtn = document.getElementById("btn-explore-projection");
+      if (projBtn) projBtn.textContent = exploreIsGlobe ? "3D Globe" : "Flat Map";
+      try {
+        exploreMap.setProjection({ type: exploreIsGlobe ? "globe" : "mercator" });
+      } catch {}
+    }
+    const doFit = () => {
+      try { exploreMap.stop(); } catch {}
+      exploreMap.fitBounds(
+        [[west, south], [east, north]],
+        { padding: { top: 145, left: 45, right: 45, bottom: 55 }, maxZoom: 12.6, duration: 750 }
+      );
+      toast(`Jumped to ${place.name || "location"}`, "ok");
+    };
+    requestAnimationFrame(() => requestAnimationFrame(doFit));
+  };
+
+  const renderDropdown = (results) => {
+    lastResults = results || [];
+    if (!lastResults.length) {
+      dropdown.innerHTML = `<div class="explore-place-item muted" style="cursor:default;">No matching places found</div>`;
+      dropdown.classList.remove("hidden");
+      return;
+    }
+    dropdown.innerHTML = lastResults
+      .map(
+        (r, i) => `
+        <button type="button" class="explore-place-item" data-idx="${i}">
+          <b>${escapeHtml(r.name)}</b>${r.type ? ` <span class="muted" style="font-size:10px;">(${escapeHtml(r.type)})</span>` : ""}
+          <span class="explore-place-item-sub">${escapeHtml(r.display_name)}</span>
+        </button>`
+      )
+      .join("");
+    dropdown.querySelectorAll(".explore-place-item[data-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.idx);
+        if (lastResults[idx]) jumpToPlace(lastResults[idx]);
+      });
+    });
+    dropdown.classList.remove("hidden");
+  };
+
+  const fetchPlaces = async (q, autoJumpFirst = false) => {
+    const clean = (q || "").trim();
+    if (clean.length < 2) {
+      hideDropdown();
+      return;
+    }
+    try {
+      const data = await api(`/api/geocode?q=${encodeURIComponent(clean)}`);
+      const results = data.results || [];
+      if (autoJumpFirst && results.length) {
+        jumpToPlace(results[0]);
+      } else {
+        renderDropdown(results);
+      }
+    } catch {
+      hideDropdown();
+    }
+  };
+
+  input.addEventListener("input", () => {
+    if (timer) clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < 2) {
+      hideDropdown();
+      return;
+    }
+    timer = setTimeout(() => fetchPlaces(q, false), 380);
+  });
+
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (timer) clearTimeout(timer);
+      fetchPlaces(input.value, true);
+    } else if (e.key === "Escape") {
+      hideDropdown();
+    }
+  });
+
+  goBtn.addEventListener("click", () => {
+    if (timer) clearTimeout(timer);
+    fetchPlaces(input.value, true);
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest("#explore-place-search")) hideDropdown();
+  });
+})();
+
 _wireTriStateChipBar("#explore-chips", exploreFilterState, renderExploreLayer);
 
 document.querySelectorAll("#explore-basemap-switcher .map-btn").forEach((btn) => {
