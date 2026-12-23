@@ -74,6 +74,28 @@ FindTrails works out of the box with **zero API keys**. If you want to expand **
 
 ---
 
+## Security Notes
+
+FindTrails runs a local web server. Its API requires a per-install access
+token: the launcher opens your browser with a one-time token link, which is
+exchanged for a cookie and removed from the address bar. If a browser tab
+ever says "Unauthorized", just relaunch FindTrails to get a fresh link.
+API keys and Strava tokens saved in Settings are never sent back to the
+browser (fields show as "Saved"; type to replace, clear to remove).
+Binding with `--host 0.0.0.0` still requires the token, but only open the
+token link on devices you trust.
+
+Trail-file safety: GPX auto-fix and elevation enrichment validate the new
+file before replacing anything and keep a `.bak` copy of the original next
+to it; the background health checker only reports issues, it never rewrites
+files on its own. Device sync only reads/writes detected Garmin devices or
+a custom folder you typed and scanned in the device dialog, and a
+same-named file on the device is backed up instead of silently overwritten.
+Import-from-URL only fetches public internet addresses (no loopback/LAN
+links) and trail imports are capped at 50 MB per file. In-app updates are
+verified against GitHub's published SHA-256 checksum before anything runs;
+if no checksum is published, FindTrails asks you to download manually.
+
 ## Support
 
 FindTrails is an open-source side project built for fun and shared freely—zero expectation of sponsorship. If it saved you some time or made planning a trip a little easier, feel free to star the repo or leave a note in the optional **[digital tip jar on GitHub Sponsors](https://github.com/sponsors/craighaymond)**. Thanks for checking it out!
