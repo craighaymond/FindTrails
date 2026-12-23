@@ -49,6 +49,14 @@ class AppSettings(BaseModel):
     horse_pace_mph: float = Field(default=4.0, ge=1.0, le=15.0)
     ohv_pace_mph: float = Field(default=12.0, ge=1.0, le=50.0)
     ski_pace_mph: float = Field(default=4.5, ge=0.5, le=20.0)
+    # Optional Strava OAuth (personal API app from strava.com/settings/api)
+    strava_client_id: str = ""
+    strava_client_secret: str = ""
+    strava_access_token: str = ""
+    strava_refresh_token: str = ""
+    strava_token_expires_at: int = 0
+    strava_athlete_id: int = 0
+    strava_athlete_name: str = ""
 
 
 def ensure_directories(settings: AppSettings | None = None) -> None:

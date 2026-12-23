@@ -447,3 +447,113 @@ def extract_elevation_profile(
         "start": {"lat": round(raw_pts[0][0], 6), "lon": round(raw_pts[0][1], 6)},
         "end": {"lat": round(raw_pts[-1][0], 6), "lon": round(raw_pts[-1][1], 6)},
     }
+
+
+def analyze_recorded_paces(
+    trails: list[dict[str, Any]],
+    climb_ft_per_hr: float = 2000.0,
+) -> dict[str, Any]:
+    """
+    Analyze all imported library trails that contain GPX timestamps and compute
+    the user's personal Naismith-adjusted flat pace (mph) + raw average speed per activity.
+    """
+    from pathlib import Path
+
+    buckets: dict[str, dict[str, float]] = {}
+    scanned = 0
+    used = 0
+    climb_mults = {"hike": 1.0, "bike": 1.5, "horse": 1.15, "ski": 0.9, "ohv": 0.0}
+
+    for t in trails:
+        fp = Path(str(t.get("file_path") or ""))
+        if not fp.exists() or not fp.is_file():
+            continue
+        scanned += 1
+        try:
+            raw = fp.read_bytes()
+            text = raw.decode("utf-8-sig", errors="replace")
+            gpx = gpxpy.parse(text)
+        except Exception:
+            continue
+
+        times: list[Any] = []
+        gpx_type = ""
+        for trk in gpx.tracks:
+            if not gpx_type and getattr(trk, "type", None):
+                gpx_type = str(trk.type)
+            for seg in trk.segments:
+                for p in seg.points:
+                    if p.time is not None:
+                        times.append(p.time)
+        if len(times) < 2:
+            continue
+        try:
+            delta_s = (times[-1] - times[0]).total_seconds()
+        except Exception:
+            continue
+        # Ignore bogus/multi-day spans or tiny <3 min snippets
+        if delta_s < 180.0 or delta_s > 24 * 3600.0:
+            continue
+
+        dist_km = float(t.get("distance_km") or 0.0)
+        if dist_km < 0.3:
+            continue
+        dist_mi = dist_km * 0.621371
+        gain_ft = max(0.0, float(t.get("elevation_gain_m") or 0.0)) * 3.28084
+        hours = delta_s / 3600.0
+
+        act = detect_trail_activity(
+            trail_name=str(t.get("name") or ""),
+            source=str(t.get("source") or ""),
+            notes=str(t.get("notes") or ""),
+            gpx_type=gpx_type,
+        )
+        mult = climb_mults.get(act, 1.0)
+        if mult > 0 and climb_ft_per_hr > 0:
+            climb_hours = gain_ft / (climb_ft_per_hr * mult)
+            # Keep flat_hours bounded so extreme pauses/steep climbs don't skew to infinity
+            flat_hours = max(hours - climb_hours, hours * 0.25)
+        else:
+            flat_hours = hours
+
+        b = buckets.setdefault(
+            act,
+            {"count": 0.0, "dist_mi": 0.0, "gain_ft": 0.0, "hours": 0.0, "flat_hours": 0.0},
+        )
+        b["count"] += 1.0
+        b["dist_mi"] += dist_mi
+        b["gain_ft"] += gain_ft
+        b["hours"] += hours
+        b["flat_hours"] += flat_hours
+        used += 1
+
+    labels = {
+        "hike": "Hiking",
+        "bike": "Bike / MTB",
+        "horse": "Horse",
+        "ohv": "4WD / OHV",
+        "ski": "Ski / Snow",
+    }
+    summary: list[dict[str, Any]] = []
+    for act in ("hike", "bike", "horse", "ohv", "ski"):
+        b = buckets.get(act)
+        if not b or b["count"] <= 0 or b["hours"] <= 0:
+            continue
+        summary.append(
+            {
+                "activity": act,
+                "label": labels[act],
+                "count": int(b["count"]),
+                "total_mi": round(b["dist_mi"], 1),
+                "total_gain_ft": round(b["gain_ft"]),
+                "naismith_pace_mph": round(b["dist_mi"] / b["flat_hours"], 2),
+                "raw_avg_mph": round(b["dist_mi"] / b["hours"], 2),
+            }
+        )
+
+    return {
+        "scanned_trails": scanned,
+        "recorded_trails": used,
+        "climb_ft_per_hr": climb_ft_per_hr,
+        "activities": summary,
+    }

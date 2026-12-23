@@ -6,7 +6,7 @@
   <title>FindTrails</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2" />
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=1.0.13" />
+  <link rel="stylesheet" href="/static/styles.css?v=1.0.14" />
 </head>
 <body>
   <header class="topbar">
@@ -20,11 +20,11 @@
     </div>
     <nav class="tabs">
       <button class="tab-btn active" data-tab="map">My Trails</button>
+      <button class="tab-btn" data-tab="explore">Explore</button>
       <button class="tab-btn" data-tab="discover">
-        Keyword Search
+        Trail Search
         <span class="badge hidden" id="queue-badge">0</span>
       </button>
-      <button class="tab-btn" data-tab="explore">Explore</button>
       <button class="tab-btn" data-tab="ideas">Trail Ideas</button>
       <button class="tab-btn" data-tab="settings">Settings</button>
     </nav>
@@ -62,7 +62,8 @@
           <div class="import-subwindow-header">
             <span class="import-subwindow-title">IMPORT</span>
             <div class="import-subwindow-actions">
-              <button class="btn btn-sm btn-purple" id="btn-open-device-sync" type="button" title="Scan & import trails from a connected Garmin watch">⌚ From Watch</button>
+              <button class="btn btn-sm btn-purple" id="btn-open-device-sync" type="button" title="Scan & import trails from a connected Garmin watch">⌚ Watch</button>
+              <button class="btn btn-sm" id="btn-open-strava-sync" type="button" style="border-color:rgba(252,76,2,0.55);color:#fb923c;" title="Import saved Routes & recorded Activities from Strava">Strava</button>
               <button class="btn btn-sm btn-ghost" id="btn-toggle-import-box" type="button" title="Collapse or expand import options" style="padding:2px 6px;">▾</button>
             </div>
           </div>
@@ -120,7 +121,7 @@
 
         <div id="trail-list" class="trail-list">
           <div class="empty-state">
-            No trails yet. Drop a GPX file above or use <b>Keyword Search</b>!
+            No trails yet. Drop a GPX file above or use <b>Trail Search</b>!
           </div>
         </div>
       </aside>
@@ -564,7 +565,7 @@
               <button class="btn btn-primary" id="btn-save-settings" type="button">Save Settings</button>
               <button class="btn" id="btn-rescan" type="button">Rescan Library Folder</button>
               <button class="btn" id="btn-check-gpx-health" type="button" title="Run a low-priority GPX error & spike check on all trails in your library">🩺 Check GPX Health</button>
-              <button class="btn" id="btn-check-update" type="button">⬆ Check for Updates (<span id="app-version-label">v1.0.13</span>)</button>
+              <button class="btn" id="btn-check-update" type="button">⬆ Check for Updates (<span id="app-version-label">v1.0.14</span>)</button>
               <button class="btn btn-danger" id="btn-clear-cache" type="button" title="Clear all cached Explore trails (does not delete your saved My Trails GPX files)">Clear Cached Trails (<span id="cache-count">0</span>)</button>
             </div>
           </div>
@@ -606,6 +607,32 @@
               <label for="set-ski-mph">Ski / Snow (mph)</label>
               <input type="number" step="0.5" min="0.5" max="20" id="set-ski-mph" />
             </div>
+          </div>
+          <div id="recorded-paces-info" class="muted small hidden" style="margin-top:10px;padding:8px 10px;background:rgba(11,17,22,0.75);border:1px solid var(--border);border-radius:7px;line-height:1.5;"></div>
+        </div>
+
+        <div class="card settings-full">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <h3 style="margin:0;color:#fb923c;">Strava Integration (Optional)</h3>
+            <span class="pill" id="strava-status-pill">Not Connected</span>
+          </div>
+          <p class="muted small" style="margin-top:0;">
+            Connect your personal Strava API app from <a href="https://www.strava.com/settings/api" target="_blank" rel="noopener" style="color:#7dd3fc;">strava.com/settings/api</a>
+            (set <b>Authorization Callback Domain</b> to <code>127.0.0.1</code>) to import Saved Routes &amp; Activities or upload recorded activities.
+          </p>
+          <div class="form-row">
+            <div class="field">
+              <label for="set-strava-client-id">Strava Client ID</label>
+              <input type="text" id="set-strava-client-id" placeholder="e.g. 123456" />
+            </div>
+            <div class="field">
+              <label for="set-strava-client-secret">Strava Client Secret</label>
+              <input type="password" id="set-strava-client-secret" placeholder="Your personal Strava client secret" />
+            </div>
+          </div>
+          <div class="settings-actions" style="margin-top:10px;">
+            <button class="btn" id="btn-connect-strava" type="button" style="border-color:rgba(252,76,2,0.65);background:rgba(252,76,2,0.16);color:#fdba74;">Connect Strava</button>
+            <button class="btn btn-ghost hidden" id="btn-disconnect-strava" type="button">Disconnect Strava</button>
           </div>
         </div>
 
@@ -680,6 +707,14 @@
           <button class="device-btn" id="btn-send-apple-phone" type="button">
             <strong>Phone / Apple Watch</strong>
             <span class="muted small">Downloads GPX for WorkOutDoors, Gaia GPS, or Garmin Connect app</span>
+          </button>
+          <button class="device-btn" id="btn-send-strava-upload" type="button" style="border-color:rgba(252,76,2,0.45);">
+            <strong style="color:#fb923c;">Upload Activity to Strava</strong>
+            <span class="muted small">Uploads recorded GPX (with timestamps) directly to connected Strava account</span>
+          </button>
+          <button class="device-btn" id="btn-send-strava-route" type="button">
+            <strong style="color:#fb923c;">Strava Route Builder ↗</strong>
+            <span class="muted small">Downloads GPX &amp; opens Strava Route import (for planned routes without timestamps)</span>
           </button>
           <button class="device-btn" id="btn-send-strava" type="button">
             <strong>Strava / CalTopo</strong>
@@ -959,16 +994,58 @@
     </div>
   </div>
 
-  <div id="version-corner-badge" class="version-corner-badge">FindTrails v1.0.13</div>
+  <div id="version-corner-badge" class="version-corner-badge">FindTrails v1.0.14</div>
 
   <!-- MAP RIGHT-CLICK CONTEXT MENU -->
   <div id="map-context-menu" class="map-context-menu hidden" role="menu">
     <button type="button" class="ctx-item" data-act="zoom-in">➕ Zoom In Here</button>
     <button type="button" class="ctx-item" data-act="zoom-out">➖ Zoom Out</button>
+    <button type="button" class="ctx-item" data-act="box-zoom">⬚ Box Zoom</button>
     <div class="ctx-sep"></div>
     <button type="button" class="ctx-item" data-act="explore-here">🧭 Explore This Spot</button>
     <button type="button" class="ctx-item" data-act="copy-coords">📍 Copy Coordinates</button>
     <button type="button" class="ctx-item" data-act="drive-here">🚗 Driving Directions</button>
+  </div>
+
+  <!-- STRAVA IMPORT MODAL -->
+  <div id="strava-sync-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <div>
+          <h3 style="color:#fb923c;">Strava Routes &amp; Activities</h3>
+          <div class="muted small" id="strava-sync-subtitle">Import your saved Strava Routes or recorded GPS Activities into My Trails</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button class="btn btn-sm" id="btn-refresh-strava" type="button">↻ Refresh</button>
+          <button class="btn btn-sm btn-ghost" id="btn-close-strava-sync" type="button">✕</button>
+        </div>
+      </div>
+
+      <div id="strava-filter-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 0 4px;">
+        <div class="chip-bar" id="strava-kind-filters"></div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <select id="strava-sort-by" style="padding:4px 7px;font-size:12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);">
+            <option value="date_desc">Sort: Newest first</option>
+            <option value="name_asc">Sort: Name (A → Z)</option>
+            <option value="dist_desc">Sort: Longest first</option>
+          </select>
+          <input type="search" id="strava-filter-input" placeholder="Filter by name..." style="width:160px;padding:4px 8px;font-size:12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);" />
+        </div>
+      </div>
+
+      <div class="results-toolbar" style="padding:8px 0;border-bottom:1px solid var(--border);">
+        <span class="muted small" id="strava-trails-counter">Loading Strava items...</span>
+        <div class="toolbar-right">
+          <button class="btn btn-sm" id="btn-strava-select-all" type="button" disabled>Select All</button>
+          <button class="btn btn-sm btn-ghost" id="btn-strava-clear" type="button" disabled>Clear</button>
+          <button class="btn btn-sm btn-primary" id="btn-strava-import" type="button" disabled>↓ Import Selected (0)</button>
+        </div>
+      </div>
+
+      <div id="strava-trails-list" class="device-trails-list">
+        <div class="empty-state small">Connect Strava in <b>Settings</b> to browse your Routes &amp; Activities.</div>
+      </div>
+    </div>
   </div>
 
   <!-- GPX NEEDS ATTENTION MODAL -->
@@ -1003,6 +1080,6 @@
   </div>
 
   <script src="https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.js"></script>
-  <script src="/static/app.js?v=1.0.13"></script>
+  <script src="/static/app.js?v=1.0.14"></script>
 </body>
 </html>

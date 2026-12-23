@@ -1433,7 +1433,7 @@ function renderTrailList() {
   document.getElementById("lib-count").textContent = `${visible.length} trail${visible.length === 1 ? "" : "s"}`;
 
   if (!visible.length) {
-    el.innerHTML = `<div class="empty-state">No trails match the current filter. Drop a <b>.gpx</b> file above or use <b>Keyword Search</b>!</div>`;
+    el.innerHTML = `<div class="empty-state">No trails match the current filter. Drop a <b>.gpx</b> file above or use <b>Trail Search</b>!</div>`;
     return;
   }
 
@@ -3206,6 +3206,11 @@ async function loadSettingsUI() {
   document.getElementById("set-google-key").value = s.google_api_key || "";
   document.getElementById("set-google-cx").value = s.google_cx || "";
   document.getElementById("set-youtube-key").value = s.youtube_api_key || "";
+  if (document.getElementById("set-strava-client-id")) {
+    document.getElementById("set-strava-client-id").value = s.strava_client_id || "";
+    document.getElementById("set-strava-client-secret").value = s.strava_client_secret || "";
+    updateStravaStatusUI(s);
+  }
 
   // Apply sticky preferences on startup
   if (s.default_group_by) {
@@ -3246,6 +3251,8 @@ document.getElementById("btn-save-settings").addEventListener("click", async () 
     google_api_key: document.getElementById("set-google-key").value.trim(),
     google_cx: document.getElementById("set-google-cx").value.trim(),
     youtube_api_key: document.getElementById("set-youtube-key").value.trim(),
+    strava_client_id: (document.getElementById("set-strava-client-id")?.value || "").trim(),
+    strava_client_secret: (document.getElementById("set-strava-client-secret")?.value || "").trim(),
   };
   try {
     const res = await api("/api/settings", {
@@ -6403,6 +6410,331 @@ document.getElementById("btn-dev-import").addEventListener("click", async () => 
   }
 });
 
+async function loadRecordedPacesInfo() {
+  const infoEl = document.getElementById("recorded-paces-info");
+  if (!infoEl) return;
+  try {
+    const res = await api("/api/settings/recorded-paces");
+    if (!res.activities || !res.activities.length) {
+      infoEl.classList.add("hidden");
+      return;
+    }
+    const lines = res.activities.map(
+      (a) =>
+        `<b>${escapeHtml(a.label)}:</b> <span style="color:#7dd3fc;font-weight:600;">${a.naismith_pace_mph} mph</span> Naismith flat pace <span class="muted">(raw avg ${a.raw_avg_mph} mph across ${a.count} recorded trail${a.count === 1 ? "" : "s"}, ${a.total_mi} mi / ${a.total_gain_ft.toLocaleString()} ft gain)</span>`
+    );
+    infoEl.innerHTML =
+      `<div style="margin-bottom:4px;color:var(--text);font-weight:600;">Your Recorded Pace Averages (informational — based on ${res.recorded_trails} timestamped trail${res.recorded_trails === 1 ? "" : "s"}):</div>` +
+      lines.join("<br/>");
+    infoEl.classList.remove("hidden");
+  } catch {}
+}
+
+const _settingsTabBtn = document.querySelector('.tab-btn[data-tab="settings"]');
+if (_settingsTabBtn) {
+  _settingsTabBtn.addEventListener("click", loadRecordedPacesInfo);
+}
+
+/* ==================== STRAVA OAUTH, IMPORT & UPLOAD ==================== */
+let stravaItems = [];
+const stravaSelectedKeys = new Set();
+const stravaActiveKinds = new Set(["Routes"]);
+
+function updateStravaStatusUI(s) {
+  const pill = document.getElementById("strava-status-pill");
+  const discBtn = document.getElementById("btn-disconnect-strava");
+  const connBtn = document.getElementById("btn-connect-strava");
+  const connected = !!(s && s.strava_client_id && s.strava_client_secret && s.strava_refresh_token);
+  if (pill) {
+    if (connected) {
+      pill.textContent = `● Connected: ${s.strava_athlete_name || "Strava"}`;
+      pill.classList.add("online");
+    } else {
+      pill.textContent = "Not Connected";
+      pill.classList.remove("online");
+    }
+  }
+  if (discBtn) discBtn.classList.toggle("hidden", !connected);
+  if (connBtn) connBtn.textContent = connected ? "Reconnect Strava" : "Connect Strava";
+}
+
+const _btnConnectStrava = document.getElementById("btn-connect-strava");
+if (_btnConnectStrava) {
+  _btnConnectStrava.addEventListener("click", async () => {
+    // Save settings first so Client ID & Secret are persisted before requesting auth URL
+    const saveBtn = document.getElementById("btn-save-settings");
+    if (saveBtn) saveBtn.click();
+    setTimeout(async () => {
+      try {
+        const res = await api("/api/strava/auth-url");
+        if (res.auth_url) window.location.href = res.auth_url;
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }, 350);
+  });
+}
+
+const _btnDisconnectStrava = document.getElementById("btn-disconnect-strava");
+if (_btnDisconnectStrava) {
+  _btnDisconnectStrava.addEventListener("click", async () => {
+    try {
+      await api("/api/strava/disconnect", { method: "POST" });
+      toast("Disconnected from Strava");
+      const res = await api("/api/settings");
+      state.currentSettings = res.settings;
+      updateStravaStatusUI(res.settings);
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+}
+
+function getFilteredStravaItems() {
+  const q = (document.getElementById("strava-filter-input")?.value || "").trim().toLowerCase();
+  const sortBy = document.getElementById("strava-sort-by")?.value || "date_desc";
+  const list = stravaItems.filter((it) => {
+    if (!stravaActiveKinds.has(it.kind)) return false;
+    if (q && !String(it.name || "").toLowerCase().includes(q) && !String(it.sport || "").toLowerCase().includes(q)) {
+      return false;
+    }
+    return true;
+  });
+  list.sort((a, b) => {
+    if (sortBy === "date_desc") return (b.mtime || 0) - (a.mtime || 0);
+    if (sortBy === "name_asc") return a.name.localeCompare(b.name);
+    if (sortBy === "dist_desc") return (b.distance_km || 0) - (a.distance_km || 0);
+    return 0;
+  });
+  return list;
+}
+
+function renderStravaKindFilters() {
+  const wrap = document.getElementById("strava-kind-filters");
+  if (!wrap) return;
+  const counts = { Routes: 0, Activities: 0 };
+  for (const it of stravaItems) counts[it.kind] = (counts[it.kind] || 0) + 1;
+  wrap.innerHTML = ["Routes", "Activities"]
+    .map((k) => {
+      const on = stravaActiveKinds.has(k);
+      return `<button type="button" class="filter-chip ${on ? "active" : ""}" data-strava-kind="${k}">${k} (${counts[k] || 0})</button>`;
+    })
+    .join("");
+  wrap.querySelectorAll(".filter-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const k = btn.dataset.stravaKind;
+      if (stravaActiveKinds.has(k)) stravaActiveKinds.delete(k);
+      else stravaActiveKinds.add(k);
+      renderStravaKindFilters();
+      renderStravaList();
+    });
+  });
+}
+
+function renderStravaList() {
+  const listEl = document.getElementById("strava-trails-list");
+  const visible = getFilteredStravaItems();
+  document.getElementById("strava-trails-counter").textContent = stravaItems.length
+    ? `Showing ${visible.length} of ${stravaItems.length} item(s) • ${stravaSelectedKeys.size} selected`
+    : "No Strava items loaded";
+  document.getElementById("btn-strava-select-all").disabled = visible.length === 0;
+  document.getElementById("btn-strava-clear").disabled = stravaSelectedKeys.size === 0;
+  const impBtn = document.getElementById("btn-strava-import");
+  impBtn.disabled = stravaSelectedKeys.size === 0;
+  impBtn.textContent = `↓ Import Selected (${stravaSelectedKeys.size})`;
+
+  if (!stravaItems.length) {
+    listEl.innerHTML = `<div class="empty-state small">No Strava routes or GPS activities found.</div>`;
+    return;
+  }
+  if (!visible.length) {
+    listEl.innerHTML = `<div class="empty-state small">No items match the selected filter — click <b>Routes</b> or <b>Activities</b> above.</div>`;
+    return;
+  }
+  listEl.innerHTML = visible
+    .map((it) => {
+      const checked = stravaSelectedKeys.has(it.item_key);
+      return `
+        <div class="device-trail-row ${checked ? "selected-row" : ""}" data-skey="${escapeHtml(it.item_key)}">
+          <input type="checkbox" ${checked ? "checked" : ""} />
+          <div style="flex:1;">
+            <b>${escapeHtml(it.name)}</b>
+            <div class="muted small">${escapeHtml(it.kind)} • ${escapeHtml(it.sport)}${it.date ? ` • ${it.date}` : ""} • ${fmtDist(it.distance_km)}${it.elevation_gain_m > 0 ? ` • ↗ ${fmtElev(it.elevation_gain_m)}` : ""}</div>
+          </div>
+          <span class="mini-tag" style="background:rgba(252,76,2,0.16);color:#fb923c;">Strava</span>
+        </div>
+      `;
+    })
+    .join("");
+  listEl.querySelectorAll(".device-trail-row").forEach((row) => {
+    row.addEventListener("click", () => {
+      const k = row.dataset.skey;
+      if (stravaSelectedKeys.has(k)) stravaSelectedKeys.delete(k);
+      else stravaSelectedKeys.add(k);
+      renderStravaList();
+    });
+  });
+}
+
+async function loadStravaItems() {
+  const listEl = document.getElementById("strava-trails-list");
+  listEl.innerHTML = `<div class="empty-state small">Loading Routes &amp; Activities from Strava...</div>`;
+  bgTaskStart("strava-load", "Loading Strava Routes & Activities...");
+  try {
+    const res = await api("/api/strava/items");
+    stravaItems = res.items || [];
+    stravaSelectedKeys.clear();
+    const sub = document.getElementById("strava-sync-subtitle");
+    if (sub && res.athlete_name) sub.textContent = `Connected as ${res.athlete_name}`;
+    renderStravaKindFilters();
+    renderStravaList();
+  } catch (err) {
+    listEl.innerHTML = `<div class="empty-state small">${escapeHtml(err.message)}</div>`;
+    toast(err.message, "warn");
+  } finally {
+    bgTaskEnd("strava-load");
+  }
+}
+
+const _btnOpenStrava = document.getElementById("btn-open-strava-sync");
+if (_btnOpenStrava) {
+  _btnOpenStrava.addEventListener("click", async () => {
+    try {
+      const st = await api("/api/strava/status");
+      if (!st.connected) {
+        toast("Connect your Strava account in Settings first", "warn");
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+        const sb = document.querySelector('.tab-btn[data-tab="settings"]');
+        if (sb) sb.classList.add("active");
+        document.getElementById("tab-settings").classList.add("active");
+        return;
+      }
+      document.getElementById("strava-sync-modal").classList.remove("hidden");
+      loadStravaItems();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+}
+
+const _btnCloseStrava = document.getElementById("btn-close-strava-sync");
+if (_btnCloseStrava) {
+  _btnCloseStrava.addEventListener("click", () => {
+    document.getElementById("strava-sync-modal").classList.add("hidden");
+  });
+}
+const _stravaModal = document.getElementById("strava-sync-modal");
+if (_stravaModal) {
+  _stravaModal.addEventListener("click", (e) => {
+    if (e.target.id === "strava-sync-modal") _stravaModal.classList.add("hidden");
+  });
+}
+const _btnRefreshStrava = document.getElementById("btn-refresh-strava");
+if (_btnRefreshStrava) _btnRefreshStrava.addEventListener("click", loadStravaItems);
+const _stravaFilterIn = document.getElementById("strava-filter-input");
+if (_stravaFilterIn) _stravaFilterIn.addEventListener("input", renderStravaList);
+const _stravaSortSel = document.getElementById("strava-sort-by");
+if (_stravaSortSel) _stravaSortSel.addEventListener("change", renderStravaList);
+const _btnStravaSelAll = document.getElementById("btn-strava-select-all");
+if (_btnStravaSelAll) {
+  _btnStravaSelAll.addEventListener("click", () => {
+    for (const it of getFilteredStravaItems()) stravaSelectedKeys.add(it.item_key);
+    renderStravaList();
+  });
+}
+const _btnStravaClear = document.getElementById("btn-strava-clear");
+if (_btnStravaClear) {
+  _btnStravaClear.addEventListener("click", () => {
+    stravaSelectedKeys.clear();
+    renderStravaList();
+  });
+}
+const _btnStravaImport = document.getElementById("btn-strava-import");
+if (_btnStravaImport) {
+  _btnStravaImport.addEventListener("click", async () => {
+    const chosen = stravaItems.filter((it) => stravaSelectedKeys.has(it.item_key));
+    if (!chosen.length) return;
+    stravaSelectedKeys.clear();
+    renderStravaList();
+    document.getElementById("strava-sync-modal").classList.add("hidden");
+
+    let cancelled = false;
+    const ctrl = new AbortController();
+    bgTaskStart("strava-import", `Importing 1/${chosen.length} from Strava...`, () => {
+      cancelled = true;
+      ctrl.abort();
+      toast("Stopped Strava import");
+    });
+    let ok = 0, dups = 0, errs = 0;
+    try {
+      for (let i = 0; i < chosen.length; i++) {
+        if (cancelled) break;
+        const it = chosen[i];
+        bgTaskUpdate("strava-import", `Strava ${i + 1}/${chosen.length}: ${it.name}`);
+        const res = await api("/api/strava/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: [{ kind: it.kind, strava_id: it.strava_id, name: it.name }] }),
+          signal: ctrl.signal,
+        });
+        for (const r of res.results || []) {
+          if (r.status === "imported") ok++;
+          else if (String(r.status).startsWith("duplicate")) dups++;
+          else errs++;
+        }
+        if ((i + 1) % 3 === 0 || i === chosen.length - 1) refreshLibrary();
+      }
+      if (!cancelled) {
+        toast(`Strava import: ${ok} imported, ${dups} duplicate(s), ${errs} error(s)`, errs ? "warn" : "ok");
+      } else if (ok > 0) {
+        refreshLibrary();
+      }
+    } catch (err) {
+      if (err?.name !== "AbortError") toast(`Strava import failed: ${err.message}`, "err");
+    } finally {
+      bgTaskEnd("strava-import");
+    }
+  });
+}
+
+const _btnSendStravaUpload = document.getElementById("btn-send-strava-upload");
+if (_btnSendStravaUpload) {
+  _btnSendStravaUpload.addEventListener("click", async () => {
+    if (!sendModalTrail) return;
+    const t = sendModalTrail;
+    try {
+      const res = await api(`/api/trails/${t.id}/send-to-strava`, { method: "POST" });
+      toast(`Uploaded "${t.name}" to Strava (${res.status || "processing"})`);
+      closeSendModal();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+}
+const _btnSendStravaRoute = document.getElementById("btn-send-strava-route");
+if (_btnSendStravaRoute) {
+  _btnSendStravaRoute.addEventListener("click", () => {
+    if (!sendModalTrail) return;
+    window.location.href = `/api/trails/${sendModalTrail.id}/download?fmt=gpx`;
+    window.open("https://www.strava.com/routes/new", "_blank", "noopener");
+    toast("GPX downloaded — upload it in Strava Route Builder");
+    closeSendModal();
+  });
+}
+
+// Show toast after Strava OAuth redirect callback
+(function _checkStravaCallbackParam() {
+  const params = new URLSearchParams(window.location.search);
+  const st = params.get("strava");
+  if (!st) return;
+  if (st === "connected") toast("Connected to Strava!");
+  else if (st === "error") toast("Strava authorization failed or was cancelled.", "warn");
+  params.delete("strava");
+  const clean = params.toString();
+  window.history.replaceState({}, "", window.location.pathname + (clean ? `?${clean}` : ""));
+})();
+
 /* ==================== GPX HEALTH / NEEDS ATTENTION ==================== */
 let gpxHealthIssues = [];
 
@@ -7013,6 +7345,9 @@ document.getElementById("map-context-menu").addEventListener("click", async (e) 
     m.easeTo({ center: lngLat, zoom: Math.min(18, m.getZoom() + 1.5), duration: 320 });
   } else if (act === "zoom-out") {
     m.easeTo({ center: lngLat, zoom: Math.max(1.5, m.getZoom() - 1.5), duration: 320 });
+  } else if (act === "box-zoom") {
+    const bzBtn = document.getElementById(mode === "explore" ? "btn-explore-box-zoom" : "btn-box-zoom");
+    if (bzBtn) bzBtn.click();
   } else if (act === "explore-here") {
     if (mode === "explore") {
       m.easeTo({ center: lngLat, zoom: Math.max(12.2, m.getZoom()), duration: 400 });

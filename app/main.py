@@ -8,8 +8,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -81,6 +81,16 @@ class SendToDeviceRequest(BaseModel):
 class DeviceImportRequest(BaseModel):
     file_paths: list[str]
     device_name: str = "Garmin Device"
+
+
+class StravaImportItem(BaseModel):
+    kind: str
+    strava_id: str
+    name: str
+
+
+class StravaImportRequest(BaseModel):
+    items: list[StravaImportItem]
 
 
 class ImportUrlRequest(BaseModel):
@@ -927,6 +937,119 @@ def api_send_to_usb(trail_id: int, req: SendToDeviceRequest) -> dict[str, Any]:
     return {"status": "sent", "destination": str(dest), "filename": dest.name}
 
 
+@app.get("/api/strava/status")
+def api_strava_status() -> dict[str, Any]:
+    from app.strava import is_strava_connected
+
+    s = load_settings()
+    return {
+        "configured": bool(s.strava_client_id and s.strava_client_secret),
+        "connected": is_strava_connected(s),
+        "athlete_id": s.strava_athlete_id,
+        "athlete_name": s.strava_athlete_name,
+    }
+
+
+@app.get("/api/strava/auth-url")
+def api_strava_auth_url(request: Request) -> dict[str, Any]:
+    from app.strava import build_strava_auth_url
+
+    s = load_settings()
+    redirect_uri = f"{str(request.base_url).rstrip('/')}/api/strava/callback"
+    try:
+        url = build_strava_auth_url(s, redirect_uri)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"auth_url": url, "redirect_uri": redirect_uri}
+
+
+@app.get("/api/strava/callback")
+async def api_strava_callback(
+    code: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+):
+    from app.strava import exchange_strava_code
+
+    if error or not code:
+        return RedirectResponse(url="/?strava=error", status_code=302)
+    try:
+        await exchange_strava_code(code, load_settings())
+        return RedirectResponse(url="/?strava=connected", status_code=302)
+    except Exception:
+        return RedirectResponse(url="/?strava=error", status_code=302)
+
+
+@app.post("/api/strava/disconnect")
+def api_strava_disconnect() -> dict[str, Any]:
+    s = load_settings()
+    s.strava_access_token = ""
+    s.strava_refresh_token = ""
+    s.strava_token_expires_at = 0
+    s.strava_athlete_id = 0
+    s.strava_athlete_name = ""
+    save_settings(s)
+    return {"status": "disconnected"}
+
+
+@app.get("/api/strava/items")
+async def api_strava_items() -> dict[str, Any]:
+    from app.strava import list_strava_items
+
+    s = load_settings()
+    try:
+        items = await list_strava_items(s)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Strava fetch failed: {exc}")
+    return {"athlete_name": s.strava_athlete_name, "count": len(items), "items": items}
+
+
+@app.post("/api/strava/import")
+async def api_strava_import(req: StravaImportRequest) -> dict[str, Any]:
+    from app.strava import download_strava_item_gpx
+
+    if not req.items:
+        raise HTTPException(status_code=400, detail="No Strava items selected.")
+    settings = load_settings()
+    results: list[dict[str, Any]] = []
+    for it in req.items:
+        try:
+            gpx_bytes, fname = await download_strava_item_gpx(
+                it.kind, it.strava_id, it.name, settings
+            )
+            res = ingest_gpx_bytes(
+                data=gpx_bytes,
+                original_filename=fname,
+                source="strava",
+                source_id=f"{it.kind.lower()}:{it.strava_id}",
+                allow_spatial_duplicate=True,
+                settings=settings,
+            )
+            results.append({"name": it.name, **res.to_dict()})
+        except Exception as exc:
+            results.append({"name": it.name, "status": "error", "message": str(exc)})
+    return {"results": results}
+
+
+@app.post("/api/trails/{trail_id}/send-to-strava")
+async def api_send_to_strava(trail_id: int) -> dict[str, Any]:
+    from app.strava import upload_gpx_to_strava
+
+    trail = get_trail_by_id(trail_id, include_geojson=False)
+    if not trail:
+        raise HTTPException(status_code=404, detail="Trail not found")
+    src_path = Path(trail["file_path"])
+    if not src_path.exists():
+        raise HTTPException(status_code=404, detail="GPX file missing on disk")
+    try:
+        return await upload_gpx_to_strava(src_path, trail["name"], load_settings())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Strava upload failed: {exc}")
+
+
 @app.post("/api/import")
 async def api_import_files(
     files: list[UploadFile] = File(...),
@@ -1364,6 +1487,22 @@ def api_downloads_clear() -> dict[str, Any]:
     return download_manager.clear_finished()
 
 
+@app.get("/api/settings/recorded-paces")
+async def api_recorded_paces() -> dict[str, Any]:
+    import asyncio
+    from app.gpx_utils import analyze_recorded_paces
+
+    settings = load_settings()
+    trails = list_trails(include_geojson=False)
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        get_worker_pool(),
+        analyze_recorded_paces,
+        trails,
+        settings.hike_climb_ft_per_hr,
+    )
+
+
 @app.get("/api/settings")
 def api_get_settings() -> dict[str, Any]:
     return {
@@ -1374,6 +1513,18 @@ def api_get_settings() -> dict[str, Any]:
 
 @app.put("/api/settings")
 def api_put_settings(new_settings: AppSettings) -> dict[str, Any]:
+    cur = load_settings()
+    # Preserve OAuth tokens unless the user explicitly changed their Strava Client ID
+    if (
+        not new_settings.strava_refresh_token
+        and cur.strava_refresh_token
+        and new_settings.strava_client_id == cur.strava_client_id
+    ):
+        new_settings.strava_access_token = cur.strava_access_token
+        new_settings.strava_refresh_token = cur.strava_refresh_token
+        new_settings.strava_token_expires_at = cur.strava_token_expires_at
+        new_settings.strava_athlete_id = cur.strava_athlete_id
+        new_settings.strava_athlete_name = cur.strava_athlete_name
     saved = save_settings(new_settings)
     downloads_watcher.sync_with_settings(saved)
     return {
