@@ -6,9 +6,11 @@
   <title>FindTrails</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2" />
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=1.0.23" />
+  <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+  <div id="reconnecting-banner" class="reconnecting-banner hidden" role="status" aria-live="polite">⚠ Connection to the local server hiccuped — reconnecting…</div>
   <header class="topbar">
     <div class="brand">
       <span class="brand-icon">⛰</span>
@@ -18,15 +20,15 @@
       </div>
       <span class="pill server-pill online" id="server-pill" title="Local server connection status">● Server: Online</span>
     </div>
-    <nav class="tabs">
-      <button class="tab-btn active" data-tab="map">My Trails</button>
-      <button class="tab-btn" data-tab="explore">Explore</button>
-      <button class="tab-btn" data-tab="discover">
+    <nav class="tabs" role="tablist" aria-label="FindTrails sections">
+      <button type="button" class="tab-btn active" data-tab="map" id="tab-btn-map" role="tab" aria-selected="true" aria-controls="tab-map">My Trails</button>
+      <button type="button" class="tab-btn" data-tab="explore" id="tab-btn-explore" role="tab" aria-selected="false" aria-controls="tab-explore">Explore</button>
+      <button type="button" class="tab-btn" data-tab="discover" id="tab-btn-discover" role="tab" aria-selected="false" aria-controls="tab-discover">
         Trail Search
         <span class="badge hidden" id="queue-badge">0</span>
       </button>
-      <button class="tab-btn" data-tab="ideas">Trail Ideas</button>
-      <button class="tab-btn" data-tab="settings">Settings</button>
+      <button type="button" class="tab-btn" data-tab="ideas" id="tab-btn-ideas" role="tab" aria-selected="false" aria-controls="tab-ideas">Trail Ideas</button>
+      <button type="button" class="tab-btn" data-tab="settings" id="tab-btn-settings" role="tab" aria-selected="false" aria-controls="tab-settings">Settings</button>
     </nav>
     <div class="topbar-right">
       <button class="pill pill-btn attention-pill hidden" id="btn-open-attention" type="button" title="Some GPX files have warnings or errors that need attention">⚠ Needs Attention</button>
@@ -51,12 +53,12 @@
       <strong>Disclaimer:</strong> Trail routes, distances, elevations, and access info come from third-party public sources and are
       <strong>not guaranteed</strong> to be accurate, complete, or safe. Always verify official trail conditions, carry backup navigation, and recreate at your own risk.
     </span>
-    <button class="btn btn-sm btn-ghost disclaimer-close" id="btn-close-disclaimer" type="button" title="Dismiss for this session">✕</button>
+    <button class="btn btn-sm btn-ghost disclaimer-close" id="btn-close-disclaimer" aria-label="Dismiss disclaimer" type="button" title="Dismiss for this session">✕</button>
   </div>
 
-  <main class="main-area">
+  <main class="main-area" id="main-content" tabindex="-1">
     <!-- TAB 1: MY TRAILS -->
-    <section id="tab-map" class="tab-panel active">
+    <section id="tab-map" class="tab-panel active" role="tabpanel" aria-labelledby="tab-btn-map">
       <aside class="sidebar">
         <div class="import-subwindow" id="import-subwindow">
           <div class="import-subwindow-header">
@@ -64,7 +66,7 @@
             <div class="import-subwindow-actions">
               <button class="btn btn-sm btn-purple" id="btn-open-device-sync" type="button" title="Scan & import trails from a connected Garmin watch">⌚ Watch</button>
               <button class="btn btn-sm" id="btn-open-strava-sync" type="button" style="border-color:rgba(252,76,2,0.55);color:#fb923c;" title="Import saved Routes & recorded Activities from Strava">Strava</button>
-              <button class="btn btn-sm btn-ghost" id="btn-toggle-import-box" type="button" title="Collapse or expand import options" style="padding:2px 6px;">▾</button>
+              <button class="btn btn-sm btn-ghost" id="btn-toggle-import-box" aria-label="Collapse or expand import options" type="button" title="Collapse or expand import options" style="padding:2px 6px;">▾</button>
             </div>
           </div>
           <div class="import-subwindow-body" id="import-subwindow-body">
@@ -75,7 +77,7 @@
             </div>
 
             <div class="url-import-row">
-              <input type="text" id="import-url-input" placeholder="Paste GPX, CalTopo, or RideWithGPS URL..." />
+              <input type="text" id="import-url-input" aria-label="Trail file URL to import" placeholder="Paste GPX, CalTopo, or RideWithGPS URL..." />
               <button class="btn btn-sm" id="btn-import-url" type="button">Import</button>
             </div>
           </div>
@@ -86,28 +88,28 @@
             <span class="import-subwindow-title">FILTERS</span>
           </div>
           <div class="filters-subwindow-body">
-            <input type="search" id="lib-search" placeholder="Filter library by name or place..." />
+            <input type="search" id="lib-search" aria-label="Filter library by name or place" placeholder="Filter library by name or place..." />
             <div class="filter-row">
-              <select id="filter-country">
+              <select id="filter-country" aria-label="Filter by country">
                 <option value="">All Countries</option>
               </select>
-              <select id="filter-state">
+              <select id="filter-state" aria-label="Filter by state or region">
                 <option value="">All States / Regions</option>
               </select>
             </div>
             <div class="chip-bar" id="lib-chips">
-              <button type="button" class="filter-chip active" data-chip="all">All</button>
-              <button type="button" class="filter-chip" data-chip="device" style="border-color:rgba(168,85,247,0.55);color:#d8b4fe;">⌚ Device</button>
-              <button type="button" class="filter-chip" data-chip="hiking"><span class="chip-ico" data-ico="hiking"></span>Hiking</button>
-              <button type="button" class="filter-chip" data-chip="bike"><span class="chip-ico" data-ico="bike"></span>Bike</button>
-              <button type="button" class="filter-chip" data-chip="horse"><span class="chip-ico" data-ico="horse"></span>Horse</button>
-              <button type="button" class="filter-chip" data-chip="ohv"><span class="chip-ico" data-ico="ohv"></span>4WD</button>
-              <button type="button" class="filter-chip" data-chip="ski"><span class="chip-ico" data-ico="ski"></span>Ski</button>
-              <button type="button" class="filter-chip" data-chip="loop">Loop</button>
-              <button type="button" class="filter-chip" data-chip="oneway">One-Way</button>
-              <button type="button" class="filter-chip" data-chip="short">&lt; 5 mi</button>
-              <button type="button" class="filter-chip" data-chip="long">5+ mi</button>
-              <button type="button" class="filter-chip" data-chip="rated">Rated ★</button>
+              <button type="button" class="filter-chip active" aria-pressed="true" data-chip="all">All</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="device" style="border-color:rgba(168,85,247,0.55);color:#d8b4fe;">⌚ Device</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="hiking"><span class="chip-ico" data-ico="hiking"></span>Hiking</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="bike"><span class="chip-ico" data-ico="bike"></span>Bike</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="horse"><span class="chip-ico" data-ico="horse"></span>Horse</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="ohv"><span class="chip-ico" data-ico="ohv"></span>4WD</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="ski"><span class="chip-ico" data-ico="ski"></span>Ski</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="loop">Loop</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="oneway">One-Way</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="short">&lt; 5 mi</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="long">5+ mi</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="rated">Rated ★</button>
             </div>
           </div>
         </div>
@@ -130,7 +132,7 @@
         <div id="map"></div>
         <div class="map-controls">
           <div class="btn-group" id="basemap-switcher">
-            <button class="map-btn active" data-layer="topo">Topo</button>
+            <button class="map-btn active" aria-pressed="true" data-layer="topo">Topo</button>
             <button class="map-btn" data-layer="satellite">Satellite</button>
             <button class="map-btn" data-layer="osm">Streets</button>
           </div>
@@ -162,7 +164,7 @@
         <div id="terrain-help-card" class="terrain-help-card hidden">
           <div class="terrain-help-header">
             <strong>3D Map Controls</strong>
-            <button class="btn btn-sm btn-ghost" id="btn-close-terrain-help" type="button" style="padding:1px 6px;">✕</button>
+            <button class="btn btn-sm btn-ghost" id="btn-close-terrain-help" aria-label="Close 3D map controls help" type="button" style="padding:1px 6px;">✕</button>
           </div>
           <div class="terrain-help-grid" id="terrain-help-grid">
             <span class="kbd" id="kbd-rotate-primary">Right-drag</span><span>Rotate 360° &amp; tilt</span>
@@ -181,7 +183,7 @@
               <strong id="elev-trail-name">Trail Elevation Profile</strong>
               <span class="muted small" id="elev-stats"></span>
             </div>
-            <button class="btn btn-sm btn-ghost" id="btn-close-elev" type="button">✕</button>
+            <button class="btn btn-sm btn-ghost" id="btn-close-elev" aria-label="Close elevation profile" type="button">✕</button>
           </div>
           <div id="elev-chart-container" class="elev-chart-container"></div>
         </div>
@@ -189,7 +191,7 @@
     </section>
 
     <!-- TAB 2: KEYWORD SEARCH -->
-    <section id="tab-discover" class="tab-panel">
+    <section id="tab-discover" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-discover">
       <div class="discover-layout">
         <div class="card search-bar-card">
           <div class="search-form">
@@ -231,12 +233,12 @@
               <div class="toolbar-left">
                 <input
                   type="search"
-                  id="results-filter"
+                  id="results-filter" aria-label="Search within results"
                   class="results-filter-input"
                   placeholder="🔍 Search within results (name, state, loop, dirt...)"
                   disabled
                 />
-                <select id="results-group-by" class="group-select" title="Group results by">
+                <select id="results-group-by" aria-label="Group results by" class="group-select" title="Group results by">
                   <option value="location" selected>Group by: Location</option>
                   <option value="source">Group by: Source</option>
                   <option value="none">Group by: None (Flat)</option>
@@ -258,19 +260,19 @@
             </div>
 
             <div class="chip-bar discover-chips" id="discover-chips">
-              <button type="button" class="filter-chip active" data-chip="all">All</button>
-              <button type="button" class="filter-chip" data-chip="hiking"><span class="chip-ico" data-ico="hiking"></span>Hiking</button>
-              <button type="button" class="filter-chip" data-chip="bike"><span class="chip-ico" data-ico="bike"></span>Bike / MTB</button>
-              <button type="button" class="filter-chip" data-chip="horse"><span class="chip-ico" data-ico="horse"></span>Horse</button>
-              <button type="button" class="filter-chip" data-chip="ohv"><span class="chip-ico" data-ico="ohv"></span>4WD / OHV</button>
-              <button type="button" class="filter-chip" data-chip="ski"><span class="chip-ico" data-ico="ski"></span>Ski / Snow</button>
-              <button type="button" class="filter-chip" data-chip="dogs"><span class="chip-ico" data-ico="dogs"></span>Dogs OK</button>
-              <button type="button" class="filter-chip" data-chip="loop">Loop</button>
-              <button type="button" class="filter-chip" data-chip="short">&lt; 5 mi</button>
-              <button type="button" class="filter-chip" data-chip="medium">5–10 mi</button>
-              <button type="button" class="filter-chip" data-chip="long">10+ mi</button>
-              <button type="button" class="filter-chip" data-chip="easy">Easy / Mod</button>
-              <button type="button" class="filter-chip" data-chip="hard">Hard / Alpine</button>
+              <button type="button" class="filter-chip active" aria-pressed="true" data-chip="all">All</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="hiking"><span class="chip-ico" data-ico="hiking"></span>Hiking</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="bike"><span class="chip-ico" data-ico="bike"></span>Bike / MTB</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="horse"><span class="chip-ico" data-ico="horse"></span>Horse</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="ohv"><span class="chip-ico" data-ico="ohv"></span>4WD / OHV</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="ski"><span class="chip-ico" data-ico="ski"></span>Ski / Snow</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="dogs"><span class="chip-ico" data-ico="dogs"></span>Dogs OK</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="loop">Loop</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="short">&lt; 5 mi</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="medium">5–10 mi</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="long">10+ mi</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="easy">Easy / Mod</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="hard">Hard / Alpine</button>
             </div>
 
             <div class="results-banner hidden" id="results-banner"></div>
@@ -283,11 +285,11 @@
                     <tr>
                       <th class="col-check"></th>
                       <th>Actions</th>
-                      <th class="sortable" data-sort="name">Trail / Details <span class="sort-ind"></span></th>
-                      <th class="sortable" data-sort="location">Location <span class="sort-ind"></span></th>
-                      <th class="sortable" data-sort="tags">Tags &amp; Surface <span class="sort-ind"></span></th>
-                      <th class="num sortable" data-sort="distance_km">Distance <span class="sort-ind"></span></th>
-                      <th class="num sortable" data-sort="elevation_gain_m">Elev Gain <span class="sort-ind"></span></th>
+                      <th class="sortable" data-sort="name" tabindex="0" aria-sort="none" title="Sort by this column">Trail / Details <span class="sort-ind"></span></th>
+                      <th class="sortable" data-sort="location" tabindex="0" aria-sort="none" title="Sort by this column">Location <span class="sort-ind"></span></th>
+                      <th class="sortable" data-sort="tags" tabindex="0" aria-sort="none" title="Sort by this column">Tags &amp; Surface <span class="sort-ind"></span></th>
+                      <th class="num sortable" data-sort="distance_km" tabindex="0" aria-sort="none" title="Sort by this column">Distance <span class="sort-ind"></span></th>
+                      <th class="num sortable" data-sort="elevation_gain_m" tabindex="0" aria-sort="none" title="Sort by this column">Elev Gain <span class="sort-ind"></span></th>
                     </tr>
                   </thead>
                   <tbody id="results-tbody">
@@ -303,7 +305,7 @@
                 <div id="discover-map"></div>
                 <div class="discover-map-controls">
                   <div class="btn-group" id="discover-basemap-switcher">
-                    <button class="map-btn active" data-layer="topo" type="button">Topo</button>
+                    <button class="map-btn active" aria-pressed="true" data-layer="topo" type="button">Topo</button>
                     <button class="map-btn" data-layer="satellite" type="button">Sat</button>
                   </div>
                 </div>
@@ -325,7 +327,7 @@
               </div>
             </div>
             <div class="progress-bar-wrap">
-              <div class="progress-bar" id="queue-progress" style="width: 0%"></div>
+              <div class="progress-bar" id="queue-progress" style="width: 0%" role="progressbar" aria-label="Download queue progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
             </div>
             <div class="queue-stats" id="queue-stats">
               <span>Imported: <b>0</b></span>
@@ -342,15 +344,15 @@
     </section>
 
     <!-- TAB: EXPLORE -->
-    <section id="tab-explore" class="tab-panel">
+    <section id="tab-explore" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-explore">
       <div class="explore-wrap">
         <aside id="explore-sidebar" class="explore-sidebar">
           <div class="explore-sidebar-header">
             <span class="small" style="font-weight:600;color:var(--text);">Trails in View <span class="muted" id="explore-list-count">(0)</span></span>
-            <button class="btn btn-sm btn-ghost" id="btn-explore-sidebar-close" type="button" title="Hide trail list" style="padding:2px 6px;">◀</button>
+            <button class="btn btn-sm btn-ghost" id="btn-explore-sidebar-close" aria-label="Hide trail list" type="button" title="Hide trail list" style="padding:2px 6px;">◀</button>
           </div>
           <div class="explore-sidebar-search">
-            <input type="search" id="explore-list-filter" placeholder="Filter trails by name..." autocomplete="off" />
+            <input type="search" id="explore-list-filter" aria-label="Filter trails by name" placeholder="Filter trails by name..." autocomplete="off" />
           </div>
           <div class="explore-sidebar-bulk" id="explore-sidebar-bulk">
             <div style="display:flex;gap:4px;">
@@ -370,7 +372,7 @@
 
         <div class="map-controls">
           <div class="btn-group" id="explore-basemap-switcher">
-            <button class="map-btn active" data-layer="topo" type="button">Topo</button>
+            <button class="map-btn active" aria-pressed="true" data-layer="topo" type="button">Topo</button>
             <button class="map-btn" data-layer="satellite" type="button">Satellite</button>
             <button class="map-btn" data-layer="osm" type="button">Streets</button>
           </div>
@@ -388,13 +390,13 @@
             <div class="explore-place-search" id="explore-place-search">
               <input
                 type="search"
-                id="explore-place-input"
+                id="explore-place-input" role="combobox" aria-expanded="false" aria-controls="explore-place-dropdown" aria-autocomplete="list" aria-label="Jump to park, city, or country"
                 class="explore-place-input"
                 placeholder="🌍 Jump to park, city, country"
                 autocomplete="off"
               />
               <button class="btn btn-sm" id="btn-explore-place-go" type="button" title="Jump Explore map to this location">Go</button>
-              <div class="explore-place-dropdown hidden" id="explore-place-dropdown"></div>
+              <div class="explore-place-dropdown hidden" id="explore-place-dropdown" role="listbox" aria-label="Place suggestions"></div>
             </div>
             <button class="btn btn-primary btn-sm" id="btn-explore-scan" type="button" disabled>
               Zoom in closer to explore
@@ -405,17 +407,17 @@
             <span class="muted small" id="explore-status-badge">Pan/zoom to any region (zoom ≥ 11)</span>
           </div>
           <div class="chip-bar" id="explore-chips">
-            <button type="button" class="filter-chip active" data-chip="all">All</button>
-            <button type="button" class="filter-chip" data-chip="library">My Trails</button>
-            <button type="button" class="filter-chip" data-chip="hiking"><span class="chip-ico" data-ico="hiking"></span>Hiking</button>
-            <button type="button" class="filter-chip" data-chip="bike"><span class="chip-ico" data-ico="bike"></span>Bike / MTB</button>
-            <button type="button" class="filter-chip" data-chip="horse"><span class="chip-ico" data-ico="horse"></span>Horse</button>
-            <button type="button" class="filter-chip" data-chip="ohv"><span class="chip-ico" data-ico="ohv"></span>4WD / OHV</button>
-            <button type="button" class="filter-chip" data-chip="ski"><span class="chip-ico" data-ico="ski"></span>Ski / Snow</button>
-            <button type="button" class="filter-chip" data-chip="dogs"><span class="chip-ico" data-ico="dogs"></span>Dogs OK</button>
-            <button type="button" class="filter-chip" data-chip="loop">Loop</button>
-            <button type="button" class="filter-chip" data-chip="short">&lt; 5 mi</button>
-            <button type="button" class="filter-chip" data-chip="long">5+ mi</button>
+            <button type="button" class="filter-chip active" aria-pressed="true" data-chip="all">All</button>
+            <button type="button" class="filter-chip" aria-pressed="false" data-chip="library">My Trails</button>
+            <button type="button" class="filter-chip" aria-pressed="false" data-chip="hiking"><span class="chip-ico" data-ico="hiking"></span>Hiking</button>
+            <button type="button" class="filter-chip" aria-pressed="false" data-chip="bike"><span class="chip-ico" data-ico="bike"></span>Bike / MTB</button>
+            <button type="button" class="filter-chip" aria-pressed="false" data-chip="horse"><span class="chip-ico" data-ico="horse"></span>Horse</button>
+            <button type="button" class="filter-chip" aria-pressed="false" data-chip="ohv"><span class="chip-ico" data-ico="ohv"></span>4WD / OHV</button>
+            <button type="button" class="filter-chip" aria-pressed="false" data-chip="ski"><span class="chip-ico" data-ico="ski"></span>Ski / Snow</button>
+            <button type="button" class="filter-chip" aria-pressed="false" data-chip="dogs"><span class="chip-ico" data-ico="dogs"></span>Dogs OK</button>
+            <button type="button" class="filter-chip" aria-pressed="false" data-chip="loop">Loop</button>
+            <button type="button" class="filter-chip" aria-pressed="false" data-chip="short">&lt; 5 mi</button>
+            <button type="button" class="filter-chip" aria-pressed="false" data-chip="long">5+ mi</button>
             <label class="checkbox-inline" style="margin-left:4px;font-size:11.5px;">
               <input type="checkbox" id="explore-hide-saved" />
               Hide saved
@@ -449,7 +451,7 @@
               <strong id="explore-elev-trail-name">Trail Elevation Profile</strong>
               <span class="muted small" id="explore-elev-stats"></span>
             </div>
-            <button class="btn btn-sm btn-ghost" id="btn-close-explore-elev" type="button">✕</button>
+            <button class="btn btn-sm btn-ghost" id="btn-close-explore-elev" aria-label="Close elevation profile" type="button">✕</button>
           </div>
           <div id="explore-elev-chart-container" class="elev-chart-container"></div>
         </div>
@@ -458,7 +460,7 @@
     </section>
 
     <!-- TAB: TRAIL IDEAS -->
-    <section id="tab-ideas" class="tab-panel">
+    <section id="tab-ideas" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-ideas">
       <div class="discover-layout">
         <div class="card">
           <div class="search-form">
@@ -490,8 +492,8 @@
             <button class="btn btn-sm btn-ghost ideas-quick-btn" data-site="instagram" type="button">Instagram ↗</button>
           </div>
           <div class="ideas-toolbar">
-            <input type="search" id="ideas-filter" class="results-filter-input" placeholder="🔍 Filter trail ideas..." disabled />
-            <select id="ideas-group-by" class="group-select" title="Group trail ideas by">
+            <input type="search" id="ideas-filter" aria-label="Filter trail ideas" class="results-filter-input" placeholder="🔍 Filter trail ideas..." disabled />
+            <select id="ideas-group-by" aria-label="Group trail ideas by" class="group-select" title="Group trail ideas by">
               <option value="platform" selected>Group by: Source / Platform</option>
               <option value="date">Group by: Month / Year</option>
               <option value="none">Group by: None (Grid)</option>
@@ -513,7 +515,7 @@
     </section>
 
     <!-- TAB 3: SETTINGS & WATCHER -->
-    <section id="tab-settings" class="tab-panel">
+    <section id="tab-settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-settings">
       <div class="settings-grid">
         <div class="card settings-full">
           <h3>
@@ -635,7 +637,7 @@
               <button class="btn btn-primary" id="btn-save-settings" type="button">Save Settings</button>
               <button class="btn" id="btn-rescan" type="button">Rescan Library Folder</button>
               <button class="btn" id="btn-check-gpx-health" type="button" title="Run a low-priority GPX error & spike check on all trails in your library">🩺 Check GPX Health</button>
-              <button class="btn" id="btn-check-update" type="button">⬆ Check for Updates (<span id="app-version-label">v1.0.23</span>)</button>
+              <button class="btn" id="btn-check-update" type="button">⬆ Check for Updates (<span id="app-version-label">…</span>)</button>
               <button class="btn btn-danger" id="btn-clear-cache" type="button" title="Clear all cached Explore trails (does not delete your saved My Trails GPX files)">Clear Cached Trails (<span id="cache-count">0</span>)</button>
             </div>
           </div>
@@ -702,17 +704,17 @@
     </section>
   </main>
 
-  <div id="toast-container" class="toast-container"></div>
+  <div id="toast-container" class="toast-container" role="status" aria-live="polite" aria-atomic="false"></div>
 
   <!-- SEND TO DEVICE MODAL -->
   <div id="send-modal" class="modal-backdrop hidden">
-    <div class="modal-card">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="send-modal-title" tabindex="-1">
       <div class="modal-header">
         <div>
-          <h3>Send Trail to Device</h3>
+          <h3 id="send-modal-title">Send Trail to Device</h3>
           <div class="muted small" id="send-modal-trail-name"></div>
         </div>
-        <button class="btn btn-sm btn-ghost" id="btn-close-send-modal" type="button">✕</button>
+        <button class="btn btn-sm btn-ghost" id="btn-close-send-modal" type="button" aria-label="Close dialog" title="Close (Esc)">✕</button>
       </div>
 
       <div class="modal-section">
@@ -757,7 +759,7 @@
 
   <!-- TRAIL PREVIEW MODAL -->
   <div id="preview-modal" class="modal-backdrop hidden">
-    <div class="modal-card modal-card-wide">
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="preview-title" tabindex="-1">
       <div class="modal-header">
         <div>
           <h3 id="preview-title">Trail Preview</h3>
@@ -765,12 +767,12 @@
         </div>
         <div class="queue-actions">
           <div class="btn-group" id="preview-basemap-switcher">
-            <button class="map-btn active" data-layer="topo" type="button">Topo</button>
+            <button class="map-btn active" aria-pressed="true" data-layer="topo" type="button">Topo</button>
             <button class="map-btn" data-layer="satellite" type="button">Satellite</button>
           </div>
           <button class="btn btn-sm" id="btn-preview-explore" type="button" disabled title="Jump to this area in Explore to find other trails nearby">🧭 Explore</button>
           <button class="btn btn-sm btn-primary" id="btn-preview-download" type="button">Download Trail</button>
-          <button class="btn btn-sm btn-ghost" id="btn-close-preview-modal" type="button">✕</button>
+          <button class="btn btn-sm btn-ghost" id="btn-close-preview-modal" type="button" aria-label="Close dialog" title="Close (Esc)">✕</button>
         </div>
       </div>
       <div id="preview-map" class="preview-map"></div>
@@ -785,20 +787,20 @@
 
   <!-- GPX EDITOR MODAL (NON-DESTRUCTIVE SAVE AS NEW COPY) -->
   <div id="editor-modal" class="modal-backdrop hidden">
-    <div class="modal-card modal-card-editor">
+    <div class="modal-card modal-card-editor" role="dialog" aria-modal="true" aria-labelledby="editor-modal-title" tabindex="-1">
       <div class="modal-header">
         <div>
-          <h3>GPX Trail Editor</h3>
+          <h3 id="editor-modal-title">GPX Trail Editor</h3>
           <div class="muted small" id="editor-subtitle">Editing copy of trail (original file is never overwritten)</div>
         </div>
         <div class="queue-actions">
           <div class="btn-group" id="editor-view-switcher">
-            <button class="map-btn active" data-view="2d-topo" type="button">2D Topo</button>
+            <button class="map-btn active" aria-pressed="true" data-view="2d-topo" type="button">2D Topo</button>
             <button class="map-btn" data-view="3d-topo" type="button">3D Topo</button>
             <button class="map-btn" data-view="2d-sat" type="button">2D Satellite</button>
             <button class="map-btn" data-view="3d-sat" type="button">3D Satellite</button>
           </div>
-          <button class="btn btn-sm btn-ghost" id="btn-close-editor-modal" type="button">✕</button>
+          <button class="btn btn-sm btn-ghost" id="btn-close-editor-modal" type="button" aria-label="Close dialog" title="Close (Esc)">✕</button>
         </div>
       </div>
 
@@ -850,13 +852,13 @@
 
   <!-- DEVICE TRAILS SYNC MODAL -->
   <div id="device-sync-modal" class="modal-backdrop hidden">
-    <div class="modal-card modal-card-wide">
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="device-sync-title" tabindex="-1">
       <div class="modal-header">
         <div>
-          <h3 style="color:#d8b4fe;">⌚ Trails on Connected Device</h3>
+          <h3 style="color:#d8b4fe;" id="device-sync-title">⌚ Trails on Connected Device</h3>
           <div class="muted small" id="device-sync-subtitle">Scan a plugged-in Garmin USB device (or custom Garmin/GPX folder) to import courses &amp; tracks (.gpx / .fit)</div>
         </div>
-        <button class="btn btn-sm btn-ghost" id="btn-close-device-sync" type="button">✕</button>
+        <button class="btn btn-sm btn-ghost" id="btn-close-device-sync" type="button" aria-label="Close dialog" title="Close (Esc)">✕</button>
       </div>
 
       <div class="search-form" style="gap:8px;">
@@ -888,7 +890,7 @@
       <div id="device-folder-bar" class="hidden" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 0 4px;">
         <div class="chip-bar" id="device-folder-filters"></div>
         <div style="display:flex;align-items:center;gap:6px;">
-          <select id="device-sort-by" title="Sort device trails" style="padding:4px 7px;font-size:12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);">
+          <select id="device-sort-by" aria-label="Sort device trails" title="Sort device trails" style="padding:4px 7px;font-size:12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);">
             <option value="date_desc">Sort: Newest first</option>
             <option value="date_asc">Sort: Oldest first</option>
             <option value="name_asc">Sort: Name (A → Z)</option>
@@ -896,7 +898,7 @@
             <option value="size_desc">Sort: Largest first</option>
             <option value="folder">Sort: Folder</option>
           </select>
-          <input type="search" id="device-filter-input" placeholder="Filter by name..." style="width:160px;padding:4px 8px;font-size:12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);" />
+          <input type="search" id="device-filter-input" aria-label="Filter device trails by name" placeholder="Filter by name..." style="width:160px;padding:4px 8px;font-size:12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);" />
         </div>
       </div>
 
@@ -917,13 +919,13 @@
 
   <!-- DELETE TRAIL CONFIRMATION MODAL -->
   <div id="delete-trail-modal" class="modal-backdrop hidden">
-    <div class="modal-card" style="width:min(440px, 92vw);">
+    <div class="modal-card" style="width:min(440px, 92vw);" role="dialog" aria-modal="true" aria-labelledby="delete-trail-title" tabindex="-1">
       <div class="modal-header">
         <div>
-          <h3>🗑 Delete Trail</h3>
+          <h3 id="delete-trail-title">🗑 Delete Trail</h3>
           <div class="muted small" id="delete-trail-subtitle">Confirm permanent removal</div>
         </div>
-        <button class="btn btn-sm btn-ghost" id="btn-close-delete-trail" type="button">✕</button>
+        <button class="btn btn-sm btn-ghost" id="btn-close-delete-trail" type="button" aria-label="Close dialog" title="Close (Esc)">✕</button>
       </div>
       <p class="small" style="margin:0;line-height:1.5;color:var(--text);">
         Are you sure you want to delete <strong id="delete-trail-name">this trail</strong> from your library?
@@ -941,13 +943,13 @@
 
   <!-- MAP SNAPSHOT MODAL -->
   <div id="snapshot-modal" class="modal-backdrop hidden">
-    <div class="modal-card snapshot-modal-card">
+    <div class="modal-card snapshot-modal-card" role="dialog" aria-modal="true" aria-labelledby="snapshot-title" tabindex="-1">
       <div class="modal-header">
         <div>
-          <h3>📷 Map Snapshot</h3>
+          <h3 id="snapshot-title">📷 Map Snapshot</h3>
           <div class="muted small" id="snapshot-subtitle">Includes current map mode, trails, and active overlays</div>
         </div>
-        <button class="btn btn-sm btn-ghost" id="btn-close-snapshot" type="button">✕</button>
+        <button class="btn btn-sm btn-ghost" id="btn-close-snapshot" type="button" aria-label="Close dialog" title="Close (Esc)">✕</button>
       </div>
 
       <div class="snapshot-preview-wrap">
@@ -979,13 +981,13 @@
 
   <!-- UPDATE AVAILABLE MODAL -->
   <div id="update-modal" class="modal-backdrop hidden">
-    <div class="modal-card" style="width:min(520px, 92vw);">
+    <div class="modal-card" style="width:min(520px, 92vw);" role="dialog" aria-modal="true" aria-labelledby="update-modal-title" tabindex="-1">
       <div class="modal-header">
         <div>
           <h3 id="update-modal-title">⬆ Update Available</h3>
           <div class="muted small" id="update-modal-subtitle">A new FindTrails release is ready</div>
         </div>
-        <button class="btn btn-sm btn-ghost" id="btn-close-update" type="button">✕</button>
+        <button class="btn btn-sm btn-ghost" id="btn-close-update" type="button" aria-label="Close dialog" title="Close (Esc)">✕</button>
       </div>
       <div class="update-notes" id="update-modal-notes"></div>
       <div class="muted small" id="update-modal-status"></div>
@@ -998,13 +1000,13 @@
 
   <!-- SUPPORT / DONATE MODAL -->
   <div id="support-modal" class="modal-backdrop hidden">
-    <div class="modal-card">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="support-title" tabindex="-1">
       <div class="modal-header">
         <div>
-          <h3>♥ About &amp; Tip Jar</h3>
+          <h3 id="support-title">♥ About &amp; Tip Jar</h3>
           <div class="muted small">Built for fun and shared freely — zero expectation of sponsorship</div>
         </div>
-        <button class="btn btn-sm btn-ghost" id="btn-close-support" type="button">✕</button>
+        <button class="btn btn-sm btn-ghost" id="btn-close-support" type="button" aria-label="Close dialog" title="Close (Esc)">✕</button>
       </div>
       <p class="small" style="margin:0;line-height:1.5;color:var(--text);">
         FindTrails is an open-source side project built for fun and to solve a practical problem—no subscriptions,
@@ -1025,7 +1027,7 @@
   </div>
 
   <!-- SERVER OFFLINE OVERLAY -->
-  <div id="offline-overlay" class="offline-overlay hidden">
+  <div id="offline-overlay" class="offline-overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="offline-title" aria-describedby="offline-subtitle">
     <div class="offline-card">
       <div class="offline-dot">●</div>
       <h2 id="offline-title">FindTrails App Is Closed</h2>
@@ -1040,7 +1042,7 @@
     </div>
   </div>
 
-  <div id="version-corner-badge" class="version-corner-badge">FindTrails v1.0.23</div>
+  <div id="version-corner-badge" class="version-corner-badge">FindTrails</div>
 
   <!-- MAP RIGHT-CLICK CONTEXT MENU -->
   <div id="map-context-menu" class="map-context-menu hidden" role="menu">
@@ -1056,27 +1058,27 @@
 
   <!-- STRAVA IMPORT MODAL -->
   <div id="strava-sync-modal" class="modal-backdrop hidden">
-    <div class="modal-card modal-card-wide">
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="strava-sync-title" tabindex="-1">
       <div class="modal-header">
         <div>
-          <h3 style="color:#fb923c;">Strava Routes &amp; Activities</h3>
+          <h3 style="color:#fb923c;" id="strava-sync-title">Strava Routes &amp; Activities</h3>
           <div class="muted small" id="strava-sync-subtitle">Import your saved Strava Routes or recorded GPS Activities into My Trails</div>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
           <button class="btn btn-sm" id="btn-refresh-strava" type="button">↻ Refresh</button>
-          <button class="btn btn-sm btn-ghost" id="btn-close-strava-sync" type="button">✕</button>
+          <button class="btn btn-sm btn-ghost" id="btn-close-strava-sync" type="button" aria-label="Close dialog" title="Close (Esc)">✕</button>
         </div>
       </div>
 
       <div id="strava-filter-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 0 4px;">
         <div class="chip-bar" id="strava-kind-filters"></div>
         <div style="display:flex;align-items:center;gap:6px;">
-          <select id="strava-sort-by" style="padding:4px 7px;font-size:12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);">
+          <select id="strava-sort-by" aria-label="Sort Strava items" style="padding:4px 7px;font-size:12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);">
             <option value="date_desc">Sort: Newest first</option>
             <option value="name_asc">Sort: Name (A → Z)</option>
             <option value="dist_desc">Sort: Longest first</option>
           </select>
-          <input type="search" id="strava-filter-input" placeholder="Filter by name..." style="width:160px;padding:4px 8px;font-size:12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);" />
+          <input type="search" id="strava-filter-input" aria-label="Filter Strava items by name" placeholder="Filter by name..." style="width:160px;padding:4px 8px;font-size:12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);" />
         </div>
       </div>
 
@@ -1097,15 +1099,15 @@
 
   <!-- GPX NEEDS ATTENTION MODAL -->
   <div id="attention-modal" class="modal-backdrop hidden">
-    <div class="modal-card modal-card-wide">
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="attention-title" tabindex="-1">
       <div class="modal-header">
         <div>
-          <h3 style="color:#fbbf24;">⚠ GPX Files Needing Attention</h3>
+          <h3 style="color:#fbbf24;" id="attention-title">⚠ GPX Files Needing Attention</h3>
           <div class="muted small" id="attention-subtitle">Low-priority background check found potential issues in your library</div>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
           <button class="btn btn-sm" id="btn-attention-rescan" type="button">↻ Re-check All</button>
-          <button class="btn btn-sm btn-ghost" id="btn-close-attention" type="button">✕</button>
+          <button class="btn btn-sm btn-ghost" id="btn-close-attention" type="button" aria-label="Close dialog" title="Close (Esc)">✕</button>
         </div>
       </div>
       <div id="attention-status-banner" class="hidden" style="margin:6px 0 8px;padding:8px 11px;border-radius:7px;font-size:12.5px;border:1px solid rgba(34,197,94,0.4);background:rgba(34,197,94,0.12);color:#bbf7d0;"></div>
@@ -1128,6 +1130,6 @@
   </div>
 
   <script src="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.js"></script>
-  <script src="/static/app.js?v=1.0.23"></script>
+  <script src="/static/app.js"></script>
 </body>
 </html>
