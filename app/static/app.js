@@ -115,6 +115,7 @@ document.addEventListener("click", (event) => {
     case "attention-edit": window.editGpxFromAttention(id); break;
     case "attention-dismiss": window.dismissGpxHealth(id); break;
     case "attention-delete": window.deleteFromAttention(id); break;
+    case "show-all-trails": _libListShowAll = true; renderTrailList(); break;
   }
 });
 
@@ -1010,6 +1011,9 @@ function initMap() {
     });
 
     map.on("moveend", () => {
+      if (_libraryGeoZoomBucket != null && Math.abs(Math.floor(map.getZoom()) - _libraryGeoZoomBucket) >= 2) {
+        refreshLibrary();
+      }
       updateSatelliteDateBadge(map, "sat-date-badge", state.currentBasemap);
       if (state.isWeatherOn) {
         syncWeatherOverlay(map, state.mapLoaded, true, "weather-card", "trail-lines-casing", "weather-radar", "weather-radar-layer");
@@ -1437,6 +1441,21 @@ function getLibraryParams() {
   return params;
 }
 
+let _libraryGeoCache = null; // {signature, points, lines}
+let _libraryGeoZoomBucket = null;
+
+function _applyLibraryGeometry(listTrails) {
+  if (!_libraryGeoCache || !state.map || !state.mapLoaded) return;
+  const ids = new Set((listTrails || []).map((t) => Number(t.id)));
+  const filterFc = (fc) => ({
+    type: "FeatureCollection",
+    features: (fc?.features || []).filter((f) => ids.has(Number(f.properties?.id))),
+  });
+  state.map.getSource("trail-points").setData(filterFc(_libraryGeoCache.points));
+  state.map.getSource("trail-lines").setData(filterFc(_libraryGeoCache.lines));
+  updateSelectedTrailStyle();
+}
+
 async function refreshLibrary() {
   try {
     const summary = await api("/api/summary");
@@ -1453,34 +1472,36 @@ async function refreshLibrary() {
     populateLocationFilters(summary.locations);
 
     const params = getLibraryParams();
-    const [listRes, geoRes] = await Promise.all([
-      api(`/api/trails?${params.toString()}`),
-      api(`/api/trails/geojson?${params.toString()}`),
-    ]);
-
+    const listRes = await api(`/api/trails?${params.toString()}`);
     state.trails = listRes.trails;
     renderTrailList();
 
-    state.trailCoordsById = new Map();
-    for (const f of geoRes.lines?.features || []) {
-      const fid = Number(f.properties?.id);
-      if (!fid || !f.geometry) continue;
-      const pts = [];
-      if (f.geometry.type === "LineString") {
-        for (const c of f.geometry.coordinates) pts.push(c);
-      } else if (f.geometry.type === "MultiLineString") {
-        for (const seg of f.geometry.coordinates) {
-          for (const c of seg) pts.push(c);
+    // Map geometry: fetch zoom-simplified lines only when the library
+    // fingerprint or zoom bucket changes. Search typing / country / state
+    // filtering reuses the cached geometry and filters it client-side by
+    // the (server-filtered) list IDs, instead of refetching megabytes.
+    const zoomBucket = state.map ? Math.floor(state.map.getZoom()) : 8;
+    const signature = `${summary.library_fingerprint || tN}|z${zoomBucket}`;
+    if (!_libraryGeoCache || _libraryGeoCache.signature !== signature) {
+      const geoRes = await api(`/api/trails/geojson?zoom=${zoomBucket}`);
+      _libraryGeoCache = { signature, points: geoRes.points, lines: geoRes.lines };
+      _libraryGeoZoomBucket = zoomBucket;
+      state.trailCoordsById = new Map();
+      for (const f of geoRes.lines?.features || []) {
+        const fid = Number(f.properties?.id);
+        if (!fid || !f.geometry) continue;
+        const pts = [];
+        if (f.geometry.type === "LineString") {
+          for (const c of f.geometry.coordinates) pts.push(c);
+        } else if (f.geometry.type === "MultiLineString") {
+          for (const seg of f.geometry.coordinates) {
+            for (const c of seg) pts.push(c);
+          }
         }
+        if (pts.length) state.trailCoordsById.set(fid, pts);
       }
-      if (pts.length) state.trailCoordsById.set(fid, pts);
     }
-
-    if (state.map && state.mapLoaded) {
-      state.map.getSource("trail-points").setData(geoRes.points);
-      state.map.getSource("trail-lines").setData(geoRes.lines);
-      updateSelectedTrailStyle();
-    }
+    _applyLibraryGeometry(state.trails);
   } catch (err) {
     toast(`Failed to load library: ${err.message}`, "err");
   }
@@ -1615,10 +1636,14 @@ function getFilteredLibraryTrails() {
   });
 }
 
+let _libListShowAll = false;
+const LIB_LIST_CAP = 300;
+
 function renderTrailList() {
-  const visible = getFilteredLibraryTrails();
+  const visibleAll = getFilteredLibraryTrails();
+  const visible = _libListShowAll ? visibleAll : visibleAll.slice(0, LIB_LIST_CAP);
   const el = document.getElementById("trail-list");
-  document.getElementById("lib-count").textContent = `${visible.length} trail${visible.length === 1 ? "" : "s"}`;
+  document.getElementById("lib-count").textContent = `${visibleAll.length} trail${visibleAll.length === 1 ? "" : "s"}`;
 
   if (!visible.length) {
     el.innerHTML = `<div class="empty-state">No trails match the current filter. Drop a <b>.gpx</b> file above or use <b>Trail Search</b>!</div>`;
@@ -1669,6 +1694,10 @@ function renderTrailList() {
     `;
     })
     .join("");
+
+  if (!_libListShowAll && visibleAll.length > visible.length) {
+    el.innerHTML += `<div class="empty-state small">Showing ${visible.length} of ${visibleAll.length} trails. <button type="button" class="btn btn-sm" data-action="show-all-trails">Show all</button></div>`;
+  }
 
   el.querySelectorAll(".trail-item").forEach((node) => {
     node.addEventListener("click", () => {
@@ -3102,7 +3131,13 @@ document.getElementById("btn-download-selected").addEventListener("click", async
 });
 
 /* ==================== POLITE DOWNLOAD QUEUE POLLING ==================== */
+let _lastQueueSignature = null;
+
 function renderQueueStatus(q) {
+  // 2.5s polling: skip DOM rebuild when nothing changed.
+  const signature = JSON.stringify(q);
+  if (signature === _lastQueueSignature) return;
+  _lastQueueSignature = signature;
   const c = q.counts;
   const done = c.imported + c.duplicates + c.failed + c.cancelled;
   const pct = c.total ? Math.round((done / c.total) * 100) : 0;
@@ -3677,6 +3712,14 @@ function _getStableExploreNum(cacheKey) {
   if (n == null) {
     n = exploreNextStableNum++;
     exploreStableNumMap.set(cacheKey, n);
+    if (exploreStableNumMap.size > 5000) {
+      // Evict oldest half; numbers may be reassigned for evicted trails.
+      let drop = 2500;
+      for (const k of exploreStableNumMap.keys()) {
+        exploreStableNumMap.delete(k);
+        if (--drop <= 0) break;
+      }
+    }
   }
   return n;
 }
@@ -3773,7 +3816,7 @@ const _exploreListFilterEl = document.getElementById("explore-list-filter");
 if (_exploreListFilterEl) {
   _exploreListFilterEl.addEventListener("input", () => {
     setExploreHoverHighlight(null);
-    renderExploreLayer();
+    scheduleRenderExploreLayer();
   });
 }
 
@@ -3821,7 +3864,19 @@ if (_btnExpSaveChecked) {
   });
 }
 
+let _exploreRenderTimer = null;
+let _exploreRenderCount = 0; // probe/diagnostic counter
+
+function scheduleRenderExploreLayer() {
+  if (_exploreRenderTimer) return;
+  _exploreRenderTimer = setTimeout(() => {
+    _exploreRenderTimer = null;
+    requestAnimationFrame(() => renderExploreLayer());
+  }, 180);
+}
+
 function renderExploreLayer() {
+  _exploreRenderCount++;
   if (!exploreMap || !exploreMapLoaded) return;
   const visible = getVisibleExploreFeatures();
   const hasFocus = !!exploreFocusedKey && visible.some((f) => f.properties.cache_key === exploreFocusedKey);
@@ -3919,7 +3974,9 @@ function renderExploreSidebarList(decorated) {
     listEl.innerHTML = `<div class="empty-state small">No trails in view yet. Zoom in closer to auto-discover trails.</div>`;
     return;
   }
-  listEl.innerHTML = decorated
+  const EXPLORE_LIST_CAP = 300;
+  const shown = decorated.slice(0, EXPLORE_LIST_CAP);
+  listEl.innerHTML = shown
     .map((f) => {
       const p = f.properties;
       const isFoc = !!p._focused;
@@ -3950,7 +4007,10 @@ function renderExploreSidebarList(decorated) {
         </div>
       `;
     })
-    .join("");
+    .join("") +
+    (decorated.length > shown.length
+      ? `<div class="empty-state small">Showing ${shown.length} of ${decorated.length} trails — zoom in or filter to narrow the list.</div>`
+      : "");
 }
 
 const exploreProfileCache = new Map();
@@ -4054,6 +4114,10 @@ async function openExploreElevationDrawer(feature) {
     }
     if (exploreElevActiveKey !== key || ctrl.signal.aborted) return;
     exploreProfileCache.set(key, data);
+    if (exploreProfileCache.size > 200) {
+      const oldest = exploreProfileCache.keys().next().value;
+      exploreProfileCache.delete(oldest);
+    }
     _renderExploreElevationStats(data, data.elevation_gain_m);
     renderElevationChart(chartEl, data, (pt) => {
       setMapHoverDot(exploreMap, exploreMapLoaded, "explore-elev-hover-dot", pt);
@@ -4287,7 +4351,16 @@ function cancelActiveExploreScan() {
 async function refreshExploreClusterPoints() {
   if (!exploreMap || !exploreMapLoaded || !exploreMap.getSource("explore-cluster-pts")) return;
   try {
-    const res = await api("/api/explore/clusters");
+    const b = exploreMap.getBounds();
+    const padLon = (b.getEast() - b.getWest()) * 0.5;
+    const padLat = (b.getNorth() - b.getSouth()) * 0.5;
+    const qs = new URLSearchParams({
+      south: String(b.getSouth() - padLat),
+      north: String(b.getNorth() + padLat),
+      west: String(b.getWest() - padLon),
+      east: String(b.getEast() + padLon),
+    });
+    const res = await api(`/api/explore/clusters?${qs.toString()}`);
     if (res?.geojson && exploreMap.getSource("explore-cluster-pts")) {
       exploreMap.getSource("explore-cluster-pts").setData(res.geojson);
     }
@@ -4441,7 +4514,7 @@ async function runExploreScan(refresh = false) {
         }
         if (addedAny) {
           exploreFeatures = [...mergedByKey.values()];
-          renderExploreLayer();
+          scheduleRenderExploreLayer();
         }
         return addedAny;
       };
