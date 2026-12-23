@@ -144,7 +144,7 @@ def serve_favicon() -> FileResponse:
 
 
 @app.get("/api/health")
-def api_health() -> dict[str, str]:
+async def api_health() -> dict[str, str]:
     return {"app": "findtrails", "status": "ok", "version": APP_VERSION}
 
 

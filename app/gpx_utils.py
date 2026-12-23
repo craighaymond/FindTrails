@@ -54,7 +54,8 @@ def chain_segments(
     Each point tuple must have (lat, lon, ...).
     """
     valid = [list(s) for s in segments if len(s) >= 2]
-    if len(valid) <= 1:
+    if len(valid) <= 1 or len(valid) > 180:
+        # Avoid O(N^2) CPU stall on huge multi-hundred-segment continental/regional routes
         return valid
 
     def _pt_dist(a: tuple[Any, ...], b: tuple[Any, ...]) -> float:

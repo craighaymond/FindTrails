@@ -1056,22 +1056,26 @@ async def _scan_waymarked_bbox(
                 data = dresp.json()
             except Exception:
                 return None
-        segments: list[list[tuple[float, float]]] = []
-        _extract_linestrings(data.get("route") or {}, segments)
-        if not segments:
-            return None
-        return _build_cache_record(
-            source=source,
-            source_id=rid,
-            source_label=source_label,
-            name=name,
-            segments=segments,
-            country=country,
-            state=state,
-            region=str(data.get("itinerary") or source_label).strip(),
-            activities=[default_activity],
-            url=f"{base_url}/#route?id={rid}",
-        )
+        def _parse_wm_route() -> dict[str, Any] | None:
+            segments: list[list[tuple[float, float]]] = []
+            _extract_linestrings(data.get("route") or {}, segments)
+            if not segments:
+                return None
+            return _build_cache_record(
+                source=source,
+                source_id=rid,
+                source_label=source_label,
+                name=name,
+                segments=segments,
+                country=country,
+                state=state,
+                region=str(data.get("itinerary") or source_label).strip(),
+                activities=[default_activity],
+                url=f"{base_url}/#route?id={rid}",
+            )
+
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(get_worker_pool(), _parse_wm_route)
 
     fetched = await asyncio.gather(*(_fetch_one(it) for it in chosen))
     return [r for r in fetched if r]
