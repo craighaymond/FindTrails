@@ -6,6 +6,7 @@ from typing import Any
 import gpxpy.gpx
 import httpx
 
+from app.bounded_cache import BoundedTTLCache
 from app.geocoder import reverse_geocode_batch
 from app.gpx_utils import chain_segments, haversine_m
 from app.http_client import get_async_client
@@ -145,7 +146,7 @@ class NPSTrailsAdapter(SourceAdapter):
     )
 
     def __init__(self) -> None:
-        self._cache: dict[str, dict[str, Any]] = {}
+        self._cache: BoundedTTLCache[str, dict[str, Any]] = BoundedTTLCache(maxsize=500, ttl_seconds=3600.0)
 
     async def search(self, query: str, max_results: int = 250) -> list[SearchResult]:
         term = _clean_sql_term(query)
@@ -160,6 +161,8 @@ class NPSTrailsAdapter(SourceAdapter):
             "where": where,
             "outFields": "OBJECTID,TRLNAME,TRLALTNAME,UNITNAME,TRLSURFACE,TRLCLASS,TRLUSE,TRLTYPE,TRLSTATUS",
             "returnGeometry": "true",
+            "maxAllowableOffset": "0.00005",  # ~5 m server-side simplification
+            "geometryPrecision": "6",
             "outSR": "4326",
             "resultRecordCount": str(min(max_results * 3, 1000)),
             "f": "json",
@@ -291,10 +294,10 @@ class NPSTrailsAdapter(SourceAdapter):
             "outSR": "4326",
             "f": "json",
         }
-        async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=25.0) as client:
-            resp = await client.get(_NPS_QUERY_URL, params=params)
-            resp.raise_for_status()
-            feats = resp.json().get("features") or []
+        client = get_async_client()  # shared keep-alive client
+        resp = await client.get(_NPS_QUERY_URL, params=params)
+        resp.raise_for_status()
+        feats = resp.json().get("features") or []
         if not feats:
             raise ValueError(f"NPS trail {item_id} not found.")
         attrs = feats[0].get("attributes") or {}
@@ -313,7 +316,7 @@ class USFSTrailsAdapter(SourceAdapter):
     )
 
     def __init__(self) -> None:
-        self._cache: dict[str, dict[str, Any]] = {}
+        self._cache: BoundedTTLCache[str, dict[str, Any]] = BoundedTTLCache(maxsize=500, ttl_seconds=3600.0)
 
     async def search(self, query: str, max_results: int = 250) -> list[SearchResult]:
         term = _clean_sql_term(query)
@@ -332,6 +335,8 @@ class USFSTrailsAdapter(SourceAdapter):
                 "allowed_terra_use,gis_miles"
             ),
             "returnGeometry": "true",
+            "maxAllowableOffset": "0.00005",  # ~5 m server-side simplification
+            "geometryPrecision": "6",
             "outSR": "4326",
             "resultRecordCount": str(min(max_results * 3, 1000)),
             "f": "json",
@@ -498,10 +503,10 @@ class USFSTrailsAdapter(SourceAdapter):
             "outSR": "4326",
             "f": "json",
         }
-        async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=25.0) as client:
-            resp = await client.get(_USFS_QUERY_URL, params=params)
-            resp.raise_for_status()
-            feats = resp.json().get("features") or []
+        client = get_async_client()  # shared keep-alive client
+        resp = await client.get(_USFS_QUERY_URL, params=params)
+        resp.raise_for_status()
+        feats = resp.json().get("features") or []
         if not feats:
             raise ValueError(f"USFS trail {item_id} not found.")
         attrs = feats[0].get("attributes") or {}
@@ -520,7 +525,7 @@ class USGSTrailsAdapter(SourceAdapter):
     )
 
     def __init__(self) -> None:
-        self._cache: dict[str, dict[str, Any]] = {}
+        self._cache: BoundedTTLCache[str, dict[str, Any]] = BoundedTTLCache(maxsize=500, ttl_seconds=3600.0)
 
     async def search(self, query: str, max_results: int = 250) -> list[SearchResult]:
         term = _clean_sql_term(query)
@@ -532,6 +537,8 @@ class USGSTrailsAdapter(SourceAdapter):
             "where": where,
             "outFields": "objectid,name,namealternate,trailnumber,trailsurface,routetype,pets,ebike,livestock,seasonopen",
             "returnGeometry": "true",
+            "maxAllowableOffset": "0.00005",  # ~5 m server-side simplification
+            "geometryPrecision": "6",
             "outSR": "4326",
             "resultRecordCount": str(min(max_results * 3, 800)),
             "f": "json",
@@ -676,10 +683,10 @@ class USGSTrailsAdapter(SourceAdapter):
             "outSR": "4326",
             "f": "json",
         }
-        async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=25.0) as client:
-            resp = await client.get(_USGS_QUERY_URL, params=params)
-            resp.raise_for_status()
-            feats = resp.json().get("features") or []
+        client = get_async_client()  # shared keep-alive client
+        resp = await client.get(_USGS_QUERY_URL, params=params)
+        resp.raise_for_status()
+        feats = resp.json().get("features") or []
         if not feats:
             raise ValueError(f"USGS trail {item_id} not found.")
         attrs = feats[0].get("attributes") or {}
@@ -698,7 +705,7 @@ class BLMTrailsAdapter(SourceAdapter):
     )
 
     def __init__(self) -> None:
-        self._cache: dict[str, dict[str, Any]] = {}
+        self._cache: BoundedTTLCache[str, dict[str, Any]] = BoundedTTLCache(maxsize=500, ttl_seconds=3600.0)
 
     async def search(self, query: str, max_results: int = 250) -> list[SearchResult]:
         term = _clean_sql_term(query)
@@ -710,6 +717,8 @@ class BLMTrailsAdapter(SourceAdapter):
             "where": where,
             "outFields": "OBJECTID,ROUTE_PRMRY_NM,ADMIN_ST,OBSRVE_SRFCE_TYPE,PLAN_MODE_TRNSPRT,PLAN_ALLOW_MODE_TRNSPRT,PLAN_ASSET_CLASS",
             "returnGeometry": "true",
+            "maxAllowableOffset": "0.00005",  # ~5 m server-side simplification
+            "geometryPrecision": "6",
             "outSR": "4326",
             "resultRecordCount": str(min(max_results * 3, 600)),
             "f": "json",
@@ -830,10 +839,10 @@ class BLMTrailsAdapter(SourceAdapter):
             "outSR": "4326",
             "f": "json",
         }
-        async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=25.0) as client:
-            resp = await client.get(_BLM_QUERY_URL, params=params)
-            resp.raise_for_status()
-            feats = resp.json().get("features") or []
+        client = get_async_client()  # shared keep-alive client
+        resp = await client.get(_BLM_QUERY_URL, params=params)
+        resp.raise_for_status()
+        feats = resp.json().get("features") or []
         if not feats:
             raise ValueError(f"BLM route {item_id} not found.")
         attrs = feats[0].get("attributes") or {}
