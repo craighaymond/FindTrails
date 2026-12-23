@@ -3220,9 +3220,15 @@ function updateExploreScanButton() {
 
 function getVisibleExploreFeatures() {
   const hideSaved = document.getElementById("explore-hide-saved").checked;
+  const q = (document.getElementById("explore-list-filter")?.value || "").trim().toLowerCase();
   return exploreFeatures.filter((f) => {
     const p = f.properties;
     if (hideSaved && p.already_downloaded) return false;
+    if (q) {
+      const nameHit = String(p.name || "").toLowerCase().includes(q);
+      const numHit = `#${_getStableExploreNum(p.cache_key)}`.includes(q);
+      if (!nameHit && !numHit) return false;
+    }
     const mi = Number(p.distance_km || 0) * 0.621371;
     const acts = (Array.isArray(p.activities) ? p.activities : []).map((a) => String(a).toLowerCase());
     if (exploreChip === "hiking" && !acts.some((a) => a.includes("hik") || a.includes("ped"))) return false;
@@ -3365,6 +3371,14 @@ if (_exploreTrailListEl) {
   });
   _exploreTrailListEl.addEventListener("mouseleave", () => {
     setExploreHoverHighlight(null);
+  });
+}
+
+const _exploreListFilterEl = document.getElementById("explore-list-filter");
+if (_exploreListFilterEl) {
+  _exploreListFilterEl.addEventListener("input", () => {
+    setExploreHoverHighlight(null);
+    renderExploreLayer();
   });
 }
 
@@ -3600,7 +3614,7 @@ function renderExploreActiveTiles() {
     if (n <= s || e <= w) continue;
     features.push({
       type: "Feature",
-      properties: { tile_key: ch.tile_key },
+      properties: { tile_key: ch.tile_key, throttled: !!ch._throttled },
       geometry: {
         type: "Polygon",
         coordinates: [[
@@ -3763,14 +3777,28 @@ async function runExploreScan(refresh = false) {
           exploreActiveTiles.set(ch.tile_key, ch);
           renderExploreActiveTiles();
           let res;
+          let wasThrottled = false;
           try {
             res = await api(
               `/api/explore/bbox?south=${ch.south.toFixed(5)}&north=${ch.north.toFixed(5)}&west=${ch.west.toFixed(5)}&east=${ch.east.toFixed(5)}&tile_key=${encodeURIComponent(ch.tile_key)}&refresh=${refresh}`,
               { signal }
             );
+            wasThrottled = Array.isArray(res?.throttled_sources) && res.throttled_sources.length > 0;
           } finally {
-            exploreActiveTiles.delete(ch.tile_key);
-            renderExploreActiveTiles();
+            if (wasThrottled && myToken === exploreScanToken && !signal.aborted) {
+              exploreActiveTiles.set(ch.tile_key, { ...ch, _throttled: true });
+              renderExploreActiveTiles();
+              setTimeout(() => {
+                const cur = exploreActiveTiles.get(ch.tile_key);
+                if (cur && cur._throttled) {
+                  exploreActiveTiles.delete(ch.tile_key);
+                  renderExploreActiveTiles();
+                }
+              }, 1800);
+            } else {
+              exploreActiveTiles.delete(ch.tile_key);
+              renderExploreActiveTiles();
+            }
           }
           if (myToken !== exploreScanToken || signal.aborted) return;
           doneCount++;
@@ -3829,10 +3857,14 @@ async function runExploreScan(refresh = false) {
     if (myToken === exploreScanToken) {
       exploreScanInFlight = false;
       if (exploreAbortController === abortCtrl) exploreAbortController = null;
-      if (exploreActiveTiles.size > 0) {
-        exploreActiveTiles.clear();
-        renderExploreActiveTiles();
+      let removedNonThrottled = false;
+      for (const [k, v] of exploreActiveTiles.entries()) {
+        if (!v._throttled) {
+          exploreActiveTiles.delete(k);
+          removedNonThrottled = true;
+        }
       }
+      if (removedNonThrottled) renderExploreActiveTiles();
       bgTaskEnd("explore");
       updateExploreScanButton();
     }
@@ -4173,8 +4205,8 @@ function ensureExploreMap() {
       type: "fill",
       source: "explore-scan-tiles",
       paint: {
-        "fill-color": "#facc15",
-        "fill-opacity": 0.11,
+        "fill-color": ["case", ["get", "throttled"], "#ef4444", "#facc15"],
+        "fill-opacity": ["case", ["get", "throttled"], 0.16, 0.11],
       },
     });
     exploreMap.addLayer({
@@ -4192,7 +4224,7 @@ function ensureExploreMap() {
       type: "line",
       source: "explore-scan-tiles",
       paint: {
-        "line-color": "#facc15",
+        "line-color": ["case", ["get", "throttled"], "#ef4444", "#facc15"],
         "line-width": 2.4,
         "line-opacity": 0.95,
         "line-dasharray": [2, 2],
@@ -4277,12 +4309,13 @@ function ensureExploreMap() {
     };
     exploreMap.on("mousemove", "explore-lines-main", showExploreHover);
     exploreMap.on("mousemove", "explore-badges-circle", showExploreHover);
+    exploreMap.on("mousemove", "explore-badges-label", showExploreHover);
     exploreMap.on("mouseleave", "explore-lines-main", clearExploreHover);
     exploreMap.on("mouseleave", "explore-badges-circle", clearExploreHover);
+    exploreMap.on("mouseleave", "explore-badges-label", clearExploreHover);
 
-    const openExploreClick = (e) => {
+    const openExploreFeaturePopup = (f, lngLat) => {
       hoverPop.remove();
-      const f = e.features?.[0];
       if (!f) return;
       const p = f.properties;
       const key = p.cache_key;
@@ -4300,7 +4333,7 @@ function ensureExploreMap() {
         ? `<span style="display:inline-block;background:${badgeColor};color:#fff;border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${p._num}</span>`
         : "";
       exploreFocusPopup = new maplibregl.Popup({ maxWidth: "330px" })
-        .setLngLat(e.lngLat)
+        .setLngLat(lngLat)
         .setHTML(
           `
           <div class="popup-title">${badgeHtml}${escapeHtml(p.name)} ${activityIconsHtml(p.activities, p.name)}</div>
@@ -4324,8 +4357,28 @@ function ensureExploreMap() {
         }
       });
     };
-    exploreMap.on("click", "explore-lines-main", openExploreClick);
-    exploreMap.on("click", "explore-badges-circle", openExploreClick);
+
+    // Generous hit-boxes for numbered trail badges (±14px) and trail lines (±8px)
+    exploreMap.on("click", (e) => {
+      if (exploreIsBoxZoom) return;
+      const bPad = 14;
+      const badgeHits = exploreMap.queryRenderedFeatures(
+        [[e.point.x - bPad, e.point.y - bPad], [e.point.x + bPad, e.point.y + bPad]],
+        { layers: ["explore-badges-circle", "explore-badges-label"] }
+      );
+      if (badgeHits.length) {
+        openExploreFeaturePopup(badgeHits[0], e.lngLat);
+        return;
+      }
+      const lPad = 8;
+      const lineHits = exploreMap.queryRenderedFeatures(
+        [[e.point.x - lPad, e.point.y - lPad], [e.point.x + lPad, e.point.y + lPad]],
+        { layers: ["explore-lines-main"] }
+      );
+      if (lineHits.length) {
+        openExploreFeaturePopup(lineHits[0], e.lngLat);
+      }
+    });
 
     exploreMap.on("moveend", () => {
       updateExploreScanButton();

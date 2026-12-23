@@ -6,7 +6,7 @@
   <title>FindTrails</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=1.0.6" />
+  <link rel="stylesheet" href="/static/styles.css?v=1.0.7" />
 </head>
 <body>
   <header class="topbar">
@@ -330,6 +330,9 @@
             <span class="small" style="font-weight:600;color:var(--text);">Trails in View <span class="muted" id="explore-list-count">(0)</span></span>
             <button class="btn btn-sm btn-ghost" id="btn-explore-sidebar-close" type="button" title="Hide trail list" style="padding:2px 6px;">◀</button>
           </div>
+          <div class="explore-sidebar-search">
+            <input type="search" id="explore-list-filter" placeholder="Filter trails by name..." autocomplete="off" />
+          </div>
           <div id="explore-trail-list" class="explore-trail-list">
             <div class="empty-state small">Zoom into any area to auto-discover trails here.</div>
           </div>
@@ -526,7 +529,7 @@
             <div class="settings-actions">
               <button class="btn btn-primary" id="btn-save-settings" type="button">Save Settings</button>
               <button class="btn" id="btn-rescan" type="button">Rescan Library Folder</button>
-              <button class="btn" id="btn-check-update" type="button">⬆ Check for Updates (<span id="app-version-label">v1.0.6</span>)</button>
+              <button class="btn" id="btn-check-update" type="button">⬆ Check for Updates (<span id="app-version-label">v1.0.7</span>)</button>
               <button class="btn btn-danger" id="btn-clear-cache" type="button" title="Clear all cached Explore trails (does not delete your saved My Trails GPX files)">Clear Cached Trails (<span id="cache-count">0</span>)</button>
             </div>
           </div>
@@ -867,7 +870,7 @@
     </div>
   </div>
 
-  <div id="version-corner-badge" class="version-corner-badge">FindTrails v1.0.6</div>
+  <div id="version-corner-badge" class="version-corner-badge">FindTrails v1.0.7</div>
 
   <!-- MAP RIGHT-CLICK CONTEXT MENU -->
   <div id="map-context-menu" class="map-context-menu hidden" role="menu">
@@ -892,6 +895,6 @@
   </div>
 
   <script src="https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.js"></script>
-  <script src="/static/app.js?v=1.0.6"></script>
+  <script src="/static/app.js?v=1.0.7"></script>
 </body>
 </html>

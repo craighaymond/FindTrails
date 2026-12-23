@@ -499,6 +499,88 @@ def _parse_arcgis_features(
     return records
 
 
+async def _fetch_arcgis_features_adaptive(
+    client: httpx.AsyncClient,
+    url: str,
+    prefix: str,
+    out_fields: str,
+    where: str,
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    sem: asyncio.Semaphore,
+    depth: int = 0,
+) -> list[dict[str, Any]]:
+    """
+    Query an ArcGIS FeatureServer/MapServer bbox; if the server reports
+    exceededTransferLimit (dense trail hub > 350 records), auto-split 2x2.
+    """
+    params = {
+        "where": where,
+        "geometry": f"{west:.5f},{south:.5f},{east:.5f},{north:.5f}",
+        "geometryType": "esriGeometryEnvelope",
+        "inSR": "4326",
+        "spatialRel": "esriSpatialRelIntersects",
+        "outFields": out_fields,
+        "returnGeometry": "true",
+        "outSR": "4326",
+        "resultRecordCount": "350",
+        "f": "json",
+    }
+    _check_host_cooldown(prefix)
+    async with sem:
+        resp = await client.get(url, params=params)
+        if resp.status_code in (429, 403, 503):
+            _record_host_throttle(prefix, resp.status_code, resp.headers.get("Retry-After"))
+            raise _SourceThrottledError(prefix, resp.status_code)
+        resp.raise_for_status()
+        payload = resp.json()
+
+    features = payload.get("features") or []
+    if (
+        not payload.get("exceededTransferLimit")
+        or depth >= 2
+        or (north - south < 0.015 and east - west < 0.015)
+    ):
+        return features
+
+    mid_lat = (south + north) / 2.0
+    mid_lon = (west + east) / 2.0
+    quads = [
+        (south, mid_lat, west, mid_lon),
+        (south, mid_lat, mid_lon, east),
+        (mid_lat, north, west, mid_lon),
+        (mid_lat, north, mid_lon, east),
+    ]
+    sub_results = await asyncio.gather(
+        *(
+            _fetch_arcgis_features_adaptive(
+                client, url, prefix, out_fields, where, s, n, w, e, sem, depth + 1
+            )
+            for s, n, w, e in quads
+        ),
+        return_exceptions=True,
+    )
+    merged: list[dict[str, Any]] = []
+    seen_oids: set[str] = set()
+    for res in sub_results:
+        if isinstance(res, _SourceThrottledError):
+            raise res
+        if not isinstance(res, list):
+            continue
+        for feat in res:
+            attrs = feat.get("attributes") or {}
+            oid = attrs.get("objectid") or attrs.get("OBJECTID")
+            oid_key = str(oid) if oid is not None else ""
+            if oid_key:
+                if oid_key in seen_oids:
+                    continue
+                seen_oids.add(oid_key)
+            merged.append(feat)
+    return merged or features
+
+
 async def _scan_arcgis_bbox(
     client: httpx.AsyncClient,
     url: str,
@@ -514,27 +596,11 @@ async def _scan_arcgis_bbox(
     country: str,
     state: str,
 ) -> list[dict[str, Any]]:
-    params = {
-        "where": where,
-        "geometry": f"{west:.5f},{south:.5f},{east:.5f},{north:.5f}",
-        "geometryType": "esriGeometryEnvelope",
-        "inSR": "4326",
-        "spatialRel": "esriSpatialRelIntersects",
-        "outFields": out_fields,
-        "returnGeometry": "true",
-        "outSR": "4326",
-        "resultRecordCount": "350",
-        "f": "json",
-    }
     _check_host_cooldown(prefix)
     sem = _get_host_semaphore(prefix)
-    async with sem:
-        resp = await client.get(url, params=params)
-        if resp.status_code in (429, 403, 503):
-            _record_host_throttle(prefix, resp.status_code, resp.headers.get("Retry-After"))
-            raise _SourceThrottledError(prefix, resp.status_code)
-        resp.raise_for_status()
-        features = resp.json().get("features") or []
+    features = await _fetch_arcgis_features_adaptive(
+        client, url, prefix, out_fields, where, south, north, west, east, sem
+    )
     if not features:
         return []
     loop = asyncio.get_running_loop()

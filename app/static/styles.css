@@ -1794,6 +1794,26 @@ input:focus, select:focus {
   border-bottom: 1px solid rgba(42, 54, 66, 0.7);
 }
 
+.explore-sidebar-search {
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(42, 54, 66, 0.55);
+}
+
+.explore-sidebar-search input {
+  width: 100%;
+  padding: 5px 8px;
+  font-size: 12px;
+  background: rgba(11, 17, 22, 0.85);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  outline: none;
+}
+
+.explore-sidebar-search input:focus {
+  border-color: #22c55e;
+}
+
 .explore-trail-list {
   flex: 1;
   overflow-y: auto;
