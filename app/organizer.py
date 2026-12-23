@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import json
+import math
 from pathlib import Path
 import threading
 from typing import Any
@@ -43,6 +45,96 @@ class IngestResult:
         }
 
 
+# Interior-shape thresholds for spatial dedup. Endpoints alone swallowed
+# distinct trails sharing a trailhead (west loop vs east loop, loop vs
+# out-and-back, short trails at one trailhead). Bias: when in doubt import
+# as new — a duplicate in the library is recoverable, a silently swallowed
+# trail is not.
+_DEDUP_INTERIOR_TOLERANCE_M = 75.0
+_DEDUP_INTERIOR_COVERAGE = 0.85
+
+
+def _candidate_sample_points(cand: dict[str, Any]) -> list[tuple[float, float]]:
+    """Sampled (lat, lon) points from a candidate's stored GeoJSON."""
+    raw = cand.get("geojson")
+    if not raw:
+        return []
+    try:
+        geom = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        return []
+    lines: list[list[Any]] = []
+    if isinstance(geom, dict):
+        if geom.get("type") == "LineString":
+            lines = [geom.get("coordinates") or []]
+        elif geom.get("type") == "MultiLineString":
+            lines = geom.get("coordinates") or []
+    pts: list[tuple[float, float]] = []
+    for line in lines:
+        for c in line:
+            if isinstance(c, (list, tuple)) and len(c) >= 2:
+                pts.append((float(c[1]), float(c[0])))
+    if len(pts) <= 25:
+        return pts
+    step = (len(pts) - 1) / 24.0
+    sampled = [pts[round(i * step)] for i in range(25)]
+    return sampled
+
+
+def _point_to_polyline_m(
+    lat: float, lon: float, polyline: list[tuple[float, float]]
+) -> float:
+    """Distance from a point to the nearest polyline vertex/segment (local approx)."""
+    if not polyline:
+        return float("inf")
+    # Local equirectangular projection around the query point; accurate
+    # enough at dedup tolerances (< a few hundred metres).
+    kx = 111320.0 * math.cos(math.radians(lat))
+    ky = 110540.0
+
+    def xy(p: tuple[float, float]) -> tuple[float, float]:
+        dlon = (p[1] - lon + 540.0) % 360.0 - 180.0
+        return (dlon * kx, (p[0] - lat) * ky)
+
+    best = float("inf")
+    prev = xy(polyline[0])
+    best = min(best, math.hypot(*prev))
+    for pt in polyline[1:]:
+        cur = xy(pt)
+        dx, dy = cur[0] - prev[0], cur[1] - prev[1]
+        seg_len2 = dx * dx + dy * dy
+        if seg_len2 == 0:
+            dist = math.hypot(*cur)
+        else:
+            t = max(0.0, min(1.0, -(prev[0] * dx + prev[1] * dy) / seg_len2))
+            dist = math.hypot(prev[0] + t * dx, prev[1] + t * dy)
+        best = min(best, dist)
+        prev = cur
+    return best
+
+
+def _interior_matches(
+    sample_points: list[tuple[float, float]],
+    cand: dict[str, Any],
+) -> bool:
+    """True when the two routes trace the same path, not just endpoints."""
+    cand_pts = _candidate_sample_points(cand)
+    if len(sample_points) < 3 or len(cand_pts) < 3:
+        # Too little geometry to judge shape: bias toward importing.
+        return False
+    tol = _DEDUP_INTERIOR_TOLERANCE_M
+    covered_new = sum(
+        1 for lat, lon in sample_points if _point_to_polyline_m(lat, lon, cand_pts) <= tol
+    )
+    covered_cand = sum(
+        1 for lat, lon in cand_pts if _point_to_polyline_m(lat, lon, sample_points) <= tol
+    )
+    return (
+        covered_new / len(sample_points) >= _DEDUP_INTERIOR_COVERAGE
+        and covered_cand / len(cand_pts) >= _DEDUP_INTERIOR_COVERAGE
+    )
+
+
 def _find_spatial_duplicate(
     start_lat: float,
     start_lon: float,
@@ -50,6 +142,7 @@ def _find_spatial_duplicate(
     end_lon: float,
     distance_km: float,
     settings: AppSettings,
+    sample_points: list[tuple[float, float]] | None = None,
 ) -> dict[str, Any] | None:
     candidates = get_spatial_candidates(start_lat, start_lon, margin_deg=0.05)
     max_dist_m = settings.spatial_dedup_distance_m
@@ -57,22 +150,27 @@ def _find_spatial_duplicate(
 
     for cand in candidates:
         cand_km = float(cand["distance_km"] or 0.0)
-        if distance_km > 0.2 and cand_km > 0.2:
-            diff_ratio = abs(distance_km - cand_km) / max(distance_km, cand_km)
-            if diff_ratio > len_tol:
+        # Length check always applies (previously skipped under 0.2 km,
+        # which swallowed distinct short trails at one trailhead). A small
+        # absolute allowance keeps GPS jitter on tiny trails from mattering.
+        if distance_km > 0 and cand_km > 0:
+            diff_km = abs(distance_km - cand_km)
+            diff_ratio = diff_km / max(distance_km, cand_km)
+            if diff_ratio > len_tol and diff_km > 0.05:
                 continue
 
-        # Check forward direction (start->start and end->end)
-        d_ss = haversine_m(start_lat, start_lon, cand["start_lat"], cand["start_lon"])
-        d_ee = haversine_m(end_lat, end_lon, cand["end_lat"], cand["end_lon"])
-        if d_ss <= max_dist_m and d_ee <= max_dist_m:
-            return cand
-
-        # Check reversed direction (start->end and end->start)
-        d_se = haversine_m(start_lat, start_lon, cand["end_lat"], cand["end_lon"])
-        d_es = haversine_m(end_lat, end_lon, cand["start_lat"], cand["start_lon"])
-        if d_se <= max_dist_m and d_es <= max_dist_m:
-            return cand
+        endpoints_match = (
+            haversine_m(start_lat, start_lon, cand["start_lat"], cand["start_lon"]) <= max_dist_m
+            and haversine_m(end_lat, end_lon, cand["end_lat"], cand["end_lon"]) <= max_dist_m
+        ) or (
+            haversine_m(start_lat, start_lon, cand["end_lat"], cand["end_lon"]) <= max_dist_m
+            and haversine_m(end_lat, end_lon, cand["start_lat"], cand["start_lon"]) <= max_dist_m
+        )
+        if not endpoints_match:
+            continue
+        if sample_points and not _interior_matches(sample_points, cand):
+            continue
+        return cand
 
     return None
 
@@ -126,6 +224,7 @@ def ingest_gpx_bytes(
             parsed.end_lon,
             parsed.distance_km,
             cfg,
+            sample_points=parsed.sample_points,
         )
         if existing_spatial:
             return IngestResult(
@@ -160,6 +259,27 @@ def ingest_gpx_bytes(
                 message=f"Exact duplicate of '{existing_exact['name']}'",
                 duplicate_of=existing_exact,
             )
+        # Spatial re-check inside the lock: two concurrent near-identical
+        # imports previously both passed the unlocked check.
+        if not allow_spatial_duplicate:
+            existing_spatial = _find_spatial_duplicate(
+                parsed.start_lat,
+                parsed.start_lon,
+                parsed.end_lat,
+                parsed.end_lon,
+                parsed.distance_km,
+                cfg,
+                sample_points=parsed.sample_points,
+            )
+            if existing_spatial:
+                return IngestResult(
+                    status="duplicate_spatial",
+                    message=(
+                        f"Route matches existing trail '{existing_spatial['name']}' "
+                        f"({existing_spatial['country']}/{existing_spatial['state']})"
+                    ),
+                    duplicate_of=existing_spatial,
+                )
 
         target_dir = Path(cfg.trails_dir) / country / state
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -194,7 +314,15 @@ def ingest_gpx_bytes(
             "point_count": parsed.point_count,
             "geojson": parsed.geojson_str,
         }
-        saved = insert_trail(record)
+        try:
+            saved = insert_trail(record)
+        except Exception:
+            # Don't leave an orphan file that a later scan would resurrect.
+            try:
+                target_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+            raise
     try:
         from app.gpx_health import gpx_health_checker
 
@@ -303,17 +431,40 @@ def scan_library_folder(settings: AppSettings | None = None) -> dict[str, int]:
     return counts
 
 
+class DeleteTrailError(RuntimeError):
+    """Delete could not be completed consistently; nothing was pretended."""
+
+
 def delete_trail(trail_id: int, delete_file: bool = True) -> bool:
+    """Delete a trail. Returns False only when the trail doesn't exist.
+
+    With delete_file=True the file is removed (and verified gone) BEFORE
+    the DB row, so a failure leaves both intact and raises DeleteTrailError
+    instead of reporting success while the file resurrects on next scan.
+    With delete_file=False the file is intentionally kept (explicit
+    keep-file option) and only the library record is removed.
+    """
+    trail = get_trail_by_id(trail_id, include_geojson=False)
+    if not trail:
+        return False
+    if delete_file:
+        path = Path(trail["file_path"])
+        if path.exists() or path.is_symlink():
+            try:
+                path.unlink()
+            except Exception as exc:
+                raise DeleteTrailError(
+                    f"Could not delete the trail file {path}: {exc}. "
+                    "The trail was NOT deleted."
+                ) from exc
+            if path.exists():
+                raise DeleteTrailError(
+                    f"Trail file {path} still exists after delete attempt. "
+                    "The trail was NOT deleted."
+                )
     removed = delete_trail_record(trail_id)
     if not removed:
         return False
-    if delete_file:
-        path = Path(removed["file_path"])
-        try:
-            if path.exists():
-                path.unlink()
-        except Exception:
-            pass
     return True
 
 
