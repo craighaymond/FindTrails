@@ -3027,15 +3027,21 @@ function updateExploreScanButton() {
   const info = exploreBboxInfo();
   const scanBtn = document.getElementById("btn-explore-scan");
   const refBtn = document.getElementById("btn-explore-refresh");
+  const notice = document.getElementById("explore-zoom-notice");
   if (!info) return;
   if (info.ok) {
     scanBtn.disabled = false;
     refBtn.disabled = false;
     scanBtn.textContent = "🔍 Explore This Area";
+    if (notice) notice.classList.add("hidden");
   } else {
     scanBtn.disabled = true;
     refBtn.disabled = true;
     scanBtn.textContent = "Zoom in closer to explore";
+    if (notice) {
+      notice.textContent = `🔍 Zoomed out too far to fetch trails — zoom in closer (zoom ${info.zoom.toFixed(1)} / 9.5+)`;
+      notice.classList.remove("hidden");
+    }
   }
 }
 
