@@ -3109,7 +3109,7 @@ function updateExploreScanButton() {
     refBtn.disabled = true;
     scanBtn.textContent = "Zoom in closer to explore";
     if (notice) {
-      notice.textContent = `🔍 Zoomed out too far to fetch trails — zoom in closer (zoom ${info.zoom.toFixed(1)} / 9.5+)`;
+      notice.textContent = "🔍 Zoomed out too far to fetch trails";
       notice.classList.remove("hidden");
     }
   }
