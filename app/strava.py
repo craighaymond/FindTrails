@@ -179,10 +179,11 @@ async def list_strava_items(settings: AppSettings, per_page: int = 60) -> list[d
         if not aid:
             continue
         ts_str = str(act.get("start_date_local") or act.get("start_date") or "")
+        utc_str = str(act.get("start_date") or "")
         mtime = 0.0
-        if ts_str:
+        if utc_str:
             try:
-                mtime = datetime.fromisoformat(ts_str.replace("Z", "+00:00")).timestamp()
+                mtime = datetime.fromisoformat(utc_str.replace("Z", "+00:00")).timestamp()
             except Exception:
                 mtime = 0.0
         sport = str(act.get("sport_type") or act.get("type") or "Activity")
