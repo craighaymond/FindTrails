@@ -157,3 +157,12 @@ then run the tests and a map smoke test.
 ## Disclaimer
 
 Trail routes, distances, elevations, and access information come from third-party public sources and are **not guaranteed** to be accurate, current, or safe. Always verify official park/forest conditions, carry backup navigation, and recreate at your own risk.
+
+---
+
+<p align="center">
+  <a href="https://muse.ai"><img src="docs/images/muse-logo.svg" alt="Muse" height="48"></a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://gemini.google.com"><img src="docs/images/gemini-logo.svg" alt="Google Gemini" height="48"></a>
+</p>
+<p align="center"><sub>Built with Muse and Gemini. Muse and Gemini logos are trademarks of their respective owners; no endorsement implied.</sub></p>
