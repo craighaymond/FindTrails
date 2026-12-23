@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="FindTrails golden tests" xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata>
+    <name>Golden Trail</name>
+    <time>2026-01-02T03:04:05Z</time>
+  </metadata>
+  <trk>
+    <name>Golden Trail</name>
+    <trkseg>
+      <trkpt lat="33.400000" lon="-111.900000"><ele>300.0</ele></trkpt>
+      <trkpt lat="33.401000" lon="-111.900000"><ele>310.0</ele></trkpt>
+      <trkpt lat="33.402000" lon="-111.899000"><ele>320.0</ele></trkpt>
+      <trkpt lat="33.403000" lon="-111.899000"><ele>340.0</ele></trkpt>
+    </trkseg>
+  </trk>
+</gpx>
