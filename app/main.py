@@ -12,7 +12,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 from app.bounded_cache import BoundedTTLCache
 from app.config import AppSettings, BUNDLE_ROOT, DATA_DIR, IS_FROZEN, load_settings, save_settings
@@ -36,7 +36,13 @@ from app.geocoder import warm_up_geocoder
 from app.geometry import simplify_geojson, tolerance_for_zoom
 from app.gpx_health import autofix_trail_gpx, gpx_health_checker
 from app.http_client import close_http_clients
-from app.organizer import delete_trail, enrich_library_trails, ingest_gpx_bytes, scan_library_folder
+from app.organizer import (
+    DeleteTrailError,
+    delete_trail,
+    enrich_library_trails,
+    ingest_gpx_bytes,
+    scan_library_folder,
+)
 from app.security import (
     TOKEN_COOKIE,
     host_is_allowed,
@@ -125,16 +131,33 @@ class TrailMetaRequest(BaseModel):
 
 
 class EditPoint(BaseModel):
-    lat: float
-    lon: float
+    lat: float = Field(ge=-90.0, le=90.0)
+    lon: float = Field(ge=-180.0, le=180.0)
     ele: float | None = None
+    time: str | None = None
+
+    @field_validator("lat", "lon", "ele", mode="after")
+    @classmethod
+    def _finite(cls, v: float | None) -> float | None:
+        import math
+
+        if v is not None and not math.isfinite(v):
+            raise ValueError("coordinate/elevation must be a finite number")
+        return v
 
 
 class EditWaypoint(BaseModel):
-    lat: float
-    lon: float
+    lat: float = Field(ge=-90.0, le=90.0)
+    lon: float = Field(ge=-180.0, le=180.0)
     name: str = "Waypoint"
     sym: str = ""
+
+
+# Save-edit payload caps: generous for real trails, bounded against abuse.
+MAX_EDIT_SEGMENTS = 200
+MAX_EDIT_POINTS_PER_SEGMENT = 50_000
+MAX_EDIT_TOTAL_POINTS = 200_000
+MAX_EDIT_WAYPOINTS = 1_000
 
 
 class SaveEditedTrailRequest(BaseModel):
@@ -750,13 +773,20 @@ def api_get_editable_trail(trail_id: int) -> dict[str, Any]:
 
     segments: list[list[dict[str, Any]]] = []
     segment_origins: list[str] = []
+    original_point_count = 0
+    downsampled = False
     for trk in gpx.tracks:
         for seg in trk.segments:
             if len(seg.points) < 2:
                 continue
+            original_point_count += len(seg.points)
             pts = seg.points
-            # Keep editable vertex count responsive (max ~120 vertices per segment)
+            # Keep editable vertex count responsive (max ~120 vertices per
+            # segment). This simplification is disclosed to the user via
+            # downsampled/original_point_count — saving an edit writes the
+            # simplified geometry as a NEW trail; the original is untouched.
             if len(pts) > 120:
+                downsampled = True
                 step = (len(pts) - 1) / 119.0
                 pts = [pts[round(i * step)] for i in range(119)] + [pts[-1]]
             segments.append(
@@ -765,6 +795,7 @@ def api_get_editable_trail(trail_id: int) -> dict[str, Any]:
                         "lat": round(p.latitude, 6),
                         "lon": round(p.longitude, 6),
                         "ele": round(p.elevation, 1) if p.elevation is not None else None,
+                        "time": p.time.isoformat() if p.time is not None else None,
                     }
                     for p in pts
                 ]
@@ -780,12 +811,14 @@ def api_get_editable_trail(trail_id: int) -> dict[str, Any]:
     if not segments:
         for rte in gpx.routes:
             if len(rte.points) >= 2:
+                original_point_count += len(rte.points)
                 segments.append(
                     [
                         {
                             "lat": round(p.latitude, 6),
                             "lon": round(p.longitude, 6),
                             "ele": round(p.elevation, 1) if p.elevation is not None else None,
+                            "time": p.time.isoformat() if p.time is not None else None,
                         }
                         for p in rte.points
                     ]
@@ -812,6 +845,15 @@ def api_get_editable_trail(trail_id: int) -> dict[str, Any]:
         "segments": segments,
         "segment_origins": segment_origins,
         "waypoints": waypoints,
+        "downsampled": downsampled,
+        "original_point_count": original_point_count,
+        "editable_point_count": sum(len(seg) for seg in segments),
+        "downsample_notice": (
+            f"Editor simplified {original_point_count} points to "
+            f"{sum(len(seg) for seg in segments)} vertices for responsiveness. "
+            "Saving writes the simplified geometry as a new trail; the original file is unchanged."
+            if downsampled else ""
+        ),
     }
 
 
@@ -837,6 +879,35 @@ async def api_save_edited_trail(trail_id: int, req: SaveEditedTrailRequest) -> d
             detail="Cannot save under the same filename as the original downloaded trail. Please choose a different name.",
         )
 
+    if len(req.segments) > MAX_EDIT_SEGMENTS:
+        raise HTTPException(status_code=413, detail=f"Too many segments (limit {MAX_EDIT_SEGMENTS}).")
+    if len(req.waypoints) > MAX_EDIT_WAYPOINTS:
+        raise HTTPException(status_code=413, detail=f"Too many waypoints (limit {MAX_EDIT_WAYPOINTS}).")
+    total_points = sum(len(seg) for seg in req.segments)
+    if total_points > MAX_EDIT_TOTAL_POINTS or any(
+        len(seg) > MAX_EDIT_POINTS_PER_SEGMENT for seg in req.segments
+    ):
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"Edited trail has too many points ({total_points}); limits are "
+                f"{MAX_EDIT_POINTS_PER_SEGMENT} per segment / {MAX_EDIT_TOTAL_POINTS} total."
+            ),
+        )
+    from app.gpx_utils import validate_coordinate
+
+    for seg_idx, seg in enumerate(req.segments):
+        for pt_idx, pt in enumerate(seg):
+            try:
+                validate_coordinate(pt.lat, pt.lon, f"segment {seg_idx} point {pt_idx}")
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+    for wp_idx, wp in enumerate(req.waypoints):
+        try:
+            validate_coordinate(wp.lat, wp.lon, f"waypoint {wp_idx}")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     valid_pairs = [
         (seg, req.segment_origins[idx] if idx < len(req.segment_origins) else "original")
         for idx, seg in enumerate(req.segments)
@@ -860,11 +931,17 @@ async def api_save_edited_trail(trail_id: int, req: SaveEditedTrailRequest) -> d
         ext_el.text = origin
         gseg.extensions.append(ext_el)
         for pt in seg:
+            when = None
+            if pt.time:
+                from app.formats import _parse_time
+
+                when = _parse_time(pt.time)
             gseg.points.append(
                 gpxpy.gpx.GPXTrackPoint(
                     latitude=float(pt.lat),
                     longitude=float(pt.lon),
                     elevation=float(pt.ele) if pt.ele is not None else None,
+                    time=when,
                 )
             )
         track.segments.append(gseg)
@@ -914,7 +991,7 @@ def api_download_trail(
     trail_id: int,
     fmt: str | None = Query(default=None),
 ) -> Response:
-    from app.formats import export_gpx_as_geojson, export_gpx_as_kml
+    from app.formats import export_gpx_as_geojson, export_gpx_as_kml, export_warnings
 
     trail = get_trail_by_id(trail_id, include_geojson=False)
     if not trail:
@@ -926,19 +1003,22 @@ def api_download_trail(
     chosen = (fmt or load_settings().preferred_export_format or "gpx").lower().strip()
     stem = Path(trail["filename"]).stem
 
-    if chosen == "kml":
-        kml_bytes = export_gpx_as_kml(path.read_bytes(), trail["name"])
+    if chosen in ("kml", "geojson"):
+        raw = path.read_bytes()
+        warnings = export_warnings(raw, chosen)
+        headers = {"Content-Disposition": f'attachment; filename="{stem}.{chosen}"'}
+        if warnings:
+            headers["X-FindTrails-Export-Warnings"] = "; ".join(warnings)
+        if chosen == "kml":
+            return Response(
+                content=export_gpx_as_kml(raw, trail["name"]),
+                media_type="application/vnd.google-earth.kml+xml",
+                headers=headers,
+            )
         return Response(
-            content=kml_bytes,
-            media_type="application/vnd.google-earth.kml+xml",
-            headers={"Content-Disposition": f'attachment; filename="{stem}.kml"'},
-        )
-    if chosen == "geojson":
-        gj_bytes = export_gpx_as_geojson(path.read_bytes(), trail["name"])
-        return Response(
-            content=gj_bytes,
+            content=export_gpx_as_geojson(raw, trail["name"]),
             media_type="application/geo+json",
-            headers={"Content-Disposition": f'attachment; filename="{stem}.geojson"'},
+            headers=headers,
         )
 
     return FileResponse(
@@ -969,10 +1049,13 @@ def api_reveal_trail(trail_id: int) -> dict[str, str]:
 
 @app.delete("/api/trails/{trail_id}")
 def api_delete_trail(trail_id: int, delete_file: bool = Query(default=True)) -> dict[str, Any]:
-    ok = delete_trail(trail_id, delete_file=delete_file)
+    try:
+        ok = delete_trail(trail_id, delete_file=delete_file)
+    except DeleteTrailError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not ok:
         raise HTTPException(status_code=404, detail="Trail not found")
-    return {"deleted": True, "id": trail_id}
+    return {"deleted": True, "id": trail_id, "file_deleted": delete_file}
 
 
 @app.get("/api/devices")
@@ -993,6 +1076,51 @@ def _norm_sync_name(name: str) -> str:
     s = Path(name or "").stem.lower()
     s = re.sub(r"[^a-z0-9]+", " ", s).strip()
     return s
+
+
+def _trail_identity_key(
+    start_lat: float, start_lon: float, end_lat: float, end_lon: float,
+    distance_km: float,
+) -> tuple:
+    """Geometry identity for device sync matching (name is never identity).
+
+    Start/end rounded to ~1 m (4 dp ≈ 11 m grid, jitter-tolerant) plus
+    distance to 10 m. Direction-insensitive: a course recorded either way
+    is the same trail.
+    """
+    a = (round(float(start_lat), 4), round(float(start_lon), 4))
+    b = (round(float(end_lat), 4), round(float(end_lon), 4))
+    ends = tuple(sorted([a, b]))
+    return (ends, round(float(distance_km or 0.0), 2))
+
+
+def _device_trail_identity(dt: dict[str, Any]) -> tuple | None:
+    """Parse a device trail file for its geometry identity, or None.
+
+    MTP files are not downloaded just to identify them; unparseable or
+    oversized files return None and fall back to ambiguous handling.
+    """
+    fp = str(dt.get("file_path") or "")
+    if not fp or fp.startswith("mtp::"):
+        return None
+    try:
+        from app.formats import convert_any_to_gpx
+        from app.gpx_utils import parse_gpx_bytes
+
+        raw, orig_name = read_device_file_bytes(fp)
+        if Path(orig_name).suffix.lower() == ".fit":
+            gpx_bytes, _ = fit_bytes_to_gpx(raw, fallback_name=orig_name)
+        elif Path(orig_name).suffix.lower() == ".gpx":
+            gpx_bytes = raw
+        else:
+            gpx_bytes, _ = convert_any_to_gpx(raw, orig_name)
+        parsed = parse_gpx_bytes(gpx_bytes, fallback_name=orig_name)
+        return _trail_identity_key(
+            parsed.start_lat, parsed.start_lon, parsed.end_lat, parsed.end_lon,
+            parsed.distance_km,
+        )
+    except Exception:
+        return None
 
 
 def _is_activity_folder_name(folder: str) -> bool:
@@ -1036,13 +1164,21 @@ def api_device_sync_plan(
 
     local_trails = list_trails(include_geojson=False)
 
-    # Index what's already in the local library by source_id, filename stem, and normalized name
-    local_source_ids: set[str] = set()
+    # Identity is geometry (start/end/distance), never name alone: two
+    # different trails can share a name, and the same trail can be renamed.
+    # Name matches without geometry matches are surfaced as ambiguous.
+    local_identities: set[tuple] = set()
     local_norm_names: set[str] = set()
     for lt in local_trails:
-        sid = str(lt.get("source_id") or "").strip().lower()
-        if sid:
-            local_source_ids.add(sid)
+        try:
+            local_identities.add(
+                _trail_identity_key(
+                    lt["start_lat"], lt["start_lon"], lt["end_lat"], lt["end_lon"],
+                    lt.get("distance_km") or 0.0,
+                )
+            )
+        except Exception:
+            pass
         nm = _norm_sync_name(lt.get("name") or "")
         if nm:
             local_norm_names.add(nm)
@@ -1052,9 +1188,10 @@ def api_device_sync_plan(
             if fn:
                 local_norm_names.add(fn)
 
-    # Index what's already on the device (normalized names & filenames)
+    device_identities: set[tuple] = set()
     device_norm_names: set[str] = set()
     to_import: list[dict[str, Any]] = []
+    ambiguous: list[dict[str, Any]] = []
     already_synced = 0
 
     for dt in dev_trails:
@@ -1064,51 +1201,74 @@ def api_device_sync_plan(
         dname = str(dt.get("name") or fname)
         norm_fn = _norm_sync_name(fname)
         norm_dn = _norm_sync_name(dname)
+        identity = None if (is_act and not include_activities) else _device_trail_identity(dt)
         if not is_act:
             if norm_fn:
                 device_norm_names.add(norm_fn)
             if norm_dn:
                 device_norm_names.add(norm_dn)
+            if identity is not None:
+                device_identities.add(identity)
 
         if is_act and not include_activities:
             continue
 
-        already_local = (
-            fname.lower() in local_source_ids
-            or (norm_fn and norm_fn in local_norm_names)
-            or (norm_dn and norm_dn in local_norm_names)
-        )
-        if already_local:
+        if identity is not None and identity in local_identities:
             already_synced += 1
-        else:
-            to_import.append(
-                {
-                    "file_path": dt.get("file_path"),
-                    "name": dname,
-                    "filename": fname,
-                    "folder": folder,
-                }
+            continue
+        name_matches = (norm_fn and norm_fn in local_norm_names) or (
+            norm_dn and norm_dn in local_norm_names
+        )
+        item = {
+            "file_path": dt.get("file_path"),
+            "name": dname,
+            "filename": fname,
+            "folder": folder,
+        }
+        if name_matches:
+            # Same name, different (or unverifiable) geometry: do not guess.
+            # Offered for import flagged ambiguous; ingest dedup decides.
+            item["ambiguous"] = True
+            item["ambiguous_reason"] = (
+                "A library trail has this name but the geometry differs or "
+                "could not be verified; importing will let dedup decide."
+                if identity is not None
+                else "A library trail has this name but this device file "
+                "could not be parsed to verify geometry."
             )
+            ambiguous.append(item)
+        to_import.append(item)
 
     # Local trails that aren't on the device yet (skip recorded activities so Courses stay clean)
     to_push: list[dict[str, Any]] = []
     for lt in local_trails:
         src = str(lt.get("source") or "").lower()
-        # Skip recorded workout logs when pushing Courses to watch
         if src == "strava_activity":
             continue
         fp = Path(lt.get("file_path") or "")
         if not fp.exists():
             continue
+        try:
+            identity = _trail_identity_key(
+                lt["start_lat"], lt["start_lon"], lt["end_lat"], lt["end_lon"],
+                lt.get("distance_km") or 0.0,
+            )
+        except Exception:
+            identity = None
+        if identity is not None and identity in device_identities:
+            continue
         nm = _norm_sync_name(lt.get("name") or "")
         fn = _norm_sync_name(fp.name)
-        if (nm and nm in device_norm_names) or (fn and fn in device_norm_names):
-            continue
+        name_on_device = (nm and nm in device_norm_names) or (fn and fn in device_norm_names)
         to_push.append(
             {
                 "id": lt["id"],
                 "name": lt.get("name") or fp.stem,
                 "filename": fp.name,
+                # Same name on device but different geometry: pushing is
+                # still offered (device copy gets a .bak, never silent
+                # overwrite), flagged so the UI can warn.
+                "ambiguous": bool(name_on_device),
             }
         )
 
@@ -1119,6 +1279,7 @@ def api_device_sync_plan(
         "usb_devices": usb_devices,
         "to_import": to_import,
         "to_push": to_push,
+        "ambiguous": ambiguous,
         "already_synced": already_synced,
     }
 
@@ -1134,12 +1295,9 @@ async def api_import_device_trails(req: DeviceImportRequest) -> dict[str, Any]:
     loop = asyncio.get_running_loop()
     pool = get_worker_pool()
 
-    # Pre-index existing device source_ids so re-importing the same file is skipped immediately
-    existing_dev_source_ids = {
-        str(t.get("source_id") or "").strip().lower()
-        for t in list_trails(include_geojson=False)
-        if str(t.get("source") or "").lower().startswith("device:") and t.get("source_id")
-    }
+    # No filename-only pre-skip: a different course with the same filename
+    # (or same file on another device) must not be swallowed. Ingest exact
+    # SHA + spatial-shape dedup decides; source_id records device+filename.
 
     def _is_activity_path(fp_str: str) -> bool:
         import re as _re
@@ -1152,12 +1310,6 @@ async def api_import_device_trails(req: DeviceImportRequest) -> dict[str, Any]:
 
             is_activity = _is_activity_path(fp_str)
             raw, orig_name = read_device_file_bytes(fp_str)
-            if not is_activity and orig_name.strip().lower() in existing_dev_source_ids:
-                return {
-                    "filename": orig_name,
-                    "status": "duplicate_exact",
-                    "message": f"Already imported from device ({orig_name})",
-                }
             suffix = Path(orig_name).suffix.lower()
             if suffix == ".fit":
                 gpx_bytes, fname = fit_bytes_to_gpx(raw, fallback_name=orig_name)
@@ -1169,7 +1321,7 @@ async def api_import_device_trails(req: DeviceImportRequest) -> dict[str, Any]:
                 data=gpx_bytes,
                 original_filename=fname,
                 source=f"device:{req.device_name}",
-                source_id=orig_name,
+                source_id=f"{req.device_name}:{orig_name}",
                 allow_spatial_duplicate=is_activity,
                 settings=settings,
             )
@@ -1857,22 +2009,22 @@ def api_downloads_status() -> dict[str, Any]:
 
 
 @app.post("/api/downloads/pause")
-def api_downloads_pause() -> dict[str, Any]:
+async def api_downloads_pause() -> dict[str, Any]:
     return download_manager.pause()
 
 
 @app.post("/api/downloads/resume")
-def api_downloads_resume() -> dict[str, Any]:
+async def api_downloads_resume() -> dict[str, Any]:
     return download_manager.resume()
 
 
 @app.post("/api/downloads/cancel")
-def api_downloads_cancel() -> dict[str, Any]:
+async def api_downloads_cancel() -> dict[str, Any]:
     return download_manager.cancel()
 
 
 @app.post("/api/downloads/clear")
-def api_downloads_clear() -> dict[str, Any]:
+async def api_downloads_clear() -> dict[str, Any]:
     return download_manager.clear_finished()
 
 
