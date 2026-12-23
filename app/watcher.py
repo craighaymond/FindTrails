@@ -27,6 +27,46 @@ class _GPXHandler(FileSystemEventHandler):
         if not event.is_directory:
             self._watcher.schedule_file(Path(str(event.dest_path)))
 
+    def on_modified(self, event: FileSystemEvent) -> None:
+        # Slow copies emit modified events long after created; scheduling
+        # here (deduped by the in-flight set) catches files whose created
+        # event fired before any bytes landed.
+        if not event.is_directory:
+            self._watcher.schedule_file(Path(str(event.src_path)))
+
+
+def _wait_for_stable_file(
+    path: Path,
+    timeout: float = 120.0,
+    interval: float = 0.5,
+    stable_polls: int = 3,
+) -> bool:
+    """Wait until a file's size+mtime stop changing (copy finished).
+
+    A fixed 0.9 s sleep ingested half-written large files or silently
+    missed them. Returns True once size>0 and (size, mtime_ns) are
+    unchanged across `stable_polls` consecutive polls; False on timeout
+    or if the file disappears.
+    """
+    deadline = time.monotonic() + timeout
+    last: tuple[int, int] | None = None
+    stable = 0
+    while time.monotonic() < deadline:
+        try:
+            st = path.stat()
+        except OSError:
+            return False
+        current = (st.st_size, st.st_mtime_ns)
+        if current == last and st.st_size > 0:
+            stable += 1
+            if stable >= stable_polls:
+                return True
+        else:
+            stable = 0
+            last = current
+        time.sleep(interval)
+    return False
+
 
 class DownloadsWatcher:
     def __init__(self) -> None:
@@ -90,8 +130,18 @@ class DownloadsWatcher:
 
     def _process_file(self, path: Path, key: str) -> None:
         try:
-            # Wait briefly for browser to finish writing the GPX file
-            time.sleep(0.9)
+            # Wait for the copy/download to actually finish writing.
+            if not _wait_for_stable_file(path):
+                if path.exists():
+                    self._recent_events.appendleft(
+                        {
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                            "filename": path.name,
+                            "status": "error",
+                            "message": "File kept changing (still copying?); left in place, will retry on next change.",
+                        }
+                    )
+                return
             if not path.exists() or not path.is_file():
                 return
 
@@ -117,18 +167,31 @@ class DownloadsWatcher:
                 settings=settings,
             )
 
-            if settings.watch_action == "move" and res.status in ("imported", "duplicate_exact"):
-                try:
-                    path.unlink()
-                except Exception:
-                    pass
+            # Move semantics: the source file is removed ONLY after a
+            # verified import (library copy present on disk). Duplicates
+            # and errors leave the source untouched — it may be the user's
+            # only copy, and a mis-set watch folder must never delete files.
+            message = res.message
+            if settings.watch_action == "move":
+                if res.status == "imported":
+                    saved_path = Path(str((res.trail or {}).get("file_path") or ""))
+                    if saved_path.exists():
+                        try:
+                            path.unlink()
+                            message = f"{res.message} (source removed: move mode)"
+                        except Exception as exc:
+                            message = f"{res.message} (source left in place: could not remove: {exc})"
+                    else:
+                        message = f"{res.message} (source left in place: saved copy not verified)"
+                else:
+                    message = f"{res.message} (source left in place: not imported)"
 
             self._recent_events.appendleft(
                 {
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                     "filename": path.name,
                     "status": res.status,
-                    "message": res.message,
+                    "message": message,
                 }
             )
         except Exception as exc:
