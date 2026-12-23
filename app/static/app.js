@@ -365,7 +365,7 @@ async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLaye
             type: "raster",
             tiles: [data.radar.tile_url],
             tileSize: 256,
-            maxzoom: 12,
+            maxzoom: 7,
             attribution: "Radar © RainViewer",
           });
           const beforeId = beforeLayerId && targetMap.getLayer(beforeLayerId) ? beforeLayerId : undefined;
