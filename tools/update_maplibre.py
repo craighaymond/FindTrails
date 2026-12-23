@@ -92,14 +92,14 @@ def update(version: str) -> dict:
     (VENDOR_DIR / "vendor.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
     if NOTICES.exists():
-        text = NOTICES.read_text()
+        text = NOTICES.read_text(encoding="utf-8")
         text, n = re.subn(
             r"(<!-- maplibre-version -->)[^<]*(<!-- /maplibre-version -->)",
             rf"\g<1>{version}\g<2>",
             text,
         )
         if n:
-            NOTICES.write_text(text)
+            NOTICES.write_text(text, encoding="utf-8")
     return manifest
 
 

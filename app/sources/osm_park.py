@@ -9,7 +9,7 @@ from app.bounded_cache import BoundedTTLCache
 from app.geocoder import reverse_geocode_offline
 from app.gpx_utils import chain_segments, haversine_m
 from app.http_client import fetch_overpass_trail_elements, get_async_client
-from app.sources.base import USER_AGENT, SearchResult, SourceAdapter
+from app.sources.base import SearchResult, SourceAdapter
 
 _TRAIL_HIGHWAYS = {"path", "footway", "track", "bridleway"}
 

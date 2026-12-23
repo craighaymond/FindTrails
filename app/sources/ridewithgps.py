@@ -5,10 +5,9 @@ import math
 import random
 
 import gpxpy.gpx
-import httpx
 
 from app.http_client import get_async_client
-from app.sources.base import USER_AGENT, SearchResult, SourceAdapter, strip_stopwords
+from app.sources.base import SearchResult, SourceAdapter, strip_stopwords
 
 
 class RideWithGPSAdapter(SourceAdapter):

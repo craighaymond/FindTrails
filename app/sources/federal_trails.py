@@ -10,7 +10,7 @@ from app.bounded_cache import BoundedTTLCache
 from app.geocoder import reverse_geocode_batch
 from app.gpx_utils import chain_segments, haversine_m
 from app.http_client import get_async_client
-from app.sources.base import USER_AGENT, SearchResult, SourceAdapter, strip_stopwords
+from app.sources.base import SearchResult, SourceAdapter, strip_stopwords
 
 _NPS_QUERY_URL = (
     "https://mapservices.nps.gov/arcgis/rest/services/"

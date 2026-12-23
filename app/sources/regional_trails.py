@@ -4,13 +4,12 @@ import re
 from typing import Any
 
 import gpxpy.gpx
-import httpx
 
 from app.bounded_cache import BoundedTTLCache
 from app.geocoder import reverse_geocode_offline
 from app.gpx_utils import haversine_m
 from app.http_client import get_async_client
-from app.sources.base import USER_AGENT, SearchResult, SourceAdapter, meaningful_terms
+from app.sources.base import SearchResult, SourceAdapter, meaningful_terms
 
 _NZ_DOC_QUERY_URL = (
     "https://services1.arcgis.com/3JjYDyG3oajxU6HO/arcgis/rest/services/"

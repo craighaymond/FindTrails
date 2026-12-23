@@ -8,6 +8,13 @@ import reverse_geocoder as rg
 
 _LOCK = threading.Lock()
 _INVALID_FS_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+# Windows reserved device names: invalid as a filename stem with ANY
+# extension (e.g. "CON.gpx" cannot be created on Windows).
+_WINDOWS_RESERVED = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
 
 
 def sanitize_fs_name(value: str, default: str = "Unknown") -> str:
@@ -15,7 +22,13 @@ def sanitize_fs_name(value: str, default: str = "Unknown") -> str:
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
     if not cleaned:
         return default
-    return cleaned[:120]
+    cleaned = cleaned[:120].strip(" .")
+    if not cleaned:
+        return default
+    stem, dot, rest = cleaned.partition(".")
+    if stem.upper() in _WINDOWS_RESERVED:
+        cleaned = stem + "_" + dot + rest
+    return cleaned
 
 
 def _country_name_from_iso2(code: str) -> str:

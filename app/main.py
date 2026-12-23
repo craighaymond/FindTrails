@@ -478,7 +478,6 @@ _FORECAST_CACHE: BoundedTTLCache = BoundedTTLCache(maxsize=128, ttl_seconds=None
 
 @app.get("/api/weather")
 async def api_weather(lat: float = Query(...), lon: float = Query(...)) -> dict[str, Any]:
-    global _RADAR_CACHE
     import asyncio
     import time
     from datetime import datetime, timezone

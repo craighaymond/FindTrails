@@ -1370,7 +1370,6 @@ async def _scan_norway_wfs_bbox(
     country: str,
     state: str,
 ) -> list[dict[str, Any]]:
-    import xml.etree.ElementTree as ET
 
     _check_host_cooldown("no")
     sem = _get_host_semaphore("no")

@@ -6,10 +6,9 @@ import random
 from typing import Any
 
 import gpxpy.gpx
-import httpx
 
 from app.http_client import get_async_client
-from app.sources.base import USER_AGENT, SearchResult, SourceAdapter, meaningful_terms, strip_stopwords
+from app.sources.base import SearchResult, SourceAdapter, meaningful_terms, strip_stopwords
 
 _ORIGIN_SHIFT = 20037508.342789244
 
