@@ -610,6 +610,7 @@ async function syncCampWaterOverlay(targetMap, loaded, enabled, sourceId, circle
       source: sourceId,
       layout: {
         "text-field": ["get", "icon"],
+        "text-font": ["Noto Sans Regular"],
         "text-size": 11,
       },
     });
@@ -1015,7 +1016,7 @@ function initMap() {
   }
   const style = {
     version: 8,
-    glyphs: "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
+    glyphs: "/static/vendor/fonts/{fontstack}/{range}.pbf",
     projection: { type: "globe" },
     sources: {
       topo: {
@@ -1139,6 +1140,7 @@ function initMap() {
       layout: {
         "symbol-placement": "line-center",
         "text-field": ["get", "name"],
+        "text-font": ["Noto Sans Regular"],
         "text-size": 11.5,
         "text-max-width": 16,
         "text-padding": 6,
@@ -1180,6 +1182,7 @@ function initMap() {
       filter: ["has", "point_count"],
       layout: {
         "text-field": "{point_count_abbreviated}",
+        "text-font": ["Noto Sans Regular"],
         "text-size": 12,
       },
       paint: { "text-color": "#06120b" },
@@ -1221,6 +1224,7 @@ function initMap() {
       source: "selected-endpoints",
       layout: {
         "text-field": ["get", "kind"],
+        "text-font": ["Noto Sans Regular"],
         "text-size": 11,
       },
       paint: { "text-color": "#000000" },
@@ -5239,7 +5243,7 @@ function ensureExploreMap() {
     container: "explore-map",
     style: {
       version: 8,
-      glyphs: "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
+      glyphs: "/static/vendor/fonts/{fontstack}/{range}.pbf",
       projection: { type: initProjection },
       sources: {
         topo: {
@@ -5360,6 +5364,7 @@ function ensureExploreMap() {
       filter: ["has", "point_count"],
       layout: {
         "text-field": "{point_count_abbreviated}",
+        "text-font": ["Noto Sans Regular"],
         "text-size": 12,
         "text-allow-overlap": true,
       },
@@ -5523,6 +5528,7 @@ function ensureExploreMap() {
       source: "explore-badges",
       layout: {
         "text-field": ["to-string", ["get", "_num"]],
+        "text-font": ["Noto Sans Regular"],
         "text-size": 10.5,
         "text-allow-overlap": false,
       },
@@ -6157,7 +6163,7 @@ function ensurePreviewMap() {
       id: "preview-endpoints-label",
       type: "symbol",
       source: "preview-endpoints",
-      layout: { "text-field": ["get", "kind"], "text-size": 10.5 },
+      layout: { "text-field": ["get", "kind"], "text-font": ["Noto Sans Regular"], "text-size": 10.5 },
       paint: { "text-color": "#000000" },
     });
     previewMap.addLayer({

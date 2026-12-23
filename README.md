@@ -136,6 +136,17 @@ FindTrails is an open-source side project built for fun and shared freely—zero
 
 Licensed under the [MIT License](LICENSE).
 
+The map rendering engine (MapLibre GL JS, BSD-3-Clause) and map label
+fonts (Noto Sans, SIL OFL 1.1) are bundled with the app — see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — so the map works
+offline and no CDN code runs at startup. Basemap *tiles* (topo,
+satellite, streets) still come from online tile servers. MapLibre
+updates ship with tested FindTrails releases, never as runtime
+downloads: before cutting a release, check for a newer MapLibre and
+bump the bundled copy with `python tools/update_maplibre.py <version>`
+(it verifies the npm integrity hash and fails closed on mismatch),
+then run the tests and a map smoke test.
+
 ## Disclaimer
 
 Trail routes, distances, elevations, and access information come from third-party public sources and are **not guaranteed** to be accurate, current, or safe. Always verify official park/forest conditions, carry backup navigation, and recreate at your own risk.
