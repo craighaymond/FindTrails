@@ -258,6 +258,10 @@ body {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  padding: 9px;
+  background: rgba(15, 22, 30, 0.85);
+  border: 1px solid var(--border);
+  border-radius: 10px;
 }
 
 .filter-row {
@@ -2172,6 +2176,95 @@ input:focus, select:focus {
   white-space: nowrap;
 }
 
+/* ==================== MY TRAILS IMPORT SUB-WINDOW ==================== */
+.import-subwindow {
+  margin: 0;
+  width: 100%;
+  background: rgba(15, 22, 30, 0.85);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.import-subwindow-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  background: rgba(30, 41, 52, 0.6);
+  border-bottom: 1px solid rgba(42, 54, 66, 0.7);
+}
+.import-subwindow-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: 0.01em;
+}
+.import-subwindow-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.import-subwindow-body {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.import-subwindow-body .dropzone {
+  margin: 0;
+  padding: 9px 10px;
+}
+.import-subwindow-body .url-import-row {
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.attention-pill {
+  border-color: rgba(251, 191, 36, 0.55) !important;
+  background: rgba(251, 191, 36, 0.14) !important;
+  color: #fcd34d !important;
+  font-weight: 600;
+}
+.attention-pill:hover {
+  background: rgba(251, 191, 36, 0.24) !important;
+}
+.attention-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 62vh;
+  overflow-y: auto;
+  padding: 6px 2px;
+}
+.attention-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  background: rgba(15, 22, 30, 0.85);
+  border: 1px solid var(--border);
+  border-left: 3px solid #fbbf24;
+  border-radius: 8px;
+}
+.attention-row.is-error {
+  border-left-color: #ef4444;
+}
+.attention-issues {
+  margin: 5px 0 0;
+  padding-left: 16px;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+.attention-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 /* ==================== MOVABLE BACKGROUND ACTIVITY WINDOW ==================== */
 .bg-activity-window {
   position: fixed;
@@ -2284,6 +2377,11 @@ input:focus, select:focus {
   border-radius: 50%;
   background: #22c55e;
   flex-shrink: 0;
+  animation: bgDotPulse 1.1s ease-in-out infinite;
+}
+@keyframes bgDotPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.3; transform: scale(0.7); }
 }
 
 /* ==================== MAP RIGHT-CLICK CONTEXT MENU ==================== */

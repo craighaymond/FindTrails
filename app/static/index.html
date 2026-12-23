@@ -29,6 +29,7 @@
       <button class="tab-btn" data-tab="settings">Settings</button>
     </nav>
     <div class="topbar-right">
+      <button class="pill pill-btn attention-pill hidden" id="btn-open-attention" type="button" title="Some GPX files have warnings or errors that need attention">⚠ Needs Attention</button>
       <button class="pill pill-btn update-pill hidden" id="btn-open-update" type="button" title="A new release of FindTrails is available">⬆ Update</button>
       <a class="pill pill-btn icon-only-pill" href="https://github.com/craighaymond/FindTrails/issues/new/choose" target="_blank" rel="noopener" title="Click to file a bug" aria-label="Click to file a bug">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -57,15 +58,26 @@
     <!-- TAB 1: MY TRAILS -->
     <section id="tab-map" class="tab-panel active">
       <aside class="sidebar">
-        <div class="dropzone" id="dropzone">
-          <input type="file" id="file-input" accept=".gpx,.kml,.kmz,.geojson,.json,.fit,.tcx" multiple hidden />
-          <strong>Import: Drop trail files here</strong> or <button class="link-btn" id="browse-btn" type="button">browse</button>
-          <div class="muted small">GPX, KML, KMZ, GeoJSON, FIT, TCX → auto-filed to Country / State</div>
-        </div>
+        <div class="import-subwindow" id="import-subwindow">
+          <div class="import-subwindow-header">
+            <span class="import-subwindow-title">📥 Import Trails</span>
+            <div class="import-subwindow-actions">
+              <button class="btn btn-sm btn-purple" id="btn-open-device-sync" type="button" title="Scan & import trails from a connected Garmin watch">⌚ From Watch</button>
+              <button class="btn btn-sm btn-ghost" id="btn-toggle-import-box" type="button" title="Collapse or expand import options" style="padding:2px 6px;">▾</button>
+            </div>
+          </div>
+          <div class="import-subwindow-body" id="import-subwindow-body">
+            <div class="dropzone" id="dropzone">
+              <input type="file" id="file-input" accept=".gpx,.kml,.kmz,.geojson,.json,.fit,.tcx" multiple hidden />
+              <strong>Drop trail files here</strong> or <button class="link-btn" id="browse-btn" type="button">browse</button>
+              <div class="muted small">GPX, KML, KMZ, GeoJSON, FIT, TCX → auto-filed</div>
+            </div>
 
-        <div class="url-import-row">
-          <input type="text" id="import-url-input" placeholder="Paste GPX, CalTopo, or RideWithGPS URL..." />
-          <button class="btn btn-sm" id="btn-import-url" type="button">Import</button>
+            <div class="url-import-row">
+              <input type="text" id="import-url-input" placeholder="Paste GPX, CalTopo, or RideWithGPS URL..." />
+              <button class="btn btn-sm" id="btn-import-url" type="button">Import</button>
+            </div>
+          </div>
         </div>
 
         <div class="filters">
@@ -97,8 +109,6 @@
         <div class="list-header">
           <span id="lib-count">0 trails</span>
           <div class="queue-actions">
-            <button class="btn btn-sm btn-purple" id="btn-open-device-sync" type="button" title="Scan & import trails already on your Garmin USB device">⌚ Device</button>
-            <button class="btn btn-sm btn-ghost" id="btn-enrich-all" type="button" title="Fetch missing DEM elevation gain & route type for all saved trails">Enrich Elev</button>
             <button class="btn btn-sm btn-ghost" id="btn-fit-all" type="button">Fit All</button>
           </div>
         </div>
@@ -529,6 +539,7 @@
             <div class="settings-actions">
               <button class="btn btn-primary" id="btn-save-settings" type="button">Save Settings</button>
               <button class="btn" id="btn-rescan" type="button">Rescan Library Folder</button>
+              <button class="btn" id="btn-check-gpx-health" type="button" title="Run a low-priority GPX error & spike check on all trails in your library">🩺 Check GPX Health</button>
               <button class="btn" id="btn-check-update" type="button">⬆ Check for Updates (<span id="app-version-label">v1.0.7</span>)</button>
               <button class="btn btn-danger" id="btn-clear-cache" type="button" title="Clear all cached Explore trails (does not delete your saved My Trails GPX files)">Clear Cached Trails (<span id="cache-count">0</span>)</button>
             </div>
@@ -730,6 +741,21 @@
         </div>
       </div>
 
+      <div id="device-folder-bar" class="hidden" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 0 4px;">
+        <div class="chip-bar" id="device-folder-filters"></div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <select id="device-sort-by" title="Sort device trails" style="padding:4px 7px;font-size:12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);">
+            <option value="date_desc">Sort: Newest first</option>
+            <option value="date_asc">Sort: Oldest first</option>
+            <option value="name_asc">Sort: Name (A → Z)</option>
+            <option value="name_desc">Sort: Name (Z → A)</option>
+            <option value="size_desc">Sort: Largest first</option>
+            <option value="folder">Sort: Folder</option>
+          </select>
+          <input type="search" id="device-filter-input" placeholder="Filter by name..." style="width:160px;padding:4px 8px;font-size:12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);" />
+        </div>
+      </div>
+
       <div class="results-toolbar" style="padding:8px 0;border-bottom:1px solid var(--border);">
         <span class="muted small" id="device-trails-counter">Click Scan Device to list trails</span>
         <div class="toolbar-right">
@@ -880,6 +906,25 @@
     <button type="button" class="ctx-item" data-act="explore-here">🧭 Explore This Spot</button>
     <button type="button" class="ctx-item" data-act="copy-coords">📍 Copy Coordinates</button>
     <button type="button" class="ctx-item" data-act="drive-here">🚗 Driving Directions</button>
+  </div>
+
+  <!-- GPX NEEDS ATTENTION MODAL -->
+  <div id="attention-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <div>
+          <h3 style="color:#fbbf24;">⚠ GPX Files Needing Attention</h3>
+          <div class="muted small" id="attention-subtitle">Low-priority background check found potential issues in your library</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button class="btn btn-sm" id="btn-attention-rescan" type="button">↻ Re-check All</button>
+          <button class="btn btn-sm btn-ghost" id="btn-close-attention" type="button">✕</button>
+        </div>
+      </div>
+      <div id="attention-list" class="attention-list">
+        <div class="empty-state small">All GPX files look healthy!</div>
+      </div>
+    </div>
   </div>
 
   <!-- MOVABLE BACKGROUND ACTIVITY WINDOW -->

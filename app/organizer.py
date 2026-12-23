@@ -191,6 +191,12 @@ def ingest_gpx_bytes(
             "geojson": parsed.geojson_str,
         }
         saved = insert_trail(record)
+    try:
+        from app.gpx_health import gpx_health_checker
+
+        gpx_health_checker.schedule_check(delay_sec=4.0)
+    except Exception:
+        pass
     return IngestResult(
         status="imported",
         message=f"Saved to {country}/{state}/{target_path.name}",

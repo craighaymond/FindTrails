@@ -137,6 +137,19 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS gpx_health (
+                trail_id INTEGER PRIMARY KEY,
+                sha256 TEXT NOT NULL,
+                status TEXT NOT NULL,
+                issues_json TEXT NOT NULL DEFAULT '[]',
+                auto_fixable INTEGER NOT NULL DEFAULT 0,
+                dismissed INTEGER NOT NULL DEFAULT 0,
+                checked_at TEXT NOT NULL
+            )
+            """
+        )
 
 
 def _row_to_dict(row: sqlite3.Row, include_geojson: bool = False) -> dict[str, Any]:
@@ -263,6 +276,7 @@ def delete_trail_record(trail_id: int) -> dict[str, Any] | None:
         row = conn.execute("SELECT * FROM trails WHERE id = ?", (trail_id,)).fetchone()
         if not row:
             return None
+        conn.execute("DELETE FROM gpx_health WHERE trail_id = ?", (trail_id,))
         conn.execute("DELETE FROM trails WHERE id = ?", (trail_id,))
         return _row_to_dict(row, include_geojson=False)
 
@@ -490,3 +504,78 @@ def clear_discovered_cache() -> int:
         cur = conn.execute("DELETE FROM discovered_cache")
         conn.execute("DELETE FROM scanned_tiles")
         return cur.rowcount
+
+
+def get_checked_health_hashes() -> dict[int, str]:
+    """Return {trail_id: sha256} for trails already checked by the GPX health checker."""
+    with get_db() as conn:
+        rows = conn.execute("SELECT trail_id, sha256 FROM gpx_health").fetchall()
+        return {int(r["trail_id"]): str(r["sha256"]) for r in rows}
+
+
+def upsert_gpx_health(
+    trail_id: int,
+    sha256: str,
+    status: str,
+    issues: list[dict[str, Any]],
+    auto_fixable: bool,
+) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO gpx_health (trail_id, sha256, status, issues_json, auto_fixable, dismissed, checked_at)
+            VALUES (?, ?, ?, ?, ?, 0, ?)
+            ON CONFLICT(trail_id) DO UPDATE SET
+                sha256 = excluded.sha256,
+                status = excluded.status,
+                issues_json = excluded.issues_json,
+                auto_fixable = excluded.auto_fixable,
+                dismissed = CASE WHEN gpx_health.sha256 = excluded.sha256 THEN gpx_health.dismissed ELSE 0 END,
+                checked_at = excluded.checked_at
+            """,
+            (
+                trail_id,
+                sha256,
+                status,
+                json.dumps(issues),
+                1 if auto_fixable else 0,
+                now,
+            ),
+        )
+
+
+def list_gpx_health_issues(include_dismissed: bool = False) -> list[dict[str, Any]]:
+    where = "WHERE h.status <> 'ok'" + ("" if include_dismissed else " AND h.dismissed = 0")
+    with get_db() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT h.trail_id, h.status, h.issues_json, h.auto_fixable, h.dismissed, h.checked_at,
+                   t.name, t.country, t.state, t.distance_km, t.file_path, t.source
+            FROM gpx_health h
+            JOIN trails t ON t.id = h.trail_id
+            {where}
+            ORDER BY CASE h.status WHEN 'error' THEN 0 ELSE 1 END, t.name ASC
+            """
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            item["issues"] = json.loads(item.pop("issues_json") or "[]")
+            item["auto_fixable"] = bool(item["auto_fixable"])
+            item["dismissed"] = bool(item["dismissed"])
+            out.append(item)
+        return out
+
+
+def dismiss_gpx_health(trail_id: int) -> bool:
+    with get_db() as conn:
+        cur = conn.execute(
+            "UPDATE gpx_health SET dismissed = 1 WHERE trail_id = ?", (trail_id,)
+        )
+        return cur.rowcount > 0
+
+
+def reset_gpx_health_cache() -> None:
+    with get_db() as conn:
+        conn.execute("DELETE FROM gpx_health")

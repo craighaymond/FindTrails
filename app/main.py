@@ -26,10 +26,12 @@ from app.devices import (
     copy_gpx_to_device,
     detect_usb_gps_devices,
     fit_bytes_to_gpx,
+    read_device_file_bytes,
     scan_device_trails,
 )
 from app.downloader import download_manager
 from app.geocoder import warm_up_geocoder
+from app.gpx_health import autofix_trail_gpx, gpx_health_checker
 from app.http_client import close_http_clients
 from app.organizer import delete_trail, enrich_library_trails, ingest_gpx_bytes, scan_library_folder
 from app.sources import get_source, list_sources
@@ -48,7 +50,10 @@ async def lifespan(_app: FastAPI):
     downloads_watcher.sync_with_settings(settings)
     # Warm up the offline reverse-geocoder KD-Tree in background so first user search is instant
     get_worker_pool().submit(warm_up_geocoder)
+    # Start low-priority GPX health checker (runs after 6s idle, only checks new/changed files)
+    gpx_health_checker.start(initial_delay_sec=6.0)
     yield
+    gpx_health_checker.stop()
     downloads_watcher.stop()
     await close_http_clients()
     shutdown_worker_pool()
@@ -131,6 +136,37 @@ def serve_favicon() -> FileResponse:
 @app.get("/api/health")
 def api_health() -> dict[str, str]:
     return {"app": "findtrails", "status": "ok", "version": APP_VERSION}
+
+
+@app.get("/api/health/gpx")
+def api_gpx_health_status() -> dict[str, Any]:
+    return gpx_health_checker.get_status()
+
+
+@app.post("/api/health/gpx/scan")
+def api_gpx_health_scan(force_all: bool = Query(default=False)) -> dict[str, Any]:
+    gpx_health_checker.schedule_check(delay_sec=0.2, force_all=force_all)
+    return {"status": "scheduled", "force_all": force_all}
+
+
+@app.post("/api/health/gpx/{trail_id}/autofix")
+async def api_gpx_health_autofix(trail_id: int) -> dict[str, Any]:
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    try:
+        return await loop.run_in_executor(get_worker_pool(), autofix_trail_gpx, trail_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Auto-fix failed: {exc}")
+
+
+@app.post("/api/health/gpx/{trail_id}/dismiss")
+def api_gpx_health_dismiss(trail_id: int) -> dict[str, Any]:
+    from app.database import dismiss_gpx_health
+
+    return {"dismissed": dismiss_gpx_health(trail_id)}
 
 
 @app.get("/api/update/check")
@@ -828,30 +864,29 @@ async def api_import_device_trails(req: DeviceImportRequest) -> dict[str, Any]:
     pool = get_worker_pool()
 
     def _import_one(fp_str: str) -> dict[str, Any]:
-        fp = Path(fp_str)
-        if not fp.exists() or not fp.is_file():
-            return {"filename": fp.name, "status": "error", "message": "File not found on device"}
         try:
             from app.formats import convert_any_to_gpx
 
-            raw = fp.read_bytes()
-            if fp.suffix.lower() == ".fit":
-                gpx_bytes, fname = fit_bytes_to_gpx(raw, fallback_name=fp.name)
-            elif fp.suffix.lower() == ".gpx":
-                gpx_bytes, fname = raw, fp.name
+            raw, orig_name = read_device_file_bytes(fp_str)
+            suffix = Path(orig_name).suffix.lower()
+            if suffix == ".fit":
+                gpx_bytes, fname = fit_bytes_to_gpx(raw, fallback_name=orig_name)
+            elif suffix == ".gpx":
+                gpx_bytes, fname = raw, orig_name
             else:
-                gpx_bytes, fname = convert_any_to_gpx(raw, fp.name)
+                gpx_bytes, fname = convert_any_to_gpx(raw, orig_name)
             res = ingest_gpx_bytes(
                 data=gpx_bytes,
                 original_filename=fname,
                 source=f"device:{req.device_name}",
-                source_id=fp.name,
+                source_id=orig_name,
                 allow_spatial_duplicate=True,
                 settings=settings,
             )
-            return {"filename": fp.name, **res.to_dict()}
+            return {"filename": orig_name, **res.to_dict()}
         except Exception as exc:
-            return {"filename": fp.name, "status": "error", "message": str(exc)}
+            fallback_fn = Path(fp_str.split("|")[-1]).name
+            return {"filename": fallback_fn, "status": "error", "message": str(exc)}
 
     results = await asyncio.gather(
         *(loop.run_in_executor(pool, _import_one, p) for p in req.file_paths)

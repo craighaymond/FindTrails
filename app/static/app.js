@@ -1982,25 +1982,6 @@ window.rateTrail = async (id, rating) => {
   }
 };
 
-document.getElementById("btn-enrich-all").addEventListener("click", async (e) => {
-  const btn = e.target;
-  btn.disabled = true;
-  btn.textContent = "Enriching...";
-  bgTaskStart("enrich", "Enriching trail elevation profiles (DEM)...");
-  try {
-    const res = await api("/api/library/enrich", { method: "POST" });
-    const c = res.counts;
-    toast(`Enriched elevation for ${c.enriched_elevation} trail(s), updated ${c.updated_route_type} route type(s)`);
-    refreshLibrary();
-  } catch (err) {
-    toast(`Enrich failed: ${err.message}`, "err");
-  } finally {
-    bgTaskEnd("enrich");
-    btn.disabled = false;
-    btn.textContent = "Enrich Elev";
-  }
-});
-
 document.getElementById("btn-fit-all").addEventListener("click", () => {
   if (!state.trails.length || !state.map) return;
   state.selectedTrailId = null;
@@ -2050,20 +2031,45 @@ dropzone.addEventListener("drop", (e) => {
 });
 
 async function uploadFiles(fileList) {
-  const form = new FormData();
-  for (const f of fileList) form.append("files", f);
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  let cancelled = false;
+  const ctrl = new AbortController();
+  bgTaskStart("file-import", `Importing files 1/${files.length}...`, () => {
+    cancelled = true;
+    ctrl.abort();
+    toast("Stopped file import");
+  });
+
+  let imported = 0, dups = 0, errs = 0;
   try {
-    const res = await api("/api/import", { method: "POST", body: form });
-    let imported = 0, dups = 0, errs = 0;
-    for (const r of res.results) {
-      if (r.status === "imported") imported++;
-      else if (r.status.startsWith("duplicate")) dups++;
-      else errs++;
+    for (let i = 0; i < files.length; i++) {
+      if (cancelled) break;
+      const f = files[i];
+      bgTaskUpdate("file-import", `Importing ${i + 1}/${files.length}: ${f.name}`);
+      const form = new FormData();
+      form.append("files", f);
+      const res = await api("/api/import", { method: "POST", body: form, signal: ctrl.signal });
+      for (const r of res.results || []) {
+        if (r.status === "imported") imported++;
+        else if (String(r.status).startsWith("duplicate")) dups++;
+        else errs++;
+      }
+      if ((i + 1) % 3 === 0 || i === files.length - 1) {
+        refreshLibrary();
+      }
     }
-    toast(`Upload complete: ${imported} imported, ${dups} duplicate(s), ${errs} error(s)`, errs ? "warn" : "ok");
-    refreshLibrary();
+    if (!cancelled) {
+      toast(`Import complete: ${imported} imported, ${dups} duplicate(s), ${errs} error(s)`, errs ? "warn" : "ok");
+    } else if (imported > 0) {
+      refreshLibrary();
+    }
   } catch (err) {
-    toast(`Upload failed: ${err.message}`, "err");
+    if (err?.name !== "AbortError") {
+      toast(`Upload failed: ${err.message}`, "err");
+    }
+  } finally {
+    bgTaskEnd("file-import");
   }
 }
 
@@ -2072,13 +2078,19 @@ document.getElementById("btn-import-url").addEventListener("click", async () => 
   const url = input.value.trim();
   if (!url) return;
   const btn = document.getElementById("btn-import-url");
+  const ctrl = new AbortController();
   btn.disabled = true;
   btn.textContent = "...";
+  bgTaskStart("url-import", "Importing trail from URL...", () => {
+    ctrl.abort();
+    toast("Stopped URL import");
+  });
   try {
     const res = await api("/api/import-url", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url }),
+      signal: ctrl.signal,
     });
     toast(res.message, res.status === "imported" ? "ok" : "warn");
     if (res.status === "imported") {
@@ -2086,8 +2098,11 @@ document.getElementById("btn-import-url").addEventListener("click", async () => 
       refreshLibrary();
     }
   } catch (err) {
-    toast(`URL import failed: ${err.message}`, "err");
+    if (err?.name !== "AbortError") {
+      toast(`URL import failed: ${err.message}`, "err");
+    }
   } finally {
+    bgTaskEnd("url-import");
     btn.disabled = false;
     btn.textContent = "Import";
   }
@@ -4534,20 +4549,29 @@ async function refreshUsbDevices() {
     if (!devs.length) {
       container.innerHTML = `
         <div class="muted small" style="padding:8px 10px; background:var(--bg); border-radius:6px; border:1px solid var(--border);">
-          No Garmin USB mass-storage drive detected. If your Fenix is plugged in via MTP or not connected, use <b>Garmin Connect Web</b> or <b>Garmin Explore</b> below for wireless sync.
+          ${
+            IS_MAC
+              ? "No Garmin USB drive detected. macOS doesn't natively mount modern Garmin MTP watches (Fenix 6/7/8, Epix, Forerunner) — use <b>Garmin Connect Web</b> or <b>Garmin Explore</b> below for wireless sync, or transfer via free <b>OpenMTP</b> (quit Garmin Express first)."
+              : "No Garmin USB or MTP watch detected. Plug in your watch via USB, or use <b>Garmin Connect Web</b> or <b>Garmin Explore</b> below for wireless sync."
+          }
         </div>
       `;
       return;
     }
     container.innerHTML = devs
-      .map(
-        (d) => `
+      .map((d) => {
+        const isMtp = String(d.target_dir || "").startsWith("mtp::");
+        const driveLabel = isMtp ? "USB MTP" : d.drive;
+        const destLabel = isMtp
+          ? String(d.target_dir).replace(/^mtp::/, "").split("|").slice(1).join("/")
+          : d.target_dir;
+        return `
         <button class="device-btn device-btn-primary" type="button" data-target="${escapeHtml(d.target_dir)}">
-          <strong>⌚ ${escapeHtml(d.name)} (${escapeHtml(d.drive)})</strong>
-          <span class="muted small">Copy GPX directly to ${escapeHtml(d.target_dir)}</span>
+          <strong>⌚ ${escapeHtml(d.name)} (${escapeHtml(driveLabel)})</strong>
+          <span class="muted small">Copy GPX directly to ${escapeHtml(destLabel)}</span>
         </button>
-      `
-      )
+      `;
+      })
       .join("");
 
     container.querySelectorAll("button[data-target]").forEach((btn) => {
@@ -5879,32 +5903,107 @@ document.getElementById("btn-ed-save").addEventListener("click", async () => {
 /* ==================== DEVICE TRAILS SYNC MODAL ==================== */
 let deviceScannedTrails = [];
 const deviceSelectedPaths = new Set();
+const deviceActiveFolders = new Set();
+let deviceAvailableFolders = [];
+
+function _isActivityFolder(name) {
+  return /^activit/i.test(String(name || "").trim());
+}
+
+function getFilteredDeviceTrails() {
+  const q = (document.getElementById("device-filter-input")?.value || "").trim().toLowerCase();
+  const sortBy = document.getElementById("device-sort-by")?.value || "date_desc";
+  const filtered = deviceScannedTrails.filter((t) => {
+    if (deviceAvailableFolders.length > 0 && !deviceActiveFolders.has(t.folder)) return false;
+    if (q && !String(t.name || "").toLowerCase().includes(q) && !String(t.filename || "").toLowerCase().includes(q)) {
+      return false;
+    }
+    return true;
+  });
+  filtered.sort((a, b) => {
+    if (sortBy === "date_desc") return (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name);
+    if (sortBy === "date_asc") return (a.mtime || 0) - (b.mtime || 0) || a.name.localeCompare(b.name);
+    if (sortBy === "name_asc") return a.name.localeCompare(b.name);
+    if (sortBy === "name_desc") return b.name.localeCompare(a.name);
+    if (sortBy === "size_desc") return (b.size_kb || 0) - (a.size_kb || 0) || a.name.localeCompare(b.name);
+    if (sortBy === "folder") return a.folder.localeCompare(b.folder) || (b.mtime || 0) - (a.mtime || 0);
+    return 0;
+  });
+  return filtered;
+}
+
+function renderDeviceFolderFilters() {
+  const bar = document.getElementById("device-folder-bar");
+  const wrap = document.getElementById("device-folder-filters");
+  if (!bar || !wrap) return;
+  if (!deviceScannedTrails.length) {
+    bar.classList.add("hidden");
+    return;
+  }
+  bar.classList.remove("hidden");
+  const counts = {};
+  for (const t of deviceScannedTrails) {
+    counts[t.folder] = (counts[t.folder] || 0) + 1;
+  }
+  wrap.innerHTML = deviceAvailableFolders
+    .map((folder) => {
+      const on = deviceActiveFolders.has(folder);
+      const label = _isActivityFolder(folder) ? "Activities" : folder;
+      return `<button type="button" class="filter-chip ${on ? "active" : ""}" data-dev-folder="${escapeHtml(folder)}">${escapeHtml(label)} (${counts[folder] || 0})</button>`;
+    })
+    .join("");
+  wrap.querySelectorAll(".filter-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const f = btn.dataset.devFolder;
+      if (deviceActiveFolders.has(f)) deviceActiveFolders.delete(f);
+      else deviceActiveFolders.add(f);
+      renderDeviceFolderFilters();
+      renderDeviceTrailsList();
+    });
+  });
+}
 
 function renderDeviceTrailsList() {
   const listEl = document.getElementById("device-trails-list");
-  const total = deviceScannedTrails.length;
-  document.getElementById("device-trails-counter").textContent =
-    total ? `Found ${total} trail(s) on device • ${deviceSelectedPaths.size} selected` : "No trails found on connected device";
+  const totalAll = deviceScannedTrails.length;
+  const visible = getFilteredDeviceTrails();
+  const total = visible.length;
+  document.getElementById("device-trails-counter").textContent = totalAll
+    ? `Showing ${total} of ${totalAll} trail(s) • ${deviceSelectedPaths.size} selected`
+    : "No trails found on connected device";
   document.getElementById("btn-dev-select-all").disabled = total === 0;
   document.getElementById("btn-dev-clear").disabled = deviceSelectedPaths.size === 0;
   const impBtn = document.getElementById("btn-dev-import");
   impBtn.disabled = deviceSelectedPaths.size === 0;
   impBtn.textContent = `↓ Import Selected (${deviceSelectedPaths.size})`;
 
-  if (!total) {
-    listEl.innerHTML = `<div class="empty-state small">No Garmin USB device or .gpx/.fit trails detected. Plug in your watch or paste a folder path above.</div>`;
+  if (!totalAll) {
+    listEl.innerHTML = `<div class="empty-state small">${
+      IS_MAC
+        ? "No Garmin USB drive detected. On macOS, modern Garmin MTP watches (Fenix 6/7/8, Epix, Forerunner) don't mount in Finder — copy your .fit/.gpx files to a folder using free <b>OpenMTP</b> (quit Garmin Express first), then paste that folder path above."
+        : "No Garmin USB/MTP device or .gpx/.fit trails detected. Plug in your watch or paste a folder path above."
+    }</div>`;
     return;
   }
 
-  listEl.innerHTML = deviceScannedTrails
+  if (!total) {
+    listEl.innerHTML = `<div class="empty-state small">No trails match the selected folder filters above — click <b>Activities</b> or another filter chip to show them.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = visible
     .map((t) => {
       const checked = deviceSelectedPaths.has(t.file_path);
+      const dateStr =
+        t.mtime && t.mtime > 0
+          ? new Date(t.mtime * 1000).toISOString().slice(0, 10)
+          : "";
       return `
         <div class="device-trail-row ${checked ? "selected-row" : ""}" data-fpath="${escapeHtml(t.file_path)}">
           <input type="checkbox" ${checked ? "checked" : ""} />
           <div style="flex:1;">
             <b>${escapeHtml(t.name)}</b>
-            <div class="muted small">${escapeHtml(t.device_name)} • ${escapeHtml(t.folder)} • .${escapeHtml(t.ext)} (${t.size_kb} KB)</div>
+            <div class="muted small">${escapeHtml(t.device_name)} • ${escapeHtml(t.folder)}${dateStr ? ` • ${dateStr}` : ""} • .${escapeHtml(t.ext)}${t.size_kb > 0 ? ` (${t.size_kb} KB)` : ""}</div>
           </div>
           <span class="mini-tag device">⌚ On Device</span>
         </div>
@@ -5927,29 +6026,66 @@ async function runDeviceScan() {
   const btn = document.getElementById("btn-scan-device");
   btn.disabled = true;
   btn.textContent = "Scanning...";
+  bgTaskStart("device-scan", "Scanning connected Garmin device...");
   try {
     const q = customDir ? `?root_dir=${encodeURIComponent(customDir)}` : "";
     const res = await api(`/api/devices/trails${q}`);
     deviceScannedTrails = res.trails || [];
     deviceSelectedPaths.clear();
+
+    // Build folder filter list; default to everything selected EXCEPT Activities
+    const folderSet = [...new Set(deviceScannedTrails.map((t) => t.folder).filter(Boolean))];
+    folderSet.sort((a, b) => {
+      const aAct = _isActivityFolder(a) ? 1 : 0;
+      const bAct = _isActivityFolder(b) ? 1 : 0;
+      if (aAct !== bAct) return aAct - bAct;
+      return a.localeCompare(b);
+    });
+    deviceAvailableFolders = folderSet;
+    deviceActiveFolders.clear();
+    for (const f of folderSet) {
+      if (!_isActivityFolder(f)) deviceActiveFolders.add(f);
+    }
+    const filterInput = document.getElementById("device-filter-input");
+    if (filterInput) filterInput.value = "";
+    renderDeviceFolderFilters();
     renderDeviceTrailsList();
     if (res.count > 0) {
       toast(`Found ${res.count} trail(s) on device!`);
     } else if (!customDir && !(res.usb_devices || []).length) {
-      toast("No Garmin USB drive detected. Plug in your watch or enter a folder path.", "warn");
+      toast("No Garmin USB/MTP device detected. Plug in your watch or enter a folder path.", "warn");
     }
   } catch (err) {
     toast(`Device scan failed: ${err.message}`, "err");
   } finally {
+    bgTaskEnd("device-scan");
     btn.disabled = false;
     btn.textContent = "Scan Device";
   }
+}
+
+const _devFilterInput = document.getElementById("device-filter-input");
+if (_devFilterInput) {
+  _devFilterInput.addEventListener("input", () => renderDeviceTrailsList());
+}
+const _devSortBy = document.getElementById("device-sort-by");
+if (_devSortBy) {
+  _devSortBy.addEventListener("change", () => renderDeviceTrailsList());
 }
 
 document.getElementById("btn-open-device-sync").addEventListener("click", () => {
   document.getElementById("device-sync-modal").classList.remove("hidden");
   runDeviceScan();
 });
+const _toggleImportBtn = document.getElementById("btn-toggle-import-box");
+if (_toggleImportBtn) {
+  _toggleImportBtn.addEventListener("click", () => {
+    const body = document.getElementById("import-subwindow-body");
+    if (!body) return;
+    const collapsed = body.classList.toggle("hidden");
+    _toggleImportBtn.textContent = collapsed ? "▸" : "▾";
+  });
+}
 document.getElementById("btn-close-device-sync").addEventListener("click", () => {
   document.getElementById("device-sync-modal").classList.add("hidden");
 });
@@ -5960,7 +6096,7 @@ document.getElementById("device-sync-modal").addEventListener("click", (e) => {
 });
 document.getElementById("btn-scan-device").addEventListener("click", runDeviceScan);
 document.getElementById("btn-dev-select-all").addEventListener("click", () => {
-  for (const t of deviceScannedTrails) deviceSelectedPaths.add(t.file_path);
+  for (const t of getFilteredDeviceTrails()) deviceSelectedPaths.add(t.file_path);
   renderDeviceTrailsList();
 });
 document.getElementById("btn-dev-clear").addEventListener("click", () => {
@@ -5971,32 +6107,199 @@ document.getElementById("btn-dev-import").addEventListener("click", async () => 
   const paths = [...deviceSelectedPaths];
   if (!paths.length) return;
   const firstDev = deviceScannedTrails.find((t) => deviceSelectedPaths.has(t.file_path))?.device_name || "Garmin Device";
-  const btn = document.getElementById("btn-dev-import");
-  btn.disabled = true;
-  btn.textContent = "Importing...";
+
+  // Close the modal right away and run the import as a background task with live x/y progress!
+  deviceSelectedPaths.clear();
+  renderDeviceTrailsList();
+  document.getElementById("device-sync-modal").classList.add("hidden");
+
+  let cancelled = false;
+  const ctrl = new AbortController();
+  bgTaskStart("device-import", `Importing 1/${paths.length} from ${firstDev}...`, () => {
+    cancelled = true;
+    ctrl.abort();
+    toast("Stopped device import");
+  });
+
+  let ok = 0, dups = 0, errs = 0;
   try {
-    const res = await api("/api/devices/import", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ file_paths: paths, device_name: firstDev }),
-    });
-    let ok = 0, dups = 0, errs = 0;
-    for (const r of res.results || []) {
-      if (r.status === "imported") ok++;
-      else if (String(r.status).startsWith("duplicate")) dups++;
-      else errs++;
+    for (let i = 0; i < paths.length; i++) {
+      if (cancelled) break;
+      const fp = paths[i];
+      const fname = fp.split(/[|/\\]/).pop() || "trail";
+      bgTaskUpdate("device-import", `Importing ${i + 1}/${paths.length}: ${fname}`);
+      const res = await api("/api/devices/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ file_paths: [fp], device_name: firstDev }),
+        signal: ctrl.signal,
+      });
+      for (const r of res.results || []) {
+        if (r.status === "imported") ok++;
+        else if (String(r.status).startsWith("duplicate")) dups++;
+        else errs++;
+      }
+      // Stream newly imported trails into My Trails as they arrive
+      if ((i + 1) % 3 === 0 || i === paths.length - 1) {
+        refreshLibrary();
+      }
     }
-    toast(`Device import: ${ok} imported, ${dups} duplicate(s), ${errs} error(s)`, errs ? "warn" : "ok");
-    deviceSelectedPaths.clear();
-    document.getElementById("device-sync-modal").classList.add("hidden");
-    refreshLibrary();
+    if (!cancelled) {
+      toast(`Device import: ${ok} imported, ${dups} duplicate(s), ${errs} error(s)`, errs ? "warn" : "ok");
+    } else if (ok > 0) {
+      refreshLibrary();
+    }
   } catch (err) {
-    toast(`Device import failed: ${err.message}`, "err");
+    if (err?.name !== "AbortError") {
+      toast(`Device import failed: ${err.message}`, "err");
+    } else if (ok > 0) {
+      refreshLibrary();
+    }
   } finally {
-    btn.disabled = false;
-    renderDeviceTrailsList();
+    bgTaskEnd("device-import");
   }
 });
+
+/* ==================== GPX HEALTH / NEEDS ATTENTION ==================== */
+let gpxHealthIssues = [];
+
+function renderAttentionModal() {
+  const listEl = document.getElementById("attention-list");
+  if (!listEl) return;
+  if (!gpxHealthIssues.length) {
+    listEl.innerHTML = `<div class="empty-state small">All GPX files in your library look healthy!</div>`;
+    return;
+  }
+  listEl.innerHTML = gpxHealthIssues
+    .map((item) => {
+      const isErr = item.status === "error";
+      const badge = isErr
+        ? `<span class="status-tag" style="background:rgba(239,68,68,0.18);color:#f87171;">Error</span>`
+        : `<span class="status-tag" style="background:rgba(251,191,36,0.16);color:#fcd34d;">Warning</span>`;
+      const ul = (item.issues || [])
+        .map((iss) => `<li>${escapeHtml(iss.message)}</li>`)
+        .join("");
+      return `
+        <div class="attention-row ${isErr ? "is-error" : ""}">
+          <div style="flex:1;min-width:0;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              ${badge}
+              <b>${escapeHtml(item.name)}</b>
+              <span class="muted small">${escapeHtml(item.state || "")}${item.country ? `, ${escapeHtml(item.country)}` : ""}</span>
+            </div>
+            <ul class="attention-issues">${ul}</ul>
+          </div>
+          <div class="attention-actions">
+            ${
+              item.auto_fixable
+                ? `<button class="btn btn-sm btn-primary" type="button" onclick="window.autofixGpxHealth(${item.trail_id})">🔧 Auto-Fix</button>`
+                : ""
+            }
+            ${
+              !isErr
+                ? `<button class="btn btn-sm" type="button" onclick="window.editGpxFromAttention(${item.trail_id})">✏ Edit GPX</button>`
+                : ""
+            }
+            <button class="btn btn-sm btn-ghost" type="button" onclick="window.dismissGpxHealth(${item.trail_id})" title="Ignore this warning">Dismiss</button>
+            <button class="btn btn-sm btn-ghost btn-danger-ghost" type="button" onclick="window.deleteFromAttention(${item.trail_id})">🗑 Delete</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+async function pollGpxHealth() {
+  try {
+    const res = await api("/api/health/gpx");
+    gpxHealthIssues = res.issues || [];
+    const pill = document.getElementById("btn-open-attention");
+    if (pill) {
+      if (gpxHealthIssues.length > 0) {
+        pill.textContent = `⚠ Needs Attention (${gpxHealthIssues.length})`;
+        pill.classList.remove("hidden");
+      } else {
+        pill.classList.add("hidden");
+      }
+    }
+    const modal = document.getElementById("attention-modal");
+    if (modal && !modal.classList.contains("hidden")) {
+      renderAttentionModal();
+    }
+  } catch {}
+}
+
+window.autofixGpxHealth = async (trailId) => {
+  try {
+    const res = await api(`/api/health/gpx/${trailId}/autofix`, { method: "POST" });
+    const summary = (res.changes || []).join(", ") || "re-checked";
+    toast(`Auto-fix complete (${summary})`, res.status === "ok" ? "ok" : "warn");
+    await pollGpxHealth();
+    refreshLibrary();
+  } catch (err) {
+    toast(`Auto-fix failed: ${err.message}`, "err");
+  }
+};
+
+window.dismissGpxHealth = async (trailId) => {
+  try {
+    await api(`/api/health/gpx/${trailId}/dismiss`, { method: "POST" });
+    await pollGpxHealth();
+  } catch (err) {
+    toast(`Dismiss failed: ${err.message}`, "err");
+  }
+};
+
+window.editGpxFromAttention = (trailId) => {
+  document.getElementById("attention-modal").classList.add("hidden");
+  window.openGpxEditor(trailId);
+};
+
+window.deleteFromAttention = (trailId) => {
+  document.getElementById("attention-modal").classList.add("hidden");
+  window.openDeleteTrailModal(trailId);
+};
+
+const _btnOpenAttention = document.getElementById("btn-open-attention");
+if (_btnOpenAttention) {
+  _btnOpenAttention.addEventListener("click", () => {
+    document.getElementById("attention-modal").classList.remove("hidden");
+    renderAttentionModal();
+    pollGpxHealth();
+  });
+}
+const _btnCloseAttention = document.getElementById("btn-close-attention");
+if (_btnCloseAttention) {
+  _btnCloseAttention.addEventListener("click", () => {
+    document.getElementById("attention-modal").classList.add("hidden");
+  });
+}
+const _attModal = document.getElementById("attention-modal");
+if (_attModal) {
+  _attModal.addEventListener("click", (e) => {
+    if (e.target.id === "attention-modal") _attModal.classList.add("hidden");
+  });
+}
+const _triggerHealthScan = async () => {
+  try {
+    await api("/api/health/gpx/scan?force_all=true", { method: "POST" });
+    toast("Running low-priority GPX health check in background...");
+    setTimeout(pollGpxHealth, 2500);
+    setTimeout(pollGpxHealth, 7000);
+  } catch (err) {
+    toast(`Health check failed: ${err.message}`, "err");
+  }
+};
+const _btnAttRescan = document.getElementById("btn-attention-rescan");
+if (_btnAttRescan) _btnAttRescan.addEventListener("click", _triggerHealthScan);
+const _btnCheckHealth = document.getElementById("btn-check-gpx-health");
+if (_btnCheckHealth) _btnCheckHealth.addEventListener("click", _triggerHealthScan);
+
+// Gentle background polling (starts 8s after load, every 30s)
+setTimeout(() => {
+  pollGpxHealth();
+  setInterval(pollGpxHealth, 30000);
+}, 8000);
 
 /* ==================== DELETE TRAIL MODAL ==================== */
 let pendingDeleteTrailId = null;
