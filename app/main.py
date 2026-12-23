@@ -1075,8 +1075,10 @@ def api_cache_stats() -> dict[str, Any]:
 @app.delete("/api/cache")
 def api_clear_cache() -> dict[str, Any]:
     from app.database import clear_discovered_cache
+    from app.http_client import _OSM_BBOX_CACHE
 
     removed = clear_discovered_cache()
+    _OSM_BBOX_CACHE.clear()
     return {"cleared": removed}
 
 
