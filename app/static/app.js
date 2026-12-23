@@ -2990,6 +2990,7 @@ function renderExploreLayer() {
   if (exploreMap.getSource("explore-badges")) {
     exploreMap.getSource("explore-badges").setData({ type: "FeatureCollection", features: badgeFeatures });
   }
+  renderExploreSidebarList(decorated);
 
   const bar = document.getElementById("explore-bottom-bar");
   if (exploreFeatures.length > 0) {
@@ -3003,6 +3004,63 @@ function renderExploreLayer() {
   dlBtn.disabled = exploreSelectedKeys.size === 0;
   dlBtn.textContent = `Download Selected (${exploreSelectedKeys.size})`;
 }
+
+function renderExploreSidebarList(decorated) {
+  const listEl = document.getElementById("explore-trail-list");
+  const cntEl = document.getElementById("explore-list-count");
+  if (!listEl) return;
+  if (cntEl) cntEl.textContent = `(${decorated.length})`;
+  if (!decorated.length) {
+    listEl.innerHTML = `<div class="empty-state small">No trails in view yet. Zoom in closer to auto-discover trails.</div>`;
+    return;
+  }
+  listEl.innerHTML = decorated
+    .map((f) => {
+      const p = f.properties;
+      const isSel = !!p._selected;
+      const col = isSel ? "#facc15" : (p._color || "#38bdf8");
+      const txtCol = isSel ? "#0b1116" : "#ffffff";
+      const safeKey = escapeHtml(p.cache_key);
+      const tag = p.already_downloaded ? " • ★" : "";
+      return `
+        <div class="explore-trail-row ${isSel ? "selected" : ""}" style="border-left-color:${col};" onclick="window.focusExploreTrail('${safeKey}')">
+          <div class="explore-row-top">
+            <span class="explore-num-pill" style="background:${col};color:${txtCol};">#${p._num}</span>
+            <span class="explore-row-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
+          </div>
+          <div class="explore-row-bottom">
+            <span>${fmtDist(p.distance_km)} • ${escapeHtml(p.route_type || "")}${tag}</span>
+            <span class="explore-row-btns" onclick="event.stopPropagation()">
+              <button class="btn btn-sm ${isSel ? "btn-primary" : "btn-ghost"}" type="button" title="${isSel ? "Unselect" : "Select for download"}" onclick="window.toggleExploreSelect('${safeKey}')">${isSel ? "✓" : "+"}</button>
+              <button class="btn btn-sm btn-ghost" type="button" title="Preview elevation" onclick="window.previewExploreTrail('${safeKey}')">🗺</button>
+              <button class="btn btn-sm btn-ghost" type="button" title="Save GPX to library" onclick="window.downloadExploreSingle('${safeKey}')">⬇</button>
+            </span>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+window.focusExploreTrail = (key) => {
+  const f = exploreFeatures.find((x) => x.properties.cache_key === key);
+  if (!f || !exploreMap) return;
+  const mid = _exploreFeatureMidpoint(f.geometry);
+  if (mid && mid.length >= 2) {
+    exploreMap.easeTo({ center: [mid[0], mid[1]], zoom: Math.max(exploreMap.getZoom(), 13.2), duration: 500 });
+  }
+};
+
+document.getElementById("btn-explore-sidebar-close").addEventListener("click", () => {
+  document.getElementById("explore-sidebar").classList.add("hidden");
+  document.getElementById("btn-explore-sidebar-open").classList.remove("hidden");
+  if (exploreMap) setTimeout(() => exploreMap.resize(), 40);
+});
+document.getElementById("btn-explore-sidebar-open").addEventListener("click", () => {
+  document.getElementById("explore-sidebar").classList.remove("hidden");
+  document.getElementById("btn-explore-sidebar-open").classList.add("hidden");
+  if (exploreMap) setTimeout(() => exploreMap.resize(), 40);
+});
 
 async function loadCachedInExploreView() {
   const info = exploreBboxInfo();
