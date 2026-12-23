@@ -3050,7 +3050,7 @@ function scheduleExploreAutoScan() {
     if (!nowInfo || !nowInfo.ok || exploreScanInFlight) return;
     exploreLastAutoBbox = _exploreBboxKey(nowInfo);
     runExploreScan(false);
-  }, 600);
+  }, 850);
 }
 
 async function runExploreScan(refresh = false) {
@@ -3085,7 +3085,6 @@ async function runExploreScan(refresh = false) {
         .filter(([, cnt]) => cnt > 0)
         .map(([k, cnt]) => `${k}: ${cnt}`);
       badge.textContent = `Found ${res.count} trail(s) (${parts.join(", ") || "cached"})`;
-      refreshLibrary();
     }
   } catch (err) {
     toast(`Explore failed: ${err.message}`, "err");
@@ -3259,8 +3258,12 @@ function ensureExploreMap() {
 
   exploreMap.on("load", () => {
     exploreMapLoaded = true;
+    // Use fast flat mercator when zoomed into a local region to prevent globe tessellation stalls
+    exploreIsGlobe = exploreMap.getZoom() < 7;
+    const projBtn = document.getElementById("btn-explore-projection");
+    if (projBtn) projBtn.textContent = exploreIsGlobe ? "3D Globe" : "Flat Map";
     try {
-      exploreMap.setProjection({ type: "globe" });
+      exploreMap.setProjection({ type: exploreIsGlobe ? "globe" : "mercator" });
     } catch {}
 
     exploreMap.addSource("explore-terrain-dem", {
@@ -3338,8 +3341,7 @@ function ensureExploreMap() {
       layout: {
         "text-field": ["to-string", ["get", "_num"]],
         "text-size": 10.5,
-        "text-allow-overlap": true,
-        "text-ignore-placement": true,
+        "text-allow-overlap": false,
       },
       paint: {
         "text-color": ["case", ["get", "_selected"], "#0b1116", "#ffffff"],
@@ -3349,11 +3351,15 @@ function ensureExploreMap() {
     });
 
     const hoverPop = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 12, maxWidth: "300px" });
+    let lastExploreHoverKey = null;
     const showExploreHover = (e) => {
       exploreMap.getCanvas().style.cursor = "pointer";
       const f = e.features?.[0];
       if (!f) return;
       const p = f.properties;
+      hoverPop.setLngLat(e.lngLat);
+      if (p.cache_key === lastExploreHoverKey && hoverPop.isOpen()) return;
+      lastExploreHoverKey = p.cache_key;
       let acts = p.activities;
       if (typeof acts === "string") {
         try { acts = JSON.parse(acts); } catch { acts = []; }
@@ -3363,7 +3369,6 @@ function ensureExploreMap() {
         ? `<span style="display:inline-block;background:${badgeColor};color:${p._selected ? "#0b1116" : "#fff"};border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${p._num}</span>`
         : "";
       hoverPop
-        .setLngLat(e.lngLat)
         .setHTML(
           `
           <div class="popup-title" style="font-size:13px;margin-bottom:2px;">${badgeHtml}${escapeHtml(p.name)}</div>
@@ -3378,6 +3383,7 @@ function ensureExploreMap() {
         .addTo(exploreMap);
     };
     const clearExploreHover = () => {
+      lastExploreHoverKey = null;
       exploreMap.getCanvas().style.cursor = exploreIsBoxZoom ? "crosshair" : "";
       hoverPop.remove();
     };
@@ -3422,8 +3428,12 @@ function ensureExploreMap() {
 
     exploreMap.on("moveend", () => {
       updateExploreScanButton();
-      loadCachedInExploreView();
-      scheduleExploreAutoScan();
+      const info = exploreBboxInfo();
+      if (info && info.ok) {
+        scheduleExploreAutoScan();
+      } else {
+        loadCachedInExploreView();
+      }
       const activeLayer = document.querySelector("#explore-basemap-switcher .map-btn.active")?.dataset.layer || "topo";
       updateSatelliteDateBadge(exploreMap, "explore-sat-date-badge", activeLayer);
       if (exploreIsWeather) {
@@ -5262,6 +5272,12 @@ document.getElementById("btn-explore-from-map").addEventListener("click", () => 
   const jumpAndScan = () => {
     if (!exploreMap) return;
     exploreMap.resize();
+    if (exploreIsGlobe) {
+      exploreIsGlobe = false;
+      const projBtn = document.getElementById("btn-explore-projection");
+      if (projBtn) projBtn.textContent = "Flat Map";
+      try { exploreMap.setProjection({ type: "mercator" }); } catch {}
+    }
     exploreMap.jumpTo({ center: [c.lng, c.lat], zoom: z, pitch: 0, bearing: 0 });
     exploreLastAutoBbox = "";
     updateExploreScanButton();
