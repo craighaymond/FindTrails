@@ -555,7 +555,15 @@ def scan_device_trails(root_dir: str | None = None) -> dict[str, Any]:
     for dev_name, root in roots_to_scan:
         # Look in standard Garmin folders first, else scan custom folder directly
         subfolders: list[tuple[str, Path]] = []
-        garmin_dir = root / "GARMIN" if (root / "GARMIN").exists() else (root / "Garmin" if (root / "Garmin").exists() else None)
+        garmin_dir = (
+            root / "GARMIN"
+            if (root / "GARMIN").exists()
+            else (
+                root / "Garmin"
+                if (root / "Garmin").exists()
+                else (root if (root.name.lower() == "garmin" or (root / "Courses").is_dir() or (root / "NewFiles").is_dir()) else None)
+            )
+        )
         if garmin_dir and garmin_dir.is_dir():
             for label, sub in (
                 ("Activity", garmin_dir / "Activity"),

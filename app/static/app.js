@@ -6929,6 +6929,7 @@ async function runDeviceScan() {
     if (filterInput) filterInput.value = "";
     renderDeviceFolderFilters();
     renderDeviceTrailsList();
+    await refreshDeviceSyncPlan();
     if (res.count > 0) {
       toast(`Found ${res.count} trail(s) on device!`);
     } else if (!customDir && !(res.usb_devices || []).length) {
@@ -6974,6 +6975,149 @@ document.getElementById("device-sync-modal").addEventListener("click", (e) => {
   }
 });
 document.getElementById("btn-scan-device").addEventListener("click", runDeviceScan);
+
+let lastDeviceSyncPlan = null;
+
+async function refreshDeviceSyncPlan() {
+  const summaryEl = document.getElementById("device-full-sync-summary");
+  const fullBtn = document.getElementById("btn-dev-full-sync");
+  if (!summaryEl || !fullBtn) return;
+
+  const customDir = (document.getElementById("device-custom-dir")?.value || "").trim();
+  const incAct = !!document.getElementById("device-sync-include-activities")?.checked;
+  const params = new URLSearchParams();
+  if (customDir) params.set("root_dir", customDir);
+  if (incAct) params.set("include_activities", "true");
+
+  summaryEl.textContent = "Checking what's new on your watch vs. My Trails...";
+  fullBtn.disabled = true;
+  try {
+    const plan = await api(`/api/devices/sync-plan?${params.toString()}`);
+    lastDeviceSyncPlan = plan;
+    const impN = (plan.to_import || []).length;
+    const pushN = plan.can_push ? (plan.to_push || []).length : 0;
+    const syncedN = plan.already_synced || 0;
+
+    if (!plan.can_push && impN === 0) {
+      summaryEl.innerHTML = IS_MAC
+        ? "No mounted Garmin USB folder found. On macOS, point <b>Optional Custom Folder</b> to a folder synced with OpenMTP/Commander One, or use <b>Send to Device → Garmin Connect Web</b>."
+        : "No Garmin watch detected yet. Plug in your watch via USB (or pick a folder above) and click <b>Scan Device</b>.";
+      fullBtn.disabled = true;
+      fullBtn.textContent = "🔄 Full Two-Way Sync";
+      return;
+    }
+
+    if (impN === 0 && pushN === 0) {
+      summaryEl.innerHTML = `<span style="color:#86efac;font-weight:600;">✓ All caught up!</span> <b>${escapeHtml(plan.device_name)}</b> and My Trails are already in sync (${syncedN} trail${syncedN === 1 ? "" : "s"}).`;
+      fullBtn.disabled = true;
+      fullBtn.textContent = "✓ Already In Sync";
+      return;
+    }
+
+    const parts = [];
+    if (impN > 0) parts.push(`<b>↓ ${impN}</b> new on watch → import`);
+    if (pushN > 0) parts.push(`<b>↑ ${pushN}</b> new in My Trails → send to watch`);
+    if (syncedN > 0) parts.push(`${syncedN} already in sync`);
+    summaryEl.innerHTML = `<b>${escapeHtml(plan.device_name)}</b>: ${parts.join(" • ")} <span class="muted">(non-destructive)</span>`;
+    fullBtn.disabled = false;
+    fullBtn.textContent = `🔄 Sync All (${impN + pushN})`;
+  } catch (err) {
+    lastDeviceSyncPlan = null;
+    summaryEl.textContent = `Could not build sync plan: ${err.message}`;
+    fullBtn.disabled = true;
+  }
+}
+
+const _devIncAct = document.getElementById("device-sync-include-activities");
+if (_devIncAct) {
+  _devIncAct.addEventListener("change", () => refreshDeviceSyncPlan());
+}
+
+const _btnFullSync = document.getElementById("btn-dev-full-sync");
+if (_btnFullSync) {
+  _btnFullSync.addEventListener("click", async () => {
+    const plan = lastDeviceSyncPlan;
+    if (!plan) return;
+    const toImport = plan.to_import || [];
+    const toPush = plan.can_push ? (plan.to_push || []) : [];
+    const total = toImport.length + toPush.length;
+    if (!total) return;
+
+    document.getElementById("device-sync-modal").classList.add("hidden");
+
+    let cancelled = false;
+    const ctrl = new AbortController();
+    bgTaskStart("device-full-sync", `Syncing ${total} trail(s) with ${plan.device_name}...`, () => {
+      cancelled = true;
+      ctrl.abort();
+      toast("Stopped Full Sync");
+    });
+
+    let imported = 0, dups = 0, pushed = 0, errs = 0;
+    let step = 0;
+    try {
+      // 1. Pull missing trails from watch -> FindTrails
+      for (let i = 0; i < toImport.length; i++) {
+        if (cancelled) break;
+        step++;
+        const item = toImport[i];
+        bgTaskUpdate("device-full-sync", `Sync ${step}/${total} • Importing: ${item.name || item.filename}`);
+        try {
+          const res = await api("/api/devices/import", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ file_paths: [item.file_path], device_name: plan.device_name }),
+            signal: ctrl.signal,
+          });
+          for (const r of res.results || []) {
+            if (r.status === "imported") imported++;
+            else if (String(r.status).startsWith("duplicate")) dups++;
+            else errs++;
+          }
+        } catch (err) {
+          if (cancelled || err?.name === "AbortError") break;
+          errs++;
+        }
+        if ((i + 1) % 3 === 0 || i === toImport.length - 1) refreshLibrary();
+      }
+
+      // 2. Push missing local trails from FindTrails -> watch
+      for (let i = 0; i < toPush.length; i++) {
+        if (cancelled) break;
+        step++;
+        const item = toPush[i];
+        bgTaskUpdate("device-full-sync", `Sync ${step}/${total} • Sending to ${plan.device_name}: ${item.name}`);
+        try {
+          await api(`/api/trails/${item.id}/send-to-usb`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ target_dir: plan.target_dir }),
+            signal: ctrl.signal,
+          });
+          pushed++;
+        } catch (err) {
+          if (cancelled || err?.name === "AbortError") break;
+          errs++;
+        }
+      }
+
+      refreshLibrary();
+      const summaryParts = [];
+      if (imported > 0) summaryParts.push(`Imported ${imported} from ${plan.device_name}`);
+      if (pushed > 0) summaryParts.push(`Sent ${pushed} to ${plan.device_name}`);
+      if (dups > 0) summaryParts.push(`${dups} already in library`);
+      if (errs > 0) summaryParts.push(`${errs} failed`);
+      toast(
+        cancelled
+          ? `Full Sync stopped (${summaryParts.join(" • ") || "no changes"})`
+          : `✓ Full Sync complete! ${summaryParts.join(" • ") || "Everything already in sync"}`,
+        errs > 0 ? "warn" : "ok"
+      );
+    } finally {
+      bgTaskEnd("device-full-sync");
+    }
+  });
+}
 document.getElementById("btn-dev-select-all").addEventListener("click", () => {
   for (const t of getFilteredDeviceTrails()) deviceSelectedPaths.add(t.file_path);
   renderDeviceTrailsList();

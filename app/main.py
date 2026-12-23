@@ -870,6 +870,138 @@ def api_list_device_trails(root_dir: str | None = Query(default=None)) -> dict[s
     return scan_device_trails(root_dir=root_dir)
 
 
+def _norm_sync_name(name: str) -> str:
+    import re
+    s = Path(name or "").stem.lower()
+    s = re.sub(r"[^a-z0-9]+", " ", s).strip()
+    return s
+
+
+def _is_activity_folder_name(folder: str) -> bool:
+    f = (folder or "").strip().lower()
+    return f in ("activity", "activities", "monitor", "sports", "workouts") or "activit" in f
+
+
+@app.get("/api/devices/sync-plan")
+def api_device_sync_plan(
+    root_dir: str | None = Query(default=None),
+    include_activities: bool = Query(default=False),
+) -> dict[str, Any]:
+    """
+    Compute a non-destructive two-way sync plan between the connected Garmin device
+    (or custom folder) and the local FindTrails library.
+    """
+    scan = scan_device_trails(root_dir=root_dir)
+    dev_trails = scan.get("trails") or []
+    usb_devices = scan.get("usb_devices") or []
+
+    device_name = "Garmin Device"
+    target_dir = ""
+    if root_dir and root_dir.strip():
+        rd = Path(root_dir.strip())
+        device_name = rd.name or "Custom Folder"
+        if rd.exists() and rd.is_dir():
+            nf = rd / "NewFiles"
+            gf = rd / "GARMIN" / "NewFiles"
+            if nf.is_dir():
+                target_dir = str(nf)
+            elif gf.is_dir():
+                target_dir = str(gf)
+            else:
+                target_dir = str(rd)
+    elif usb_devices:
+        device_name = usb_devices[0].get("name") or "Garmin Device"
+        target_dir = usb_devices[0].get("target_dir") or ""
+
+    local_trails = list_trails(include_geojson=False)
+
+    # Index what's already in the local library by source_id, filename stem, and normalized name
+    local_source_ids: set[str] = set()
+    local_norm_names: set[str] = set()
+    for lt in local_trails:
+        sid = str(lt.get("source_id") or "").strip().lower()
+        if sid:
+            local_source_ids.add(sid)
+        nm = _norm_sync_name(lt.get("name") or "")
+        if nm:
+            local_norm_names.add(nm)
+        fp = lt.get("file_path") or ""
+        if fp:
+            fn = _norm_sync_name(Path(fp).name)
+            if fn:
+                local_norm_names.add(fn)
+
+    # Index what's already on the device (normalized names & filenames)
+    device_norm_names: set[str] = set()
+    to_import: list[dict[str, Any]] = []
+    already_synced = 0
+
+    for dt in dev_trails:
+        folder = str(dt.get("folder") or "")
+        is_act = _is_activity_folder_name(folder)
+        fname = str(dt.get("filename") or "")
+        dname = str(dt.get("name") or fname)
+        norm_fn = _norm_sync_name(fname)
+        norm_dn = _norm_sync_name(dname)
+        if not is_act:
+            if norm_fn:
+                device_norm_names.add(norm_fn)
+            if norm_dn:
+                device_norm_names.add(norm_dn)
+
+        if is_act and not include_activities:
+            continue
+
+        already_local = (
+            fname.lower() in local_source_ids
+            or (norm_fn and norm_fn in local_norm_names)
+            or (norm_dn and norm_dn in local_norm_names)
+        )
+        if already_local:
+            already_synced += 1
+        else:
+            to_import.append(
+                {
+                    "file_path": dt.get("file_path"),
+                    "name": dname,
+                    "filename": fname,
+                    "folder": folder,
+                }
+            )
+
+    # Local trails that aren't on the device yet (skip recorded activities so Courses stay clean)
+    to_push: list[dict[str, Any]] = []
+    for lt in local_trails:
+        src = str(lt.get("source") or "").lower()
+        # Skip recorded workout logs when pushing Courses to watch
+        if src == "strava_activity":
+            continue
+        fp = Path(lt.get("file_path") or "")
+        if not fp.exists():
+            continue
+        nm = _norm_sync_name(lt.get("name") or "")
+        fn = _norm_sync_name(fp.name)
+        if (nm and nm in device_norm_names) or (fn and fn in device_norm_names):
+            continue
+        to_push.append(
+            {
+                "id": lt["id"],
+                "name": lt.get("name") or fp.stem,
+                "filename": fp.name,
+            }
+        )
+
+    return {
+        "device_name": device_name,
+        "target_dir": target_dir,
+        "can_push": bool(target_dir),
+        "usb_devices": usb_devices,
+        "to_import": to_import,
+        "to_push": to_push,
+        "already_synced": already_synced,
+    }
+
+
 @app.post("/api/devices/import")
 async def api_import_device_trails(req: DeviceImportRequest) -> dict[str, Any]:
     import asyncio
