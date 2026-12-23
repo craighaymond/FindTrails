@@ -6,7 +6,7 @@
   <title>FindTrails</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=1.0.9" />
+  <link rel="stylesheet" href="/static/styles.css?v=1.0.10" />
 </head>
 <body>
   <header class="topbar">
@@ -147,6 +147,9 @@
           <span><i class="legend-dot" style="background:#4ade80;"></i>USFS</span>
           <span><i class="legend-dot" style="background:#c084fc;"></i>NPS</span>
           <span><i class="legend-dot" style="background:#60a5fa;"></i>State</span>
+          <span><i class="legend-dot" style="background:#fb923c;"></i>Tribal (BIA)</span>
+          <span><i class="legend-dot" style="background:#2dd4bf;"></i>FWS</span>
+          <span><i class="legend-dot" style="background:#f472b6;"></i>DOD</span>
         </div>
         <div class="map-hint" id="map-hint">
           Spin &amp; zoom the globe (Shift+Drag or Box Zoom to zoom a region) — routes appear as you zoom in.
@@ -384,6 +387,7 @@
           </div>
           <div class="chip-bar" id="explore-chips">
             <button type="button" class="filter-chip active" data-chip="all">All</button>
+            <button type="button" class="filter-chip" data-chip="library" style="border-color:rgba(255,107,43,0.55);color:#fdba74;">My Trails</button>
             <button type="button" class="filter-chip" data-chip="hiking"><span class="chip-ico" data-ico="hiking"></span>Hiking</button>
             <button type="button" class="filter-chip" data-chip="bike"><span class="chip-ico" data-ico="bike"></span>Bike / MTB</button>
             <button type="button" class="filter-chip" data-chip="horse"><span class="chip-ico" data-ico="horse"></span>Horse</button>
@@ -403,6 +407,9 @@
             <span><i class="legend-dot" style="background:#4ade80;"></i>USFS</span>
             <span><i class="legend-dot" style="background:#c084fc;"></i>NPS</span>
             <span><i class="legend-dot" style="background:#60a5fa;"></i>State</span>
+            <span><i class="legend-dot" style="background:#fb923c;"></i>Tribal (BIA)</span>
+            <span><i class="legend-dot" style="background:#2dd4bf;"></i>FWS</span>
+            <span><i class="legend-dot" style="background:#f472b6;"></i>DOD</span>
           </div>
         </div>
 
@@ -545,7 +552,7 @@
               <button class="btn btn-primary" id="btn-save-settings" type="button">Save Settings</button>
               <button class="btn" id="btn-rescan" type="button">Rescan Library Folder</button>
               <button class="btn" id="btn-check-gpx-health" type="button" title="Run a low-priority GPX error & spike check on all trails in your library">🩺 Check GPX Health</button>
-              <button class="btn" id="btn-check-update" type="button">⬆ Check for Updates (<span id="app-version-label">v1.0.9</span>)</button>
+              <button class="btn" id="btn-check-update" type="button">⬆ Check for Updates (<span id="app-version-label">v1.0.10</span>)</button>
               <button class="btn btn-danger" id="btn-clear-cache" type="button" title="Clear all cached Explore trails (does not delete your saved My Trails GPX files)">Clear Cached Trails (<span id="cache-count">0</span>)</button>
             </div>
           </div>
@@ -901,7 +908,7 @@
     </div>
   </div>
 
-  <div id="version-corner-badge" class="version-corner-badge">FindTrails v1.0.9</div>
+  <div id="version-corner-badge" class="version-corner-badge">FindTrails v1.0.10</div>
 
   <!-- MAP RIGHT-CLICK CONTEXT MENU -->
   <div id="map-context-menu" class="map-context-menu hidden" role="menu">
@@ -945,6 +952,6 @@
   </div>
 
   <script src="https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.js"></script>
-  <script src="/static/app.js?v=1.0.9"></script>
+  <script src="/static/app.js?v=1.0.10"></script>
 </body>
 </html>

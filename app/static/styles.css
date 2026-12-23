@@ -2191,6 +2191,21 @@ input:focus, select:focus {
   white-space: nowrap;
 }
 
+.filter-chip.excluded {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: #ef4444 !important;
+  color: #fca5a5 !important;
+  text-decoration: line-through;
+}
+.filter-chip.excluded::before {
+  content: "✕";
+  display: inline-block;
+  margin-right: 3px;
+  font-weight: 700;
+  color: #f87171;
+  text-decoration: none;
+}
+
 /* ==================== MY TRAILS IMPORT SUB-WINDOW ==================== */
 .import-subwindow {
   margin: 0;

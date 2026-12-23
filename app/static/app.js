@@ -1319,23 +1319,96 @@ function _matchesTrailTypeBlob(chip, blob) {
   return true;
 }
 
+const TRI_STATE_ACTIVITY_CHIPS = new Set(["hiking", "bike", "horse", "ohv", "ski", "dogs"]);
+
+function _createChipFilterState() {
+  return { include: new Set(), exclude: new Set(), mode: "all" };
+}
+
+function _wireTriStateChipBar(containerSelector, filterState, onChange) {
+  const buttons = document.querySelectorAll(`${containerSelector} .filter-chip`);
+  const syncVisuals = () => {
+    const anyFilter = filterState.include.size > 0 || filterState.exclude.size > 0 || filterState.mode !== "all";
+    buttons.forEach((b) => {
+      const c = b.dataset.chip;
+      b.classList.remove("active", "excluded");
+      if (c === "all") {
+        if (!anyFilter) b.classList.add("active");
+      } else if (TRI_STATE_ACTIVITY_CHIPS.has(c)) {
+        if (filterState.include.has(c)) b.classList.add("active");
+        else if (filterState.exclude.has(c)) b.classList.add("excluded");
+      } else if (filterState.mode === c) {
+        b.classList.add("active");
+      }
+    });
+  };
+  buttons.forEach((btn) => {
+    const c = btn.dataset.chip;
+    if (TRI_STATE_ACTIVITY_CHIPS.has(c)) {
+      btn.title = "Click to include • Click again to exclude (hide) • Click a 3rd time to clear";
+    }
+    btn.addEventListener("click", () => {
+      if (c === "all") {
+        filterState.include.clear();
+        filterState.exclude.clear();
+        filterState.mode = "all";
+      } else if (TRI_STATE_ACTIVITY_CHIPS.has(c)) {
+        if (filterState.include.has(c)) {
+          filterState.include.delete(c);
+          filterState.exclude.add(c);
+        } else if (filterState.exclude.has(c)) {
+          filterState.exclude.delete(c);
+        } else {
+          filterState.include.add(c);
+        }
+      } else {
+        filterState.mode = filterState.mode === c ? "all" : c;
+      }
+      syncVisuals();
+      onChange();
+    });
+  });
+  syncVisuals();
+}
+
+function _trailHasActivity(kind, actsLower) {
+  if (kind === "hiking") return actsLower.some((a) => a.includes("hik") || a.includes("ped"));
+  if (kind === "bike") return actsLower.some((a) => a.includes("bike") || a.includes("mtb") || a.includes("cycl"));
+  if (kind === "horse") return actsLower.some((a) => a.includes("horse") || a.includes("pack") || a.includes("saddle"));
+  if (kind === "ohv") return actsLower.some((a) => /4wd|ohv|atv|motor|jeep/.test(a));
+  if (kind === "ski") return actsLower.some((a) => /ski|snow|nordic/.test(a));
+  if (kind === "dogs") return actsLower.some((a) => a.includes("dog") || a.includes("pet"));
+  return false;
+}
+
+const libFilterState = _createChipFilterState();
+const discoverFilterState = _createChipFilterState();
+const exploreFilterState = _createChipFilterState();
+
 function getFilteredLibraryTrails() {
-  const chip = state.libChip;
+  const mode = libFilterState.mode;
   return state.trails.filter((t) => {
     const mi = Number(t.distance_km || 0) * 0.621371;
     const rt = (t.route_type || "One-Way").toLowerCase();
     const isDev = String(t.source || "").startsWith("device");
     const blob = `${t.name || ""} ${t.source || ""} ${t.notes || ""}`.toLowerCase();
-    if (chip === "device") return isDev;
-    if (["hiking", "bike", "horse", "ohv", "ski"].includes(chip)) {
-      if (chip === "hiking") return !/4wd|4x4|jeep|ohv|atv|ski|snow/.test(blob) || /hik|walk|foot/.test(blob);
-      return _matchesTrailTypeBlob(chip, blob);
+    const hasKind = (k) =>
+      k === "hiking"
+        ? !/4wd|4x4|jeep|ohv|atv|ski|snow/.test(blob) || /hik|walk|foot/.test(blob)
+        : _matchesTrailTypeBlob(k, blob);
+
+    for (const inc of libFilterState.include) {
+      if (!hasKind(inc)) return false;
     }
-    if (chip === "loop") return rt === "loop";
-    if (chip === "oneway") return rt === "one-way";
-    if (chip === "short") return mi < 5;
-    if (chip === "long") return mi >= 5;
-    if (chip === "rated") return Number(t.user_rating || 0) > 0;
+    for (const exc of libFilterState.exclude) {
+      if (hasKind(exc)) return false;
+    }
+    if (mode === "device" && !isDev) return false;
+    if (mode === "loop" && rt !== "loop") return false;
+    if (mode === "oneway" && rt !== "one-way") return false;
+    if (mode === "short" && mi >= 5) return false;
+    if (mode === "long" && mi < 5) return false;
+    if (mode === "rated" && !(Number(t.user_rating || 0) > 0)) return false;
     return true;
   });
 }
@@ -1548,14 +1621,7 @@ window.zoomToTrail = (id) => {
   openMainElevationDrawer(t);
 };
 
-document.querySelectorAll("#lib-chips .filter-chip").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll("#lib-chips .filter-chip").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
-    state.libChip = btn.dataset.chip;
-    renderTrailList();
-  });
-});
+_wireTriStateChipBar("#lib-chips", libFilterState, renderTrailList);
 
 /* ==================== INTERACTIVE ELEVATION PROFILE CHART ==================== */
 function setMapEndpoints(targetMap, loaded, sourceName, start, end) {
@@ -2141,7 +2207,7 @@ document.getElementById("discover-source").addEventListener("change", updateSour
 function getVisiblePrefetchResults() {
   const q = document.getElementById("results-filter").value.trim().toLowerCase();
   const hideDownloaded = document.getElementById("filter-hide-downloaded").checked;
-  const chip = state.discoverChip;
+  const mode = discoverFilterState.mode;
   const filtered = state.prefetchResults.filter((item) => {
     if (state.activeSourceChip !== "all" && item.source !== state.activeSourceChip) return false;
     if (hideDownloaded && item.already_downloaded) return false;
@@ -2150,18 +2216,21 @@ function getVisiblePrefetchResults() {
     const diffStr = (item.difficulty || "").toLowerCase();
     const acts = (item.activities || []).map((a) => a.toLowerCase());
     const typeBlob = `${acts.join(" ")} ${item.source || ""} ${item.category || ""} ${item.name || ""}`.toLowerCase();
-    if (chip === "loop" && (item.route_type || "").toLowerCase() !== "loop") return false;
-    if (chip === "short" && (mi == null || mi >= 5)) return false;
-    if (chip === "medium" && (mi == null || mi < 5 || mi > 10)) return false;
-    if (chip === "long" && (mi == null || mi <= 10)) return false;
-    if (chip === "easy" && !(diffStr.includes("easy") || diffStr.includes("mod") || diffStr.includes("class 2") || diffStr.includes("class 3"))) return false;
-    if (chip === "hard" && !(diffStr.includes("hard") || diffStr.includes("alpine") || diffStr.includes("expert") || diffStr.includes("class 1"))) return false;
-    if (chip === "hiking" && !(_matchesTrailTypeBlob("hiking", typeBlob) || acts.length === 0)) return false;
-    if (chip === "bike" && !_matchesTrailTypeBlob("bike", typeBlob)) return false;
-    if (chip === "horse" && !_matchesTrailTypeBlob("horse", typeBlob)) return false;
-    if (chip === "ohv" && !_matchesTrailTypeBlob("ohv", typeBlob)) return false;
-    if (chip === "ski" && !_matchesTrailTypeBlob("ski", typeBlob)) return false;
-    if (chip === "dogs" && !_matchesTrailTypeBlob("dogs", typeBlob)) return false;
+    const hasKind = (k) =>
+      k === "hiking" ? (_matchesTrailTypeBlob("hiking", typeBlob) || acts.length === 0) : _matchesTrailTypeBlob(k, typeBlob);
+
+    for (const inc of discoverFilterState.include) {
+      if (!hasKind(inc)) return false;
+    }
+    for (const exc of discoverFilterState.exclude) {
+      if (hasKind(exc)) return false;
+    }
+    if (mode === "loop" && (item.route_type || "").toLowerCase() !== "loop") return false;
+    if (mode === "short" && (mi == null || mi >= 5)) return false;
+    if (mode === "medium" && (mi == null || mi < 5 || mi > 10)) return false;
+    if (mode === "long" && (mi == null || mi <= 10)) return false;
+    if (mode === "easy" && !(diffStr.includes("easy") || diffStr.includes("mod") || diffStr.includes("class 2") || diffStr.includes("class 3"))) return false;
+    if (mode === "hard" && !(diffStr.includes("hard") || diffStr.includes("alpine") || diffStr.includes("expert") || diffStr.includes("class 1"))) return false;
 
     if (!q) return true;
     const hay = [
@@ -2497,14 +2566,7 @@ function renderPrefetchResults() {
   syncDiscoverMap(visible);
 }
 
-document.querySelectorAll("#discover-chips .filter-chip").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll("#discover-chips .filter-chip").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
-    state.discoverChip = btn.dataset.chip;
-    renderPrefetchResults();
-  });
-});
+_wireTriStateChipBar("#discover-chips", discoverFilterState, renderPrefetchResults);
 
 /* ==================== DISCOVER SPLIT-SCREEN RESULTS MAP ==================== */
 let discoverMap = null;
@@ -3236,9 +3298,14 @@ function updateExploreScanButton() {
 function getVisibleExploreFeatures() {
   const hideSaved = document.getElementById("explore-hide-saved").checked;
   const q = (document.getElementById("explore-list-filter")?.value || "").trim().toLowerCase();
+  const mode = exploreFilterState.mode;
   return exploreFeatures.filter((f) => {
     const p = f.properties;
-    if (hideSaved && p.already_downloaded) return false;
+    if (mode === "library") {
+      if (!p.already_downloaded) return false;
+    } else if (hideSaved && p.already_downloaded) {
+      return false;
+    }
     if (q) {
       const nameHit = String(p.name || "").toLowerCase().includes(q);
       const numHit = `#${_getStableExploreNum(p.cache_key)}`.includes(q);
@@ -3246,15 +3313,15 @@ function getVisibleExploreFeatures() {
     }
     const mi = Number(p.distance_km || 0) * 0.621371;
     const acts = (Array.isArray(p.activities) ? p.activities : []).map((a) => String(a).toLowerCase());
-    if (exploreChip === "hiking" && !acts.some((a) => a.includes("hik") || a.includes("ped"))) return false;
-    if (exploreChip === "bike" && !acts.some((a) => a.includes("bike") || a.includes("mtb") || a.includes("cycl"))) return false;
-    if (exploreChip === "horse" && !acts.some((a) => a.includes("horse") || a.includes("pack") || a.includes("saddle"))) return false;
-    if (exploreChip === "ohv" && !acts.some((a) => /4wd|ohv|atv|motor|jeep/.test(a))) return false;
-    if (exploreChip === "ski" && !acts.some((a) => /ski|snow|nordic/.test(a))) return false;
-    if (exploreChip === "dogs" && !acts.some((a) => a.includes("dog") || a.includes("pet"))) return false;
-    if (exploreChip === "loop" && String(p.route_type || "").toLowerCase() !== "loop") return false;
-    if (exploreChip === "short" && mi >= 5) return false;
-    if (exploreChip === "long" && mi < 5) return false;
+    for (const inc of exploreFilterState.include) {
+      if (!_trailHasActivity(inc, acts)) return false;
+    }
+    for (const exc of exploreFilterState.exclude) {
+      if (_trailHasActivity(exc, acts)) return false;
+    }
+    if (mode === "loop" && String(p.route_type || "").toLowerCase() !== "loop") return false;
+    if (mode === "short" && mi >= 5) return false;
+    if (mode === "long" && mi < 5) return false;
     return true;
   });
 }
@@ -4429,14 +4496,7 @@ document.getElementById("btn-explore-scan").addEventListener("click", () => runE
 document.getElementById("btn-explore-refresh").addEventListener("click", () => runExploreScan(true));
 document.getElementById("explore-hide-saved").addEventListener("change", renderExploreLayer);
 
-document.querySelectorAll("#explore-chips .filter-chip").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll("#explore-chips .filter-chip").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
-    exploreChip = btn.dataset.chip;
-    renderExploreLayer();
-  });
-});
+_wireTriStateChipBar("#explore-chips", exploreFilterState, renderExploreLayer);
 
 document.querySelectorAll("#explore-basemap-switcher .map-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -6173,6 +6233,11 @@ function renderAttentionModal() {
   listEl.innerHTML = gpxHealthIssues
     .map((item) => {
       const isErr = item.status === "error";
+      const issueCodes = new Set((item.issues || []).map((i) => i.code));
+      const canShowOnMap =
+        !issueCodes.has("missing_file") &&
+        !issueCodes.has("corrupt_xml") &&
+        !issueCodes.has("too_few_points");
       const badge = isErr
         ? `<span class="status-tag" style="background:rgba(239,68,68,0.18);color:#f87171;">Error</span>`
         : `<span class="status-tag" style="background:rgba(251,191,36,0.16);color:#fcd34d;">Warning</span>`;
@@ -6191,12 +6256,17 @@ function renderAttentionModal() {
           </div>
           <div class="attention-actions">
             ${
+              canShowOnMap
+                ? `<button class="btn btn-sm" type="button" onclick="window.showAttentionOnMap(${item.trail_id})">🗺 Show on Map</button>`
+                : ""
+            }
+            ${
               item.auto_fixable
                 ? `<button class="btn btn-sm btn-primary" type="button" onclick="window.autofixGpxHealth(${item.trail_id})">🔧 Auto-Fix</button>`
                 : ""
             }
             ${
-              !isErr
+              canShowOnMap
                 ? `<button class="btn btn-sm" type="button" onclick="window.editGpxFromAttention(${item.trail_id})">✏ Edit GPX</button>`
                 : ""
             }
@@ -6248,6 +6318,17 @@ window.dismissGpxHealth = async (trailId) => {
   } catch (err) {
     toast(`Dismiss failed: ${err.message}`, "err");
   }
+};
+
+window.showAttentionOnMap = (trailId) => {
+  document.getElementById("attention-modal").classList.add("hidden");
+  document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+  document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+  const mapBtn = document.querySelector('.tab-btn[data-tab="map"]');
+  if (mapBtn) mapBtn.classList.add("active");
+  document.getElementById("tab-map").classList.add("active");
+  if (state.map) state.map.resize();
+  setTimeout(() => window.zoomToTrail(trailId), 60);
 };
 
 window.editGpxFromAttention = (trailId) => {
