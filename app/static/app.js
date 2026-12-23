@@ -7260,7 +7260,8 @@ window.openGpxEditor = async (trailId) => {
     editorDraftSeg = [];
 
     document.getElementById("editor-subtitle").textContent =
-      `Source: ${data.original_filename} (${data.country} / ${data.state})${data.gpx_date ? ` • 📅 ${data.gpx_date}` : ""} — original file is protected`;
+      `Source: ${data.original_filename} (${data.country} / ${data.state})${data.gpx_date ? ` • 📅 ${data.gpx_date}` : ""} — original file is protected` +
+      (data.downsample_notice ? ` • ⚠ ${data.downsample_notice}` : "");
     document.getElementById("editor-new-name").value = `${data.name} (Edited)`;
     syncEditorTrimSliders();
     validateEditorNewName();
@@ -7664,6 +7665,8 @@ async function refreshDeviceSyncPlan() {
     if (impN > 0) parts.push(`<b>↓ ${impN}</b> new on watch → import`);
     if (pushN > 0) parts.push(`<b>↑ ${pushN}</b> new in My Trails → send to watch`);
     if (syncedN > 0) parts.push(`${syncedN} already in sync`);
+    const ambN = (plan.ambiguous || []).length;
+    if (ambN > 0) parts.push(`⚠ ${ambN} same-name/different-route (dedup will decide on import)`);
     summaryEl.innerHTML = `<b>${escapeHtml(plan.device_name)}</b>: ${parts.join(" • ")} <span class="muted">(non-destructive)</span>`;
     fullBtn.disabled = false;
     fullBtn.textContent = `🔄 Sync All (${impN + pushN})`;
