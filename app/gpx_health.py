@@ -181,6 +181,48 @@ def inspect_gpx_file(file_path: Path) -> tuple[str, list[dict[str, Any]], bool]:
     return ("error" if has_error else "warning"), issues, auto_fixable
 
 
+def _sync_trail_row_from_disk(trail_id: int, fp: Path, name: str) -> str | None:
+    """Re-parse a GPX file from disk and sync its stats/bounds/geojson into SQLite."""
+    if not fp.exists() or not fp.is_file():
+        return None
+    raw = fp.read_bytes()
+    parsed = parse_gpx_bytes(raw, fallback_name=fp.name, override_name=name)
+    new_sha = hashlib.sha256(raw).hexdigest()
+    gj_str = parsed.geojson_str
+    with get_db() as conn:
+        conn.execute(
+            """
+            UPDATE trails
+            SET sha256 = ?, distance_km = ?, elevation_gain_m = ?, elevation_loss_m = ?,
+                route_type = ?, min_lat = ?, max_lat = ?, min_lon = ?, max_lon = ?,
+                center_lat = ?, center_lon = ?, start_lat = ?, start_lon = ?,
+                end_lat = ?, end_lon = ?, point_count = ?, geojson = ?
+            WHERE id = ?
+            """,
+            (
+                new_sha,
+                parsed.distance_km,
+                parsed.elevation_gain_m,
+                parsed.elevation_loss_m,
+                parsed.route_type,
+                parsed.min_lat,
+                parsed.max_lat,
+                parsed.min_lon,
+                parsed.max_lon,
+                parsed.center_lat,
+                parsed.center_lon,
+                parsed.start_lat,
+                parsed.start_lon,
+                parsed.end_lat,
+                parsed.end_lon,
+                parsed.point_count,
+                gj_str,
+                trail_id,
+            ),
+        )
+    return new_sha
+
+
 def autofix_trail_gpx(trail_id: int) -> dict[str, Any]:
     """
     Safely auto-fix fixable GPX warnings (invalid coords, GPS jumps, elevation spikes,
@@ -272,40 +314,7 @@ def autofix_trail_gpx(trail_id: int) -> dict[str, Any]:
 
     new_bytes = gpx.to_xml().encode("utf-8")
     fp.write_bytes(new_bytes)
-    parsed = parse_gpx_bytes(new_bytes, fallback_name=fp.name, override_name=trail["name"])
-    new_sha = hashlib.sha256(new_bytes).hexdigest()
-
-    with get_db() as conn:
-        conn.execute(
-            """
-            UPDATE trails
-            SET sha256 = ?, distance_km = ?, elevation_gain_m = ?, elevation_loss_m = ?,
-                route_type = ?, min_lat = ?, max_lat = ?, min_lon = ?, max_lon = ?,
-                center_lat = ?, center_lon = ?, start_lat = ?, start_lon = ?,
-                end_lat = ?, end_lon = ?, point_count = ?, geojson = ?
-            WHERE id = ?
-            """,
-            (
-                new_sha,
-                parsed.distance_km,
-                parsed.elevation_gain_m,
-                parsed.elevation_loss_m,
-                parsed.route_type,
-                parsed.min_lat,
-                parsed.max_lat,
-                parsed.min_lon,
-                parsed.max_lon,
-                parsed.center_lat,
-                parsed.center_lon,
-                parsed.start_lat,
-                parsed.start_lon,
-                parsed.end_lat,
-                parsed.end_lon,
-                parsed.point_count,
-                parsed.geojson,
-                trail_id,
-            ),
-        )
+    new_sha = _sync_trail_row_from_disk(trail_id, fp, trail["name"]) or hashlib.sha256(new_bytes).hexdigest()
 
     status, issues, fixable = inspect_gpx_file(fp)
     upsert_gpx_health(trail_id, new_sha, status, issues, fixable)
@@ -432,7 +441,20 @@ class GpxHealthChecker:
                     if self._stop_event.is_set():
                         break
 
-                    status, issues, fixable = inspect_gpx_file(Path(t["file_path"]))
+                    fp = Path(t["file_path"])
+                    db_sha = str(t.get("sha256") or "")
+                    # Self-heal if GPX file on disk was modified/fixed outside SQLite
+                    if fp.exists() and fp.is_file():
+                        disk_sha = hashlib.sha256(fp.read_bytes()).hexdigest()
+                        if disk_sha != db_sha:
+                            try:
+                                synced_sha = _sync_trail_row_from_disk(int(t["id"]), fp, t["name"])
+                                if synced_sha:
+                                    db_sha = synced_sha
+                            except Exception:
+                                pass
+
+                    status, issues, fixable = inspect_gpx_file(fp)
                     if fixable and status == "warning":
                         # Silently auto-fix safe issues (invalid coords, GPS jumps, elev spikes, bad timestamps)
                         # without bothering the user; only flag in Needs Attention if issues remain.
@@ -441,7 +463,7 @@ class GpxHealthChecker:
                         except Exception:
                             upsert_gpx_health(
                                 int(t["id"]),
-                                str(t.get("sha256") or ""),
+                                db_sha,
                                 status,
                                 issues,
                                 fixable,
@@ -449,7 +471,7 @@ class GpxHealthChecker:
                     else:
                         upsert_gpx_health(
                             int(t["id"]),
-                            str(t.get("sha256") or ""),
+                            db_sha,
                             status,
                             issues,
                             fixable,

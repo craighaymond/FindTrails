@@ -42,6 +42,13 @@ class AppSettings(BaseModel):
     default_basemap: Literal["topo", "satellite", "osm"] = "topo"
     default_group_by: Literal["location", "source", "none"] = "location"
     hide_downloaded_default: bool = True
+    # Activity-aware trail duration estimates (Hiking defaults to Naismith's Rule)
+    hike_pace_mph: float = Field(default=3.0, ge=0.5, le=10.0)
+    hike_climb_ft_per_hr: float = Field(default=2000.0, ge=200.0, le=10000.0)
+    bike_pace_mph: float = Field(default=8.0, ge=1.0, le=30.0)
+    horse_pace_mph: float = Field(default=4.0, ge=1.0, le=15.0)
+    ohv_pace_mph: float = Field(default=12.0, ge=1.0, le=50.0)
+    ski_pace_mph: float = Field(default=4.5, ge=0.5, le=20.0)
 
 
 def ensure_directories(settings: AppSettings | None = None) -> None:

@@ -593,7 +593,13 @@ def api_get_trail_profile(trail_id: int) -> dict[str, Any]:
     path = Path(trail["file_path"])
     if not path.exists():
         raise HTTPException(status_code=404, detail="GPX file missing on disk")
-    prof = extract_elevation_profile(path.read_bytes())
+    prof = extract_elevation_profile(
+        path.read_bytes(),
+        settings=load_settings(),
+        trail_name=trail["name"],
+        source=trail.get("source") or "",
+        notes=trail.get("notes") or "",
+    )
     return {"trail_id": trail_id, "name": trail["name"], **prof}
 
 
@@ -1062,7 +1068,17 @@ async def api_enrich_single_trail(trail_id: int) -> dict[str, Any]:
     if trail:
         p = Path(trail["file_path"])
         if p.exists():
-            prof = await loop.run_in_executor(get_worker_pool(), extract_elevation_profile, p.read_bytes())
+            settings = load_settings()
+            prof = await loop.run_in_executor(
+                get_worker_pool(),
+                lambda: extract_elevation_profile(
+                    p.read_bytes(),
+                    settings=settings,
+                    trail_name=trail["name"],
+                    source=trail.get("source") or "",
+                    notes=trail.get("notes") or "",
+                ),
+            )
     return {
         **result,
         "profile": prof,
@@ -1284,7 +1300,12 @@ async def api_discover_preview(
                 gpx_data = enriched
                 parsed = parse_gpx_bytes(gpx_data, fallback_name=fname, override_name=name)
         country, state = reverse_geocode_offline(parsed.start_lat, parsed.start_lon)
-        prof = extract_elevation_profile(gpx_data)
+        prof = extract_elevation_profile(
+            gpx_data,
+            settings=load_settings(),
+            trail_name=parsed.name,
+            source=source,
+        )
         return {
             "source": source,
             "source_id": source_id,

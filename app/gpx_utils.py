@@ -265,16 +265,75 @@ def parse_gpx_bytes(
     )
 
 
-def estimate_hike_minutes(distance_km: float, elevation_gain_m: float) -> int:
-    """Naismith's Rule estimate in minutes (~4.8 km/h horizontal + 600 m/h climb)."""
+def detect_trail_activity(
+    trail_name: str = "",
+    source: str = "",
+    notes: str = "",
+    gpx_type: str = "",
+) -> str:
+    """Infer primary activity ('hike', 'bike', 'horse', 'ohv', 'ski') from metadata."""
+    blob = f"{gpx_type} {trail_name} {source} {notes}".lower()
+    if any(w in blob for w in ("4wd", "4x4", "jeep", "ohv", "atv", "off-road", "offroad", "motor")):
+        return "ohv"
+    if any(w in blob for w in ("mtb", "mountain bike", "bike", "biking", "cycling", "cycle", "ridewithgps", "tf:", "trailforks")):
+        return "bike"
+    if any(w in blob for w in ("ski", "snowshoe", "nordic", "snowmobile", "backcountry ski")):
+        return "ski"
+    if any(w in blob for w in ("horse", "equestrian", "bridle", "saddle")):
+        return "horse"
+    return "hike"
+
+
+def estimate_activity_minutes(
+    distance_km: float,
+    elevation_gain_m: float,
+    activity: str = "hike",
+    settings: Any | None = None,
+) -> int:
+    """
+    Activity-aware trail duration estimate in minutes.
+    Hiking defaults to Naismith's Rule (3.0 mph flat + 2,000 ft/hr climb) and respects user Settings.
+    """
     if distance_km <= 0:
         return 0
-    hours = (distance_km / 4.8) + (max(0.0, elevation_gain_m) / 600.0)
+    dist_mi = distance_km * 0.621371
+    gain_ft = max(0.0, elevation_gain_m) * 3.28084
+
+    hike_mph = float(getattr(settings, "hike_pace_mph", 3.0) or 3.0)
+    climb_fph = float(getattr(settings, "hike_climb_ft_per_hr", 2000.0) or 2000.0)
+    bike_mph = float(getattr(settings, "bike_pace_mph", 8.0) or 8.0)
+    horse_mph = float(getattr(settings, "horse_pace_mph", 4.0) or 4.0)
+    ohv_mph = float(getattr(settings, "ohv_pace_mph", 12.0) or 12.0)
+    ski_mph = float(getattr(settings, "ski_pace_mph", 4.5) or 4.5)
+
+    if activity == "ohv":
+        hours = dist_mi / max(1.0, ohv_mph)
+    elif activity == "bike":
+        hours = (dist_mi / max(1.0, bike_mph)) + (gain_ft / max(300.0, climb_fph * 1.5))
+    elif activity == "horse":
+        hours = (dist_mi / max(1.0, horse_mph)) + (gain_ft / max(250.0, climb_fph * 1.15))
+    elif activity == "ski":
+        hours = (dist_mi / max(0.5, ski_mph)) + (gain_ft / max(200.0, climb_fph * 0.9))
+    else:
+        hours = (dist_mi / max(0.5, hike_mph)) + (gain_ft / max(200.0, climb_fph))
+
     return max(5, round(hours * 60))
 
 
-def extract_elevation_profile(data: bytes, max_points: int = 140) -> dict[str, Any]:
-    """Extract cumulative-distance elevation profile + min/max elevation + grade + est time."""
+def estimate_hike_minutes(distance_km: float, elevation_gain_m: float) -> int:
+    """Naismith's Rule estimate in minutes (3.0 mph horizontal + 2,000 ft/h climb)."""
+    return estimate_activity_minutes(distance_km, elevation_gain_m, activity="hike")
+
+
+def extract_elevation_profile(
+    data: bytes,
+    max_points: int = 140,
+    settings: Any | None = None,
+    trail_name: str = "",
+    source: str = "",
+    notes: str = "",
+) -> dict[str, Any]:
+    """Extract cumulative-distance elevation profile + min/max elevation + grade + est & recorded time."""
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -282,15 +341,31 @@ def extract_elevation_profile(data: bytes, max_points: int = 140) -> dict[str, A
 
     gpx = gpxpy.parse(text)
     raw_segments: list[list[tuple[float, float, float | None]]] = []
+    all_times: list[Any] = []
+    gpx_type = ""
 
     for track in gpx.tracks:
+        if not gpx_type and getattr(track, "type", None):
+            gpx_type = str(track.type)
         for seg in track.segments:
             if len(seg.points) >= 2:
                 raw_segments.append([(p.latitude, p.longitude, p.elevation) for p in seg.points])
+                for p in seg.points:
+                    if p.time is not None:
+                        all_times.append(p.time)
     if not raw_segments:
         for route in gpx.routes:
             if len(route.points) >= 2:
                 raw_segments.append([(p.latitude, p.longitude, p.elevation) for p in route.points])
+
+    recorded_min: int | None = None
+    if len(all_times) >= 2:
+        try:
+            delta_s = (all_times[-1] - all_times[0]).total_seconds()
+            if 60.0 <= delta_s <= 7 * 86400:
+                recorded_min = round(delta_s / 60.0)
+        except Exception:
+            recorded_min = None
 
     chained = chain_segments(raw_segments) if len(raw_segments) > 1 else raw_segments
     raw_pts: list[tuple[float, float, float | None]] = [pt for seg in chained for pt in seg]
@@ -304,6 +379,8 @@ def extract_elevation_profile(data: bytes, max_points: int = 140) -> dict[str, A
             "avg_grade_pct": None,
             "max_grade_pct": None,
             "est_hike_min": 0,
+            "est_activity": "hike",
+            "recorded_min": recorded_min,
             "start": None,
             "end": None,
         }
@@ -354,6 +431,9 @@ def extract_elevation_profile(data: bytes, max_points: int = 140) -> dict[str, A
             }
         )
 
+    activity = detect_trail_activity(trail_name=trail_name, source=source, notes=notes, gpx_type=gpx_type)
+    est_min = estimate_activity_minutes(cum_km, gain_m, activity=activity, settings=settings)
+
     return {
         "has_elevation": has_ele,
         "profile": profile_pts,
@@ -361,7 +441,9 @@ def extract_elevation_profile(data: bytes, max_points: int = 140) -> dict[str, A
         "max_ele_m": round(max(eles), 1) if eles else None,
         "avg_grade_pct": round(sum(grades) / len(grades), 1) if grades else None,
         "max_grade_pct": round(max(grades), 1) if grades else None,
-        "est_hike_min": estimate_hike_minutes(cum_km, gain_m),
+        "est_hike_min": est_min,
+        "est_activity": activity,
+        "recorded_min": recorded_min,
         "start": {"lat": round(raw_pts[0][0], 6), "lon": round(raw_pts[0][1], 6)},
         "end": {"lat": round(raw_pts[-1][0], 6), "lon": round(raw_pts[-1][1], 6)},
     }

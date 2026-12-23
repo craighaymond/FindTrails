@@ -556,11 +556,25 @@ function fmtElev(m) {
   return `${Math.round(m)} m / ${Math.round(ft)} ft`;
 }
 
-function fmtDuration(mins) {
+function fmtRawDuration(mins) {
   if (!mins || mins <= 0) return "";
   const h = Math.floor(mins / 60);
   const m = mins % 60;
-  return h > 0 ? `~${h} hr ${m} min hike` : `~${m} min hike`;
+  return h > 0 ? `${h} hr ${m} min` : `${m} min`;
+}
+
+function fmtDuration(mins, activity = "hike") {
+  const base = fmtRawDuration(mins);
+  if (!base) return "";
+  const labels = {
+    hike: "hike",
+    bike: "ride",
+    horse: "horse",
+    ohv: "4WD",
+    ski: "ski",
+  };
+  const noun = labels[activity] || "hike";
+  return `~${base} ${noun}`;
 }
 
 async function api(url, opts = {}) {
@@ -1514,8 +1528,8 @@ function updateSelectedTrailStyle() {
   state.map.setPaintProperty("trail-lines-casing", "line-opacity", ["case", isSel, 0.85, 0.60]);
   state.map.setPaintProperty("trail-lines-layer", "line-color", [
     "case",
-    isSel, ["case", isDev, "#a855f7", "#ff6b2b"],
-    isDev, "#c084fc",
+    isSel, ["case", isDev, "#f038a8", "#ff6b2b"],
+    isDev, "#8b5cf6",
     "#38bdf8",
   ]);
   state.map.setPaintProperty("trail-lines-layer", "line-width", [
@@ -1523,7 +1537,7 @@ function updateSelectedTrailStyle() {
     6, ["case", isSel, 2.0, 1.4],
     13, ["case", isSel, 3.2, 2.2],
   ]);
-  state.map.setPaintProperty("trail-lines-layer", "line-opacity", ["case", isSel, 1.0, 0.88]);
+  state.map.setPaintProperty("trail-lines-layer", "line-opacity", ["case", isSel, 1.0, 0.78]);
   if (state.map.getLayer("trail-lines-labels")) {
     state.map.setPaintProperty("trail-lines-labels", "text-color", [
       "case",
@@ -1921,15 +1935,24 @@ const autoEnrichAttemptedIds = new Set();
 function _renderMainElevationContent(trail, prof) {
   const parts = [];
   if (prof.est_hike_min) {
-    parts.push(`<span style="color:#7dd3fc;font-weight:600;">⏱ ${escapeHtml(fmtDuration(prof.est_hike_min))}</span>`);
+    const recHtml =
+      prof.recorded_min && prof.recorded_min > 0
+        ? ` <span class="muted" style="font-weight:400;">(recorded time: ${escapeHtml(fmtRawDuration(prof.recorded_min))})</span>`
+        : "";
+    parts.push(
+      `<span style="color:#7dd3fc;font-weight:600;">⏱ ${escapeHtml(fmtDuration(prof.est_hike_min, prof.est_activity))}</span>${recHtml}`
+    );
   }
-  if (trail.elevation_gain_m > 0) {
-    parts.push(`<span style="color:#fb923c;font-weight:600;">↗ ${escapeHtml(fmtElev(trail.elevation_gain_m))} gain</span>`);
-  }
+  const gainHtml =
+    trail.elevation_gain_m > 0
+      ? `<span style="color:#fb923c;font-weight:600;">↗ ${escapeHtml(fmtElev(trail.elevation_gain_m))} gain</span>`
+      : "";
   if (prof.min_ele_m != null && prof.max_ele_m != null) {
     parts.push(
-      `Elev: <span style="color:#38bdf8;font-weight:600;">${escapeHtml(fmtElev(prof.min_ele_m))}</span> → <span style="color:#fbbf24;font-weight:600;">${escapeHtml(fmtElev(prof.max_ele_m))}</span>`
+      `Elev: <span style="color:#38bdf8;font-weight:600;">${escapeHtml(fmtElev(prof.min_ele_m))}</span> → <span style="color:#fbbf24;font-weight:600;">${escapeHtml(fmtElev(prof.max_ele_m))}</span>${gainHtml ? ` (${gainHtml})` : ""}`
     );
+  } else if (gainHtml) {
+    parts.push(gainHtml);
   }
   if (prof.avg_grade_pct != null) {
     const maxG = Number(prof.max_grade_pct || 0);
@@ -3066,6 +3089,9 @@ document.getElementById("btn-shutdown").addEventListener("click", async () => {
   } catch (err) {
     // Server may close the connection immediately as it exits
   }
+  try {
+    window.close();
+  } catch {}
 });
 
 async function pollQueue() {
@@ -3168,6 +3194,14 @@ async function loadSettingsUI() {
   document.getElementById("discover-max").value = s.max_prefetch_results;
   document.getElementById("set-dedup-dist").value = s.spatial_dedup_distance_m;
   document.getElementById("set-dedup-len").value = Math.round(s.spatial_dedup_length_pct * 100);
+  if (document.getElementById("set-hike-mph")) {
+    document.getElementById("set-hike-mph").value = s.hike_pace_mph ?? 3.0;
+    document.getElementById("set-hike-climb").value = s.hike_climb_ft_per_hr ?? 2000;
+    document.getElementById("set-bike-mph").value = s.bike_pace_mph ?? 8.0;
+    document.getElementById("set-horse-mph").value = s.horse_pace_mph ?? 4.0;
+    document.getElementById("set-ohv-mph").value = s.ohv_pace_mph ?? 12.0;
+    document.getElementById("set-ski-mph").value = s.ski_pace_mph ?? 4.5;
+  }
   document.getElementById("set-brave-key").value = s.brave_api_key || "";
   document.getElementById("set-google-key").value = s.google_api_key || "";
   document.getElementById("set-google-cx").value = s.google_cx || "";
@@ -3202,6 +3236,12 @@ document.getElementById("btn-save-settings").addEventListener("click", async () 
     max_prefetch_results: Number(document.getElementById("set-max-prefetch").value),
     spatial_dedup_distance_m: Number(document.getElementById("set-dedup-dist").value),
     spatial_dedup_length_pct: Number(document.getElementById("set-dedup-len").value) / 100.0,
+    hike_pace_mph: Number(document.getElementById("set-hike-mph")?.value || 3.0),
+    hike_climb_ft_per_hr: Number(document.getElementById("set-hike-climb")?.value || 2000),
+    bike_pace_mph: Number(document.getElementById("set-bike-mph")?.value || 8.0),
+    horse_pace_mph: Number(document.getElementById("set-horse-mph")?.value || 4.0),
+    ohv_pace_mph: Number(document.getElementById("set-ohv-mph")?.value || 12.0),
+    ski_pace_mph: Number(document.getElementById("set-ski-mph")?.value || 4.5),
     brave_api_key: document.getElementById("set-brave-key").value.trim(),
     google_api_key: document.getElementById("set-google-key").value.trim(),
     google_cx: document.getElementById("set-google-cx").value.trim(),
