@@ -101,7 +101,16 @@ jobs:
         with:
           generate_release_notes: true
           body: |
-            > **First-launch note (unsigned open-source build):**
-            > - **Windows:** If SmartScreen appears, click **More info → Run anyway**.
-            > - **macOS:** After dragging `FindTrails.app` to Applications, if macOS says it can't verify the app, open **System Settings → Privacy & Security → Open Anyway** (or run `xattr -cr /Applications/FindTrails.app` in Terminal).
+            ### First-Launch Note (Unsigned Open-Source App)
+            Because FindTrails is free and open-source without a paid developer certificate, Windows and macOS will show a one-time security warning:
+
+            - **Windows:** Run `FindTrails-Setup.exe` (or unzip `FindTrails-Windows-Portable.zip`). If SmartScreen appears, click **More info → Run anyway**.
+            - **macOS:** Open `FindTrails-macOS.dmg` and drag **FindTrails** to **Applications**, then allow it once:
+              1. Double-click **FindTrails** in **Applications** once. When macOS blocks it, click **Done** *(don't click the blue **Move to Trash** button)*.
+              2. Open **Apple menu () → System Settings → Privacy & Security**.
+              3. **Scroll down to the Security section** (under *Allow applications from*). Next to `"FindTrails" was blocked to protect your Mac`, click **Open Anyway**.
+                 *(Do **not** open "System & App Protection Override" higher up — FindTrails does not need that.)*
+              4. In the confirmation popup, click **Open Anyway** *(not Move to Trash)* and enter your Mac password or Touch ID.
+              5. From then on, FindTrails opens normally with a regular double-click.
+              *(Optional Terminal shortcut: `xattr -cr /Applications/FindTrails.app`)*
           files: release-files/*

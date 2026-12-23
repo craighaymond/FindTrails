@@ -22,8 +22,19 @@
 ## Quick Start
 
 ### Option 1: Standalone App Installer (Windows & macOS — No Python Required)
-Download **`FindTrails-Setup.exe`** (Windows installer), **`FindTrails-Windows-Portable.zip`** (Windows portable), or **`FindTrails-macOS.dmg`** (macOS) from the GitHub [**Releases**](https://github.com/craighaymond/FindTrails/releases/latest) page and run it.
-*(Because open-source releases aren't commercially code-signed, Windows SmartScreen may ask you to click **More info → Run anyway**. On macOS, after dragging `FindTrails.app` to Applications, open **System Settings → Privacy & Security → Open Anyway** or run `xattr -cr /Applications/FindTrails.app` in Terminal once. Your trails and settings are saved in `Documents/FindTrails/`.)*
+Download the latest release from the GitHub [**Releases**](https://github.com/craighaymond/FindTrails/releases/latest) page. Your trails and settings are saved in `Documents/FindTrails/`.
+
+Because FindTrails is a free, open-source app without a paid Apple/Microsoft developer certificate, your computer will show a one-time security warning on first launch:
+
+- **Windows:** Download **`FindTrails-Setup.exe`** (installer) or **`FindTrails-Windows-Portable.zip`** (portable). If Windows SmartScreen appears, click **More info → Run anyway**.
+- **macOS:** Download **`FindTrails-macOS.dmg`**, open it, and drag **FindTrails** into your **Applications** folder. Then allow it once:
+  1. Open **FindTrails** from **Applications** once — macOS will block it with a warning. Click **Done** *(avoid clicking the blue **Move to Trash** button)*.
+  2. Open **Apple menu () → System Settings → Privacy & Security**.
+  3. **Scroll down to the Security section** (under *Allow applications from*). You'll see `"FindTrails" was blocked to protect your Mac` — click **Open Anyway**.
+     > **Tip:** Do **not** use *System & App Protection Override* higher up in Privacy & Security — FindTrails never needs full-Mac/data override permissions.
+  4. In the confirmation popup (`Open "FindTrails"?`), click **Open Anyway** *(not Move to Trash)* and enter your Mac password or Touch ID.
+  5. That's it! macOS remembers your choice, so FindTrails will open normally from now on.
+  *(Terminal alternative for advanced users: run `xattr -cr /Applications/FindTrails.app` once.)*
 
 ### Option 2: Run from Source (Windows)
 **Requirements:** Python 3.10+

@@ -16,3 +16,6 @@ dist/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local temporary files (never push to GitHub)
+temp_files_do_not_push_to_github/
