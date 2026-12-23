@@ -455,15 +455,23 @@ def analyze_recorded_paces(
     climb_ft_per_hr: float = 2000.0,
 ) -> dict[str, Any]:
     """
-    Analyze all imported library trails that contain GPX timestamps and compute
-    the user's personal Naismith-adjusted flat pace (mph) + raw average speed per activity.
+    Analyze all imported library trails that contain GPX timestamps and directly
+    measure flat pace (|grade| <= 3%) and uphill climb rate (grade >= 5%) from
+    the GPS trackpoint segments, plus overall raw average speed per activity.
     """
     from pathlib import Path
 
     buckets: dict[str, dict[str, float]] = {}
     scanned = 0
     used = 0
-    climb_mults = {"hike": 1.0, "bike": 1.5, "horse": 1.15, "ski": 0.9, "ohv": 0.0}
+    # Moving-speed bounds (mph) per activity to exclude standing-still pauses & GPS spikes
+    speed_bounds = {
+        "hike": (0.8, 6.5),
+        "bike": (2.0, 35.0),
+        "horse": (1.0, 15.0),
+        "ohv": (1.5, 55.0),
+        "ski": (0.8, 25.0),
+    }
 
     for t in trails:
         fp = Path(str(t.get("file_path") or ""))
@@ -492,7 +500,6 @@ def analyze_recorded_paces(
             delta_s = (times[-1] - times[0]).total_seconds()
         except Exception:
             continue
-        # Ignore bogus/multi-day spans or tiny <3 min snippets
         if delta_s < 180.0 or delta_s > 24 * 3600.0:
             continue
 
@@ -509,25 +516,68 @@ def analyze_recorded_paces(
             notes=str(t.get("notes") or ""),
             gpx_type=gpx_type,
         )
-        mult = climb_mults.get(act, 1.0)
-        if mult > 0 and climb_ft_per_hr > 0:
-            climb_hours = gain_ft / (climb_ft_per_hr * mult)
-            # Keep flat_hours bounded so extreme pauses/steep climbs don't skew to infinity
-            flat_hours = max(hours - climb_hours, hours * 0.25)
-        else:
-            flat_hours = hours
+        min_spd, max_spd = speed_bounds.get(act, (0.8, 10.0))
 
         b = buckets.setdefault(
             act,
-            {"count": 0.0, "dist_mi": 0.0, "gain_ft": 0.0, "hours": 0.0, "flat_hours": 0.0, "samples": []},
+            {
+                "count": 0.0,
+                "dist_mi": 0.0,
+                "gain_ft": 0.0,
+                "hours": 0.0,
+                "flat_mi": 0.0,
+                "flat_hr": 0.0,
+                "up_ft": 0.0,
+                "up_hr": 0.0,
+            },
         )
         b["count"] += 1.0
         b["dist_mi"] += dist_mi
         b["gain_ft"] += gain_ft
         b["hours"] += hours
-        b["flat_hours"] += flat_hours
-        b["samples"].append((dist_mi, gain_ft, hours))
         used += 1
+
+        # Directly measure flat (|grade| <= 3%) and uphill (grade >= 5%) segments in ~80m chunks
+        for trk in gpx.tracks:
+            for seg in trk.segments:
+                pts = seg.points
+                if len(pts) < 4:
+                    continue
+                acc_d = 0.0
+                acc_t = 0.0
+                start_e = pts[0].elevation
+                for i in range(1, len(pts)):
+                    p0, p1 = pts[i - 1], pts[i]
+                    if p0.time is None or p1.time is None or p0.elevation is None or p1.elevation is None:
+                        acc_d = 0.0
+                        acc_t = 0.0
+                        start_e = p1.elevation
+                        continue
+                    dt = (p1.time - p0.time).total_seconds()
+                    if dt <= 0 or dt > 120:
+                        acc_d = 0.0
+                        acc_t = 0.0
+                        start_e = p1.elevation
+                        continue
+                    dm = haversine_m(p0.latitude, p0.longitude, p1.latitude, p1.longitude)
+                    acc_d += dm
+                    acc_t += dt
+                    if acc_d >= 80.0 and start_e is not None:
+                        de = p1.elevation - start_e
+                        seg_mi = acc_d * 0.000621371
+                        seg_hr = acc_t / 3600.0
+                        spd_mph = seg_mi / seg_hr if seg_hr > 0 else 0.0
+                        grade = (de / acc_d) * 100.0
+                        if min_spd <= spd_mph <= max_spd:
+                            if abs(grade) <= 3.0:
+                                b["flat_mi"] += seg_mi
+                                b["flat_hr"] += seg_hr
+                            elif grade >= 5.0 and de > 0:
+                                b["up_ft"] += de * 3.28084
+                                b["up_hr"] += seg_hr
+                        acc_d = 0.0
+                        acc_t = 0.0
+                        start_e = p1.elevation
 
     labels = {
         "hike": "Hiking",
@@ -542,29 +592,11 @@ def analyze_recorded_paces(
         if not b or b["count"] <= 0 or b["hours"] <= 0:
             continue
 
-        # 2-variable OLS fit for Naismith's Rule (hours = a*dist_mi + b*gain_ft)
-        # to solve for BOTH personal flat pace (1/a) and climb time per 2,000 ft (2000*b*60)
-        fit_flat_mph: float | None = None
-        fit_climb_fph: int | None = None
-        fit_min_per_2k: int | None = None
-        pts = b["samples"]
-        if len(pts) >= 4 and act != "ohv":
-            sdd = sum(d * d for d, g, h in pts)
-            sgg = sum(g * g for d, g, h in pts)
-            sdg = sum(d * g for d, g, h in pts)
-            sdh = sum(d * h for d, g, h in pts)
-            sgh = sum(g * h for d, g, h in pts)
-            det = sdd * sgg - sdg * sdg
-            if det > 1e-6:
-                a_coef = (sgg * sdh - sdg * sgh) / det
-                b_coef = (sdd * sgh - sdg * sdh) / det
-                if a_coef > 0 and b_coef > 0:
-                    fp_mph = 1.0 / a_coef
-                    c_fph = 1.0 / b_coef
-                    if 0.5 <= fp_mph <= 40.0 and 200.0 <= c_fph <= 20000.0:
-                        fit_flat_mph = round(fp_mph, 2)
-                        fit_climb_fph = round(c_fph)
-                        fit_min_per_2k = max(1, round(2000.0 * b_coef * 60.0))
+        raw_avg_mph = round(b["dist_mi"] / b["hours"], 2)
+        flat_pace_mph = round(b["flat_mi"] / b["flat_hr"], 2) if b["flat_hr"] >= 0.05 else raw_avg_mph
+        climb_fph: int | None = None
+        if act != "ohv" and b["up_hr"] >= 0.05 and b["up_ft"] >= 100.0:
+            climb_fph = round(b["up_ft"] / b["up_hr"])
 
         summary.append(
             {
@@ -573,10 +605,9 @@ def analyze_recorded_paces(
                 "count": int(b["count"]),
                 "total_mi": round(b["dist_mi"], 1),
                 "total_gain_ft": round(b["gain_ft"]),
-                "naismith_pace_mph": fit_flat_mph if fit_flat_mph is not None else round(b["dist_mi"] / b["flat_hours"], 2),
-                "fit_climb_fph": fit_climb_fph,
-                "fit_min_per_2k": fit_min_per_2k,
-                "raw_avg_mph": round(b["dist_mi"] / b["hours"], 2),
+                "naismith_pace_mph": flat_pace_mph,
+                "fit_climb_fph": climb_fph,
+                "raw_avg_mph": raw_avg_mph,
             }
         )
 

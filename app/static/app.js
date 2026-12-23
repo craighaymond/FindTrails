@@ -6423,19 +6423,19 @@ async function loadRecordedPacesInfo() {
       const el = document.getElementById(id);
       if (el) el.textContent = text ? `(${text})` : "";
     };
-    setHint("pace-yours-hike", byAct.hike ? `your fit: ${byAct.hike.naismith_pace_mph}` : "");
+    setHint("pace-yours-hike", byAct.hike ? `your stats: ${byAct.hike.naismith_pace_mph}` : "");
     setHint(
       "pace-yours-climb",
-      byAct.hike && byAct.hike.fit_climb_fph != null ? `your fit: ${byAct.hike.fit_climb_fph.toLocaleString()}` : ""
+      byAct.hike && byAct.hike.fit_climb_fph != null ? `your stats: ${byAct.hike.fit_climb_fph.toLocaleString()}` : ""
     );
-    setHint("pace-yours-bike", byAct.bike ? `your fit: ${byAct.bike.naismith_pace_mph}` : "");
+    setHint("pace-yours-bike", byAct.bike ? `your stats: ${byAct.bike.naismith_pace_mph}` : "");
     setHint(
       "pace-yours-bike-climb",
-      byAct.bike && byAct.bike.fit_climb_fph != null ? `your fit: ${byAct.bike.fit_climb_fph.toLocaleString()}` : ""
+      byAct.bike && byAct.bike.fit_climb_fph != null ? `your stats: ${byAct.bike.fit_climb_fph.toLocaleString()}` : ""
     );
-    setHint("pace-yours-horse", byAct.horse ? `your fit: ${byAct.horse.naismith_pace_mph}` : "");
-    setHint("pace-yours-ohv", byAct.ohv ? `your avg: ${byAct.ohv.raw_avg_mph}` : "");
-    setHint("pace-yours-ski", byAct.ski ? `your fit: ${byAct.ski.naismith_pace_mph}` : "");
+    setHint("pace-yours-horse", byAct.horse ? `your stats: ${byAct.horse.naismith_pace_mph}` : "");
+    setHint("pace-yours-ohv", byAct.ohv ? `your stats: ${byAct.ohv.raw_avg_mph}` : "");
+    setHint("pace-yours-ski", byAct.ski ? `your stats: ${byAct.ski.naismith_pace_mph}` : "");
 
     if (!res.activities || !res.activities.length) {
       infoEl.classList.add("hidden");
@@ -6444,9 +6444,9 @@ async function loadRecordedPacesInfo() {
     const lines = res.activities.map((a) => {
       const elevPart =
         a.fit_climb_fph != null
-          ? `, ${a.fit_climb_fph.toLocaleString()} ft/hr elevation pace`
+          ? `, ${a.fit_climb_fph.toLocaleString()} ft/hr uphill`
           : "";
-      return `<b>${escapeHtml(a.label)}:</b> <span style="color:#7dd3fc;font-weight:600;">${a.raw_avg_mph} mph</span> avg across ${a.count} recorded trail${a.count === 1 ? "" : "s"}, ${a.total_mi} mi / ${a.total_gain_ft.toLocaleString()} ft gain <span class="muted">(Naismith Rule fit: ${a.naismith_pace_mph} mph flat pace${elevPart})</span>`;
+      return `<b>${escapeHtml(a.label)}:</b> <span style="color:#7dd3fc;font-weight:600;">${a.raw_avg_mph} mph</span> overall avg across ${a.count} recorded trail${a.count === 1 ? "" : "s"}, ${a.total_mi} mi / ${a.total_gain_ft.toLocaleString()} ft gain <span class="muted">(GPS measured: ${a.naismith_pace_mph} mph flat${elevPart})</span>`;
     });
     infoEl.innerHTML =
       `<div style="margin-bottom:4px;color:var(--text);font-weight:600;">Your Recorded Pace Averages (based on ${res.recorded_trails} timestamped trail${res.recorded_trails === 1 ? "" : "s"}):</div>` +
