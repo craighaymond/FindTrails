@@ -257,11 +257,26 @@ body {
 .filters {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 9px;
+  padding: 0;
   background: rgba(15, 22, 30, 0.85);
   border: 1px solid var(--border);
   border-radius: 10px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.filters-subwindow-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  background: rgba(30, 41, 52, 0.6);
+  border-bottom: 1px solid rgba(42, 54, 66, 0.7);
+}
+.filters-subwindow-body {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .filter-row {

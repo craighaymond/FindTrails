@@ -6,7 +6,7 @@
   <title>FindTrails</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=1.0.8" />
+  <link rel="stylesheet" href="/static/styles.css?v=1.0.9" />
 </head>
 <body>
   <header class="topbar">
@@ -60,7 +60,7 @@
       <aside class="sidebar">
         <div class="import-subwindow" id="import-subwindow">
           <div class="import-subwindow-header">
-            <span class="import-subwindow-title">📥 Import Trails</span>
+            <span class="import-subwindow-title">IMPORT</span>
             <div class="import-subwindow-actions">
               <button class="btn btn-sm btn-purple" id="btn-open-device-sync" type="button" title="Scan & import trails from a connected Garmin watch">⌚ From Watch</button>
               <button class="btn btn-sm btn-ghost" id="btn-toggle-import-box" type="button" title="Collapse or expand import options" style="padding:2px 6px;">▾</button>
@@ -81,28 +81,33 @@
         </div>
 
         <div class="filters">
-          <input type="search" id="lib-search" placeholder="Filter library by name or place..." />
-          <div class="filter-row">
-            <select id="filter-country">
-              <option value="">All Countries</option>
-            </select>
-            <select id="filter-state">
-              <option value="">All States / Regions</option>
-            </select>
+          <div class="filters-subwindow-header">
+            <span class="import-subwindow-title">FILTERS</span>
           </div>
-          <div class="chip-bar" id="lib-chips">
-            <button type="button" class="filter-chip active" data-chip="all">All</button>
-            <button type="button" class="filter-chip" data-chip="device" style="border-color:rgba(168,85,247,0.55);color:#d8b4fe;">⌚ Device</button>
-            <button type="button" class="filter-chip" data-chip="hiking"><span class="chip-ico" data-ico="hiking"></span>Hiking</button>
-            <button type="button" class="filter-chip" data-chip="bike"><span class="chip-ico" data-ico="bike"></span>Bike</button>
-            <button type="button" class="filter-chip" data-chip="horse"><span class="chip-ico" data-ico="horse"></span>Horse</button>
-            <button type="button" class="filter-chip" data-chip="ohv"><span class="chip-ico" data-ico="ohv"></span>4WD</button>
-            <button type="button" class="filter-chip" data-chip="ski"><span class="chip-ico" data-ico="ski"></span>Ski</button>
-            <button type="button" class="filter-chip" data-chip="loop">Loop</button>
-            <button type="button" class="filter-chip" data-chip="oneway">One-Way</button>
-            <button type="button" class="filter-chip" data-chip="short">&lt; 5 mi</button>
-            <button type="button" class="filter-chip" data-chip="long">5+ mi</button>
-            <button type="button" class="filter-chip" data-chip="rated">Rated ★</button>
+          <div class="filters-subwindow-body">
+            <input type="search" id="lib-search" placeholder="Filter library by name or place..." />
+            <div class="filter-row">
+              <select id="filter-country">
+                <option value="">All Countries</option>
+              </select>
+              <select id="filter-state">
+                <option value="">All States / Regions</option>
+              </select>
+            </div>
+            <div class="chip-bar" id="lib-chips">
+              <button type="button" class="filter-chip active" data-chip="all">All</button>
+              <button type="button" class="filter-chip" data-chip="device" style="border-color:rgba(168,85,247,0.55);color:#d8b4fe;">⌚ Device</button>
+              <button type="button" class="filter-chip" data-chip="hiking"><span class="chip-ico" data-ico="hiking"></span>Hiking</button>
+              <button type="button" class="filter-chip" data-chip="bike"><span class="chip-ico" data-ico="bike"></span>Bike</button>
+              <button type="button" class="filter-chip" data-chip="horse"><span class="chip-ico" data-ico="horse"></span>Horse</button>
+              <button type="button" class="filter-chip" data-chip="ohv"><span class="chip-ico" data-ico="ohv"></span>4WD</button>
+              <button type="button" class="filter-chip" data-chip="ski"><span class="chip-ico" data-ico="ski"></span>Ski</button>
+              <button type="button" class="filter-chip" data-chip="loop">Loop</button>
+              <button type="button" class="filter-chip" data-chip="oneway">One-Way</button>
+              <button type="button" class="filter-chip" data-chip="short">&lt; 5 mi</button>
+              <button type="button" class="filter-chip" data-chip="long">5+ mi</button>
+              <button type="button" class="filter-chip" data-chip="rated">Rated ★</button>
+            </div>
           </div>
         </div>
 
@@ -540,7 +545,7 @@
               <button class="btn btn-primary" id="btn-save-settings" type="button">Save Settings</button>
               <button class="btn" id="btn-rescan" type="button">Rescan Library Folder</button>
               <button class="btn" id="btn-check-gpx-health" type="button" title="Run a low-priority GPX error & spike check on all trails in your library">🩺 Check GPX Health</button>
-              <button class="btn" id="btn-check-update" type="button">⬆ Check for Updates (<span id="app-version-label">v1.0.8</span>)</button>
+              <button class="btn" id="btn-check-update" type="button">⬆ Check for Updates (<span id="app-version-label">v1.0.9</span>)</button>
               <button class="btn btn-danger" id="btn-clear-cache" type="button" title="Clear all cached Explore trails (does not delete your saved My Trails GPX files)">Clear Cached Trails (<span id="cache-count">0</span>)</button>
             </div>
           </div>
@@ -896,7 +901,7 @@
     </div>
   </div>
 
-  <div id="version-corner-badge" class="version-corner-badge">FindTrails v1.0.8</div>
+  <div id="version-corner-badge" class="version-corner-badge">FindTrails v1.0.9</div>
 
   <!-- MAP RIGHT-CLICK CONTEXT MENU -->
   <div id="map-context-menu" class="map-context-menu hidden" role="menu">
@@ -940,6 +945,6 @@
   </div>
 
   <script src="https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.js"></script>
-  <script src="/static/app.js?v=1.0.8"></script>
+  <script src="/static/app.js?v=1.0.9"></script>
 </body>
 </html>
