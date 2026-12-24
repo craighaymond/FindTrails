@@ -733,6 +733,8 @@ def api_trails_geojson(
             "distance_km": t["distance_km"],
             "elevation_gain_m": t["elevation_gain_m"],
             "route_type": t.get("route_type") or "One-Way",
+            "difficulty": t.get("difficulty") or "",
+            "activities": t.get("activities") or [],
             "gpx_date": t.get("gpx_date") or "",
             "user_rating": t.get("user_rating"),
             "filename": t["filename"], "file_path": t["file_path"],
@@ -1017,6 +1019,8 @@ async def api_save_edited_trail(trail_id: int, req: SaveEditedTrailRequest) -> d
             override_name=clean_new,
             allow_spatial_duplicate=True,
             settings=settings,
+            difficulty=orig.get("difficulty") or "",
+            activities=orig.get("activities") or [],
         )
         return res.to_dict()
 
