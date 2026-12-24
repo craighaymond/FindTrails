@@ -1482,6 +1482,7 @@ function showTrailPopup(props, lngLat) {
     <div class="popup-stats">
       Distance: <b>${fmtDistWithType(props.distance_km, rt)}</b><br/>
       Elev Gain: <b>${props.elevation_gain_m > 0 ? "↗ " + fmtElev(props.elevation_gain_m) : "—"}</b><br/>
+      ${props.difficulty ? `Difficulty: ${difficultyBadgeHtml(props.difficulty)}<br/>` : ""}
       Source: ${escapeHtml(props.source)}${props.gpx_date ? ` • 📅 ${escapeHtml(props.gpx_date)}` : ""}
     </div>
     <div class="popup-actions">
@@ -2248,6 +2249,7 @@ function renderTrailList() {
         <div class="trail-item-stats">
           ${isDevice ? `<span class="mini-tag device">⌚ Device</span>` : ""}
           <span class="mini-tag ${rtCls}">${escapeHtml(rt)}</span>
+          ${difficultyBadgeHtml(t.difficulty)}
           <span>${distLabel}</span>
           <span class="muted">${elevLabel}</span>
           ${t.gpx_date ? `<span class="muted" title="Original GPX date">📅 ${escapeHtml(t.gpx_date)}</span>` : ""}
@@ -2761,7 +2763,8 @@ function _renderMainElevationContent(trail, prof) {
 
 async function openMainElevationDrawer(trail) {
   const drawer = document.getElementById("elev-drawer");
-  document.getElementById("elev-trail-name").textContent = trail.name;
+  document.getElementById("elev-trail-name").innerHTML =
+    `${escapeHtml(trail.name)} ${difficultyBadgeHtml(trail.difficulty)}`;
   setGlobeLink(document.getElementById("elev-globe"), trail.name, trail.state, trail.activities);
   document.getElementById("elev-stats").textContent = "Loading elevation profile...";
   document.getElementById("elev-chart-container").innerHTML = "";
