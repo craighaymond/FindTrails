@@ -1382,11 +1382,6 @@ function renderStarsHtml(trailId, rating) {
     .join("")}</span>`;
 }
 
-function reviewsUrlFor(name, stateVal) {
-  const q = encodeURIComponent(`${name} ${stateVal || ""} trail reviews rating`);
-  return `https://www.google.com/search?q=${q}`;
-}
-
 /* Globe button: plain Google search for a trail, new tab. Query is
    "<name>" <state/region> trail (name+state disambiguates same-named
    trails); without a region it falls back to "<name>" trail. */
@@ -1458,7 +1453,6 @@ function showTrailPopup(props, lngLat) {
       <button class="btn btn-sm" data-action="open-send" data-id="${Number(props.id)}">Send to Device</button>
       <button class="btn btn-sm" data-action="open-editor" data-id="${Number(props.id)}">✏ Edit GPX</button>
       <a class="btn btn-sm" href="${drivingDirectionsUrl(dirLat, dirLon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
-      <a class="btn btn-sm" href="${reviewsUrlFor(props.name, props.state)}" target="_blank" rel="noopener" style="text-decoration:none;">Reviews ↗</a>
       ${globeButtonHtml(props.name, props.state)}
       <button class="btn btn-sm" data-action="reveal" data-id="${Number(props.id)}">Folder</button>
       <button class="btn btn-sm btn-danger" data-action="delete-trail" data-id="${Number(props.id)}">Delete</button>
@@ -2203,7 +2197,6 @@ function renderTrailList() {
           <button class="btn btn-sm ${btnCls}" type="button" data-action="open-send" data-id="${Number(t.id)}">Send</button>
           <button class="btn btn-sm ${isDevice ? "btn-purple" : ""}" type="button" title="Edit GPX copy (2D/3D Topo & Satellite)" data-action="open-editor" data-id="${Number(t.id)}">✏ Edit</button>
           <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>
-          <a class="btn btn-sm btn-ghost" href="${reviewsUrlFor(t.name, t.state)}" target="_blank" rel="noopener" style="text-decoration:none;" data-action="stop">Reviews ↗</a>
           ${globeButtonHtml(t.name, t.state)}
           <button class="btn btn-sm btn-ghost" type="button" data-action="reveal" data-id="${Number(t.id)}">Folder</button>
           <button class="btn btn-sm btn-ghost btn-danger-ghost" type="button" title="Delete trail from library" data-action="open-delete" data-id="${Number(t.id)}">🗑 Delete</button>
