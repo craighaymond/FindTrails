@@ -12,6 +12,7 @@ _INGEST_DB_LOCK = threading.Lock()
 
 from app.config import AppSettings, load_settings
 from app.database import (
+    backfill_trail_difficulty,
     delete_trail_record,
     get_known_sha256s,
     get_trail_file_index,
@@ -194,8 +195,19 @@ def ingest_gpx_bytes(
     override_name: str | None = None,
     allow_spatial_duplicate: bool = False,
     settings: AppSettings | None = None,
+    difficulty: str = "",
+    activities: Any = None,
 ) -> IngestResult:
     cfg = settings or load_settings()
+
+    def _dup(existing: dict[str, Any]) -> dict[str, Any]:
+        # Re-saving a known trail with richer metadata fills blanks on
+        # the existing row instead of dropping the difficulty again.
+        if difficulty or activities:
+            filled = backfill_trail_difficulty(existing["id"], difficulty, activities)
+            if filled:
+                return filled
+        return existing
 
     try:
         parsed = parse_gpx_bytes(
@@ -212,7 +224,7 @@ def ingest_gpx_bytes(
         return IngestResult(
             status="duplicate_exact",
             message=f"Exact duplicate of '{existing_exact['name']}'",
-            duplicate_of=existing_exact,
+            duplicate_of=_dup(existing_exact),
         )
 
     # 2. Spatial/route deduplication
@@ -233,7 +245,7 @@ def ingest_gpx_bytes(
                     f"Route matches existing trail '{existing_spatial['name']}' "
                     f"({existing_spatial['country']}/{existing_spatial['state']})"
                 ),
-                duplicate_of=existing_spatial,
+                duplicate_of=_dup(existing_spatial),
             )
 
     # 2b. Auto-enrich missing elevation (<ele>) via Open-Meteo Copernicus DEM (runs in parallel!)
@@ -257,7 +269,7 @@ def ingest_gpx_bytes(
             return IngestResult(
                 status="duplicate_exact",
                 message=f"Exact duplicate of '{existing_exact['name']}'",
-                duplicate_of=existing_exact,
+                duplicate_of=_dup(existing_exact),
             )
         # Spatial re-check inside the lock: two concurrent near-identical
         # imports previously both passed the unlocked check.
@@ -278,7 +290,7 @@ def ingest_gpx_bytes(
                         f"Route matches existing trail '{existing_spatial['name']}' "
                         f"({existing_spatial['country']}/{existing_spatial['state']})"
                     ),
-                    duplicate_of=existing_spatial,
+                    duplicate_of=_dup(existing_spatial),
                 )
 
         target_dir = Path(cfg.trails_dir) / country / state
@@ -300,6 +312,8 @@ def ingest_gpx_bytes(
             "elevation_gain_m": parsed.elevation_gain_m,
             "elevation_loss_m": parsed.elevation_loss_m,
             "route_type": parsed.route_type,
+            "difficulty": difficulty or "",
+            "activities": activities or [],
             "gpx_date": parsed.gpx_date,
             "min_lat": parsed.min_lat,
             "max_lat": parsed.max_lat,
