@@ -4243,16 +4243,51 @@ let exploreChip = "all";
 let exploreFeatures = [];
 const exploreCheckedKeys = new Set();
 
+/* Scan bbox for Explore. In 3D (pitched) or rotated views getBounds()
+   reaches toward the horizon, so the raw bounds cover many times the
+   flat-view area: at z14 a pitched view planned 12 explore tiles vs 2
+   flat, each missing tile a multi-source live scan -- that was the 3D
+   satellite slowdown ("checking cached tiles" for ages). When pitched
+   or rotated, scan the flat-equivalent area around the screen center
+   instead (bearing-aware footprint, pitch ignored); horizon trails
+   appear when panned to or flattened. Flat north-up keeps exact
+   getBounds() behavior. */
+function _exploreScanBbox(o) {
+  const bearing = ((o.bearing % 360) + 360) % 360;
+  if (o.pitch < 5 && (bearing < 1 || bearing > 359)) return o.bounds;
+  const degPerPx = 360 / (512 * Math.pow(2, o.zoom));
+  const b = (bearing * Math.PI) / 180;
+  const effW = o.width * Math.abs(Math.cos(b)) + o.height * Math.abs(Math.sin(b));
+  const effH = o.width * Math.abs(Math.sin(b)) + o.height * Math.abs(Math.cos(b));
+  const lonSpan = effW * degPerPx * 1.1;
+  const latSpan = effH * degPerPx * Math.cos((o.centerLat * Math.PI) / 180) * 1.1;
+  return {
+    south: Math.max(-85, o.centerLat - latSpan / 2),
+    north: Math.min(85, o.centerLat + latSpan / 2),
+    west: Math.max(-180, o.centerLng - lonSpan / 2),
+    east: Math.min(180, o.centerLng + lonSpan / 2),
+  };
+}
+
 function exploreBboxInfo() {
   if (!exploreMap) return null;
   const b = exploreMap.getBounds();
-  const south = b.getSouth();
-  const north = b.getNorth();
-  const west = b.getWest();
-  const east = b.getEast();
+  const center = exploreMap.getCenter();
+  const canvas = exploreMap.getCanvas();
+  const zoom = exploreMap.getZoom();
+  const box = _exploreScanBbox({
+    centerLat: center.lat,
+    centerLng: center.lng,
+    zoom,
+    width: canvas?.clientWidth || 1200,
+    height: canvas?.clientHeight || 800,
+    bearing: exploreMap.getBearing(),
+    pitch: exploreMap.getPitch(),
+    bounds: { south: b.getSouth(), north: b.getNorth(), west: b.getWest(), east: b.getEast() },
+  });
+  const { south, north, west, east } = box;
   const latSpan = Math.abs(north - south);
   const lonSpan = Math.abs(east - west);
-  const zoom = exploreMap.getZoom();
   const ok = latSpan <= 0.65 && lonSpan <= 0.75 && zoom >= 9.5;
   return { south, north, west, east, latSpan, lonSpan, zoom, ok };
 }
@@ -4978,7 +5013,15 @@ function renderExploreActiveTiles() {
 }
 
 function _exploreBboxKey(info) {
-  return `${info.south.toFixed(2)},${info.west.toFixed(2)},${info.north.toFixed(2)},${info.east.toFixed(2)}`;
+  // Key on the 0.08-degree explore tile set actually planned (plus zoom
+  // bucket for decimation), not raw bounds: rotate/pitch-only moveends
+  // that don't change the tile set no longer retrigger a scan.
+  const t = 0.08;
+  return [
+    Math.floor(info.south / t), Math.floor(info.west / t),
+    Math.floor((info.north - 1e-9) / t), Math.floor((info.east - 1e-9) / t),
+    Math.round(info.zoom),
+  ].join(",");
 }
 
 function _setExploreChipsScanning(active) {
@@ -5118,6 +5161,9 @@ async function runExploreScan(refresh = false) {
     if (myToken !== exploreScanToken) return;
 
     const missingTiles = (plan.tiles || []).filter((t) => !t.cached);
+    if (missingTiles.length === 0) {
+      bgTaskUpdate("explore", "Explore: loading cached trails...");
+    }
     const totalTiles = (plan.tiles || []).length;
     const cachedTiles = plan.cached_tiles || 0;
 
