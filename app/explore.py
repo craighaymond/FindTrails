@@ -894,6 +894,17 @@ def get_cached_explore_bbox(
     + data fingerprint; any ingest/delete/download/upsert/clear changes
     the fingerprint, so cached bundles never go stale.
     """
+    # Snap to a 0.01-degree grid so small pans (and rotate/pitch wobble
+    # in 3D) hit the response cache instead of rebuilding the bundle
+    # (100-500 ms in dense areas) for every distinct bbox. Edges move
+    # at most ~0.5 km; caps/nearest-center ordering and truncation
+    # disclosure unchanged.
+    south, north = round(south, 2), round(north, 2)
+    west, east = round(west, 2), round(east, 2)
+    if north <= south:
+        north = south + 0.01
+    if east <= west:
+        east = west + 0.01
     try:
         fingerprint = explore_data_fingerprint()
     except Exception:
