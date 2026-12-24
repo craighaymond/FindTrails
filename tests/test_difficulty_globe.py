@@ -209,8 +209,9 @@ def test_globe_surfaces_present():
     for el in ("preview-globe", "elev-globe", "explore-elev-globe"):
         assert f'id="{el}"' in HTML
         assert f'getElementById("{el}")' in JS
-    # Reviews link kept alongside the globe.
-    assert "Reviews ↗" in JS
+    # Reviews button merged into the globe (plain trail search only).
+    assert "Reviews ↗" not in JS
+    assert "reviewsUrlFor" not in JS
 
 
 def test_globe_absent_from_no_list_surfaces():
