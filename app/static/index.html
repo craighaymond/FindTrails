@@ -111,6 +111,14 @@
               <button type="button" class="filter-chip" aria-pressed="false" data-chip="long">5+ mi</button>
               <button type="button" class="filter-chip" aria-pressed="false" data-chip="rated">Rated ★</button>
             </div>
+            <div class="chip-bar difficulty-chips" id="library-diff-chips" role="group" aria-label="Filter by difficulty">
+              <span class="diff-chips-label">Difficulty:</span>
+              <button type="button" class="filter-chip" aria-pressed="false" data-diff-tier="green" title="Easy trails: green pistes, MTB S0, easy hiking. Click to show only selected difficulty tiers."><span class="diff-sym diff-green">●</span> Green / Easy <span class="diff-count" data-diff-count="green">(0)</span></button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-diff-tier="blue" title="Intermediate trails: blue pistes, MTB S1-S2, moderate hiking. Click to show only selected difficulty tiers."><span class="diff-sym diff-blue">■</span> Blue / Moderate <span class="diff-count" data-diff-count="blue">(0)</span></button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-diff-tier="black" title="Hard trails: black diamond pistes, MTB S3, hard/alpine hiking. Click to show only selected difficulty tiers."><span class="diff-sym diff-black">◆</span> Black / Hard <span class="diff-count" data-diff-count="black">(0)</span></button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-diff-tier="double" title="Expert trails: double black pistes, MTB S4+, very hard/expert hiking. Click to show only selected difficulty tiers."><span class="diff-sym diff-double">◆◆</span> Double Black <span class="diff-count" data-diff-count="double">(0)</span></button>
+              <button type="button" class="filter-chip active" aria-pressed="true" data-diff-tier="unknown" title="Trails with no difficulty data. On by default so untagged trails are not hidden; turn off to see only trails with a known difficulty.">? Unknown <span class="diff-count" data-diff-count="unknown">(0)</span></button>
+            </div>
           </div>
         </div>
 
