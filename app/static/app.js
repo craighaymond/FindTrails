@@ -1945,7 +1945,7 @@ async function refreshLibrary(opts = {}) {
         if (pts.length) state.trailCoordsById.set(fid, pts);
       }
     }
-    _applyLibraryGeometry(state.trails);
+    _applyLibraryGeometry(getFilteredLibraryTrails());
   } catch (err) {
     state.libraryLoadError = err.message;
     const hs = document.getElementById("header-stats");
@@ -2196,6 +2196,7 @@ function getFilteredLibraryTrails() {
     if (mode === "short" && mi >= 5) return false;
     if (mode === "long" && mi < 5) return false;
     if (mode === "rated" && !(Number(t.user_rating || 0) > 0)) return false;
+    if (!_matchesDifficulty(libFilterState, t.difficulty)) return false;
     return true;
   });
 }
@@ -2205,6 +2206,7 @@ const LIB_LIST_CAP = 300;
 
 let _libFocusKey = null;
 function renderTrailList() {
+  _updateDifficultyCounts("#library-diff-chips", (state.trails || []).map((t) => t.difficulty));
   _libFocusKey = _captureFocusKey(document.getElementById("trail-list"));
   const visibleAll = getFilteredLibraryTrails();
   const visible = _libListShowAll ? visibleAll : visibleAll.slice(0, LIB_LIST_CAP);
@@ -2427,7 +2429,12 @@ window.zoomToTrail = (id) => {
   openMainElevationDrawer(t);
 };
 
-_wireTriStateChipBar("#lib-chips", libFilterState, renderTrailList);
+function _onLibraryChipsChanged() {
+  renderTrailList();
+  _applyLibraryGeometry(getFilteredLibraryTrails());
+}
+_wireTriStateChipBar("#lib-chips", libFilterState, _onLibraryChipsChanged);
+_wireDifficultyChipBar("#library-diff-chips", libFilterState, _onLibraryChipsChanged);
 
 /* ==================== INTERACTIVE ELEVATION PROFILE CHART ==================== */
 function setMapEndpoints(targetMap, loaded, sourceName, start, end) {
@@ -9516,6 +9523,9 @@ function collectUiState() {
     map: {
       view: mapView,
     },
+    library: {
+      filters: _serializeChipState(libFilterState),
+    },
   };
 }
 
@@ -9617,6 +9627,14 @@ function applyRestoredUiState(saved) {
       if (ir && saved.ideas.recency && [...ir.options].some((o) => o.value === saved.ideas.recency)) {
         ir.value = saved.ideas.recency;
       }
+    }
+
+    // 3b. My Trails chip filters (activity/mode/difficulty; absent in
+    // older saved state -> defaults, Unknown difficulty on)
+    if (saved.library?.filters) {
+      _restoreChipState(libFilterState, saved.library.filters);
+      renderTrailList();
+      _applyLibraryGeometry(getFilteredLibraryTrails());
     }
 
     // 4. My Trails map view (if saved)
