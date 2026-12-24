@@ -54,6 +54,8 @@ def init_db() -> None:
                 elevation_gain_m REAL NOT NULL DEFAULT 0,
                 elevation_loss_m REAL NOT NULL DEFAULT 0,
                 route_type TEXT NOT NULL DEFAULT 'One-Way',
+                difficulty TEXT NOT NULL DEFAULT '',
+                activities TEXT NOT NULL DEFAULT '[]',
                 gpx_date TEXT NOT NULL DEFAULT '',
                 user_rating INTEGER,
                 notes TEXT NOT NULL DEFAULT '',
@@ -101,6 +103,10 @@ def init_db() -> None:
             conn.execute("ALTER TABLE trails ADD COLUMN notes TEXT NOT NULL DEFAULT ''")
         if "gpx_date" not in cols:
             conn.execute("ALTER TABLE trails ADD COLUMN gpx_date TEXT NOT NULL DEFAULT ''")
+        if "difficulty" not in cols:
+            conn.execute("ALTER TABLE trails ADD COLUMN difficulty TEXT NOT NULL DEFAULT ''")
+        if "activities" not in cols:
+            conn.execute("ALTER TABLE trails ADD COLUMN activities TEXT NOT NULL DEFAULT '[]'")
 
         conn.execute(
             """
@@ -170,9 +176,47 @@ def init_db() -> None:
             """
         )
 
+        # Backfill difficulty/activities for library trails saved before
+        # those columns existed, from the discovered cache (same
+        # source::source_id key). Idempotent: only empty fields fill, so
+        # repeat boots match no rows. cache_key is the PK, so each
+        # candidate is an index lookup, not a scan of the cache.
+        conn.execute(
+            """
+            UPDATE trails SET
+                difficulty = CASE WHEN difficulty = '' THEN COALESCE(
+                    (SELECT difficulty FROM discovered_cache
+                     WHERE cache_key = trails.source || '::' || trails.source_id), '')
+                    ELSE difficulty END,
+                activities = CASE WHEN activities = '[]' THEN COALESCE(
+                    (SELECT activities FROM discovered_cache
+                     WHERE cache_key = trails.source || '::' || trails.source_id), '[]')
+                    ELSE activities END
+            WHERE source_id IS NOT NULL
+              AND (difficulty = '' OR activities = '[]')
+              AND EXISTS (SELECT 1 FROM discovered_cache
+                          WHERE cache_key = trails.source || '::' || trails.source_id
+                            AND (difficulty <> '' OR activities <> '[]'))
+            """
+        )
+
+
+def _parse_activities(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [str(v) for v in value]
+    if not value or value == "[]":
+        return []
+    try:
+        parsed = json.loads(value or "[]")
+    except (TypeError, ValueError):
+        return []
+    return [str(v) for v in parsed] if isinstance(parsed, list) else []
+
 
 def _row_to_dict(row: sqlite3.Row, include_geojson: bool = False) -> dict[str, Any]:
     item = dict(row)
+    if "activities" in item:
+        item["activities"] = _parse_activities(item["activities"])
     if include_geojson:
         item["geojson"] = json.loads(item["geojson"])
     else:
@@ -247,20 +291,22 @@ def insert_trail(record: dict[str, Any]) -> dict[str, Any]:
             INSERT INTO trails (
                 name, filename, file_path, country, state,
                 source, source_id, source_url, sha256,
-                distance_km, elevation_gain_m, elevation_loss_m, route_type, gpx_date,
+                distance_km, elevation_gain_m, elevation_loss_m, route_type, difficulty, activities, gpx_date,
                 min_lat, max_lat, min_lon, max_lon,
                 center_lat, center_lon, start_lat, start_lon, end_lat, end_lon,
                 point_count, geojson, created_at
             ) VALUES (
                 :name, :filename, :file_path, :country, :state,
                 :source, :source_id, :source_url, :sha256,
-                :distance_km, :elevation_gain_m, :elevation_loss_m, :route_type, :gpx_date,
+                :distance_km, :elevation_gain_m, :elevation_loss_m, :route_type, :difficulty, :activities, :gpx_date,
                 :min_lat, :max_lat, :min_lon, :max_lon,
                 :center_lat, :center_lon, :start_lat, :start_lon, :end_lat, :end_lon,
                 :point_count, :geojson, :created_at
             )
             """,
-            {**record, "created_at": now},
+            {**record, "difficulty": record.get("difficulty") or "",
+             "activities": json.dumps(_parse_activities(record.get("activities"))),
+             "created_at": now},
         )
         trail_id = cur.lastrowid
         row = conn.execute("SELECT * FROM trails WHERE id = ?", (trail_id,)).fetchone()
@@ -271,7 +317,7 @@ def insert_trail(record: dict[str, Any]) -> dict[str, Any]:
 # through every list/scan/dedup call only to pop it afterwards.
 _TRAIL_COLUMNS = (
     "id, name, filename, file_path, country, state, source, source_id, source_url, "
-    "sha256, distance_km, elevation_gain_m, elevation_loss_m, route_type, gpx_date, "
+    "sha256, distance_km, elevation_gain_m, elevation_loss_m, route_type, difficulty, activities, gpx_date, "
     "user_rating, notes, min_lat, max_lat, min_lon, max_lon, center_lat, center_lon, "
     "start_lat, start_lon, end_lat, end_lon, point_count, created_at"
 )
@@ -460,6 +506,28 @@ def update_trail_meta(trail_id: int, user_rating: int | None = None, notes: str 
         return _row_to_dict(updated, include_geojson=False)
 
 
+def backfill_trail_difficulty(
+    trail_id: int, difficulty: str = "", activities: Any = None
+) -> dict[str, Any] | None:
+    """Fill empty difficulty/activities on an existing trail (duplicate
+    re-save path); never overwrites values already present."""
+    acts = _parse_activities(activities)
+    if not difficulty and not acts:
+        return get_trail_by_id(trail_id, include_geojson=False)
+    with get_db() as conn:
+        conn.execute(
+            """
+            UPDATE trails SET
+                difficulty = CASE WHEN difficulty = '' THEN ? ELSE difficulty END,
+                activities = CASE WHEN activities = '[]' THEN ? ELSE activities END
+            WHERE id = ?
+            """,
+            (difficulty or "", json.dumps(acts), trail_id),
+        )
+        row = conn.execute("SELECT * FROM trails WHERE id = ?", (trail_id,)).fetchone()
+        return _row_to_dict(row) if row else None
+
+
 def update_trail_stats(
     trail_id: int,
     elevation_gain_m: float,
@@ -490,7 +558,8 @@ def get_library_summary() -> dict[str, Any]:
                 COUNT(DISTINCT country || '|' || state) AS total_states,
                 COALESCE(SUM(distance_km), 0) AS total_distance_km,
                 COALESCE(MAX(id), 0) AS max_id,
-                COALESCE(SUM(point_count), 0) AS total_points
+                COALESCE(SUM(point_count), 0) AS total_points,
+                COALESCE(SUM(difficulty <> ''), 0) AS with_difficulty
             FROM trails
             """
         ).fetchone()
@@ -513,7 +582,7 @@ def get_library_summary() -> dict[str, Any]:
             # whole-library map geometry when nothing structural changed.
             "library_fingerprint": (
                 f"{totals['total_trails']}:{totals['max_id']}:"
-                f"{totals['total_points']}:{float(totals['total_distance_km']):.3f}"
+                f"{totals['total_points']}:{float(totals['total_distance_km']):.3f}:{totals['with_difficulty']}"
             ),
             "locations": [dict(r) for r in locations],
         }
