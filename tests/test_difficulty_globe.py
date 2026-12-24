@@ -191,19 +191,21 @@ console.log(JSON.stringify({
 
 
 def test_difficulty_chip_rows_both_views():
-    for prefix in ("explore", "discover"):
+    for prefix in ("explore", "discover", "library"):
         assert f'id="{prefix}-diff-chips"' in HTML
     for tier in ("green", "blue", "black", "double", "unknown"):
-        assert HTML.count(f'data-diff-tier="{tier}"') == 2
-        assert HTML.count(f'data-diff-count="{tier}"') == 2
-    # Unknown on by default, tiers off, in both rows.
-    assert HTML.count('class="filter-chip active" aria-pressed="true" data-diff-tier="unknown"') == 2
+        assert HTML.count(f'data-diff-tier="{tier}"') == 3
+        assert HTML.count(f'data-diff-count="{tier}"') == 3
+    # Unknown on by default, tiers off, in all three rows.
+    assert HTML.count('class="filter-chip active" aria-pressed="true" data-diff-tier="unknown"') == 3
     # Legacy single-mode easy/hard chips replaced by the tier row.
     assert 'data-chip="easy"' not in HTML and 'data-chip="hard"' not in HTML
     assert '_wireDifficultyChipBar("#explore-diff-chips"' in JS
     assert '_wireDifficultyChipBar("#discover-diff-chips"' in JS
     assert "_matchesDifficulty(exploreFilterState, p.difficulty)" in JS
     assert "_matchesDifficulty(discoverFilterState, item.difficulty)" in JS
+    assert '_wireDifficultyChipBar("#library-diff-chips", libFilterState' in JS
+    assert "_matchesDifficulty(libFilterState, t.difficulty)" in JS
     # Selected difficulty chips share the exact trail-type active treatment:
     # same .filter-chip.active class, no separate selected style.
     assert ".filter-chip.active {" in CSS
