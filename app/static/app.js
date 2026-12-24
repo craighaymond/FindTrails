@@ -1882,7 +1882,7 @@ function _applyLibraryGeometry(listTrails) {
   updateSelectedTrailStyle();
 }
 
-async function refreshLibrary() {
+async function refreshLibrary(opts = {}) {
   try {
     const summary = await api("/api/summary");
     const totalMi = (Number(summary.total_distance_km || 0) * 0.621371).toFixed(1);
@@ -1911,7 +1911,7 @@ async function refreshLibrary() {
     const fingerprint = summary.library_fingerprint || String(tN);
     const zoom = state.map ? state.map.getZoom() : 8;
     const zoomBucket = _libraryGeoBucket(zoom);
-    if (_libraryGeoNeedsFetch(fingerprint)) {
+    if (!opts.listOnly && _libraryGeoNeedsFetch(fingerprint)) {
       const bbox = zoom >= LIBRARY_GEO_VIEWPORT_MIN_ZOOM ? _libraryViewportBbox(0.5) : null;
       const geoParams = new URLSearchParams({ zoom: String(zoomBucket) });
       if (bbox) {
@@ -1952,6 +1952,29 @@ async function refreshLibrary() {
     renderTrailList();
     toast(`Failed to load library: ${err.message}`, "err");
   }
+}
+
+/* Progressive My Trails updates during bulk imports: trails appear as
+   they land instead of all at once at the end. List-only refresh
+   (header + rows, no geometry refetch -- the map lines catch up on the
+   final full refresh), coalesced to at most one per 800 ms with a
+   trailing run so the last batch always shows. */
+let _progressiveRefreshTimer = null;
+let _progressiveRefreshLast = 0;
+function refreshLibraryProgressive() {
+  const now = Date.now();
+  const wait = 800 - (now - _progressiveRefreshLast);
+  if (wait <= 0) {
+    _progressiveRefreshLast = now;
+    refreshLibrary({ listOnly: true });
+    return;
+  }
+  if (_progressiveRefreshTimer) return;
+  _progressiveRefreshTimer = setTimeout(() => {
+    _progressiveRefreshTimer = null;
+    _progressiveRefreshLast = Date.now();
+    refreshLibrary({ listOnly: true });
+  }, wait);
 }
 
 function populateLocationFilters(locations) {
@@ -2905,7 +2928,7 @@ async function uploadFiles(fileList) {
       form.append("files", f);
       const res = await api("/api/import", { method: "POST", body: form, signal: ctrl.signal });
       for (const r of res.results || []) {
-        if (r.status === "imported") imported++;
+        if (r.status === "imported") { imported++; refreshLibraryProgressive(); }
         else if (String(r.status).startsWith("duplicate")) dups++;
         else errs++;
       }
@@ -7960,7 +7983,7 @@ if (_btnFullSync) {
             signal: ctrl.signal,
           });
           for (const r of res.results || []) {
-            if (r.status === "imported") imported++;
+            if (r.status === "imported") { imported++; refreshLibraryProgressive(); }
             else if (String(r.status).startsWith("duplicate")) dups++;
             else errs++;
           }
@@ -8047,7 +8070,7 @@ document.getElementById("btn-dev-import").addEventListener("click", async () => 
         signal: ctrl.signal,
       });
       for (const r of res.results || []) {
-        if (r.status === "imported") ok++;
+        if (r.status === "imported") { ok++; refreshLibraryProgressive(); }
         else if (String(r.status).startsWith("duplicate")) dups++;
         else errs++;
       }
@@ -8406,7 +8429,7 @@ if (_btnStravaImport) {
           signal: ctrl.signal,
         });
         for (const r of res.results || []) {
-          if (r.status === "imported") ok++;
+          if (r.status === "imported") { ok++; refreshLibraryProgressive(); }
           else if (String(r.status).startsWith("duplicate")) dups++;
           else errs++;
         }
