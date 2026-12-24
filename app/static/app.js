@@ -1383,29 +1383,66 @@ function renderStarsHtml(trailId, rating) {
 }
 
 /* Globe button: plain Google search for a trail, new tab. Query is
-   "<name>" <state/region> trail (name+state disambiguates same-named
-   trails); without a region it falls back to "<name>" trail. */
-function googleSearchUrlFor(name, regionVal) {
+   "<name>" <state/region> [<type>] trail (name+state disambiguates
+   same-named trails); without a region it falls back to "<name>" trail.
+   The type word (ski / mountain bike / equestrian / ohv) is added only
+   when the trail has exactly one non-hiking activity -- multi-use and
+   default-hiking trails stay generic so results aren't biased -- and
+   only when the name doesn't already say it. */
+function _globeTypeWord(name, activities) {
+  let list = [];
+  if (Array.isArray(activities)) list = activities;
+  else if (typeof activities === "string" && activities.trim()) {
+    try {
+      const parsed = JSON.parse(activities);
+      list = Array.isArray(parsed) ? parsed : [activities];
+    } catch { list = activities.split(/[,;/|]+/); }
+  }
+  const kinds = new Set();
+  for (const a of list) {
+    const v = String(a || "").toLowerCase();
+    if (/ski|snow|nordic/.test(v)) kinds.add("ski");
+    else if (/bike|mtb|cycl/.test(v)) kinds.add("mountain bike");
+    else if (/horse|saddle|equest|bridle|pack/.test(v)) kinds.add("equestrian");
+    else if (/4wd|4x4|jeep|ohv|atv|motor/.test(v)) kinds.add("ohv");
+    else if (/hik|foot|pedestrian|walk/.test(v)) kinds.add("hiking");
+    /* dogs etc. don't define the trail type */
+  }
+  if (kinds.size !== 1) return "";
+  const [kind] = kinds;
+  if (kind === "hiking") return ""; /* "trail" already implies it */
+  const nameLc = String(name || "").toLowerCase();
+  const inName = {
+    ski: /\bski|snowshoe|nordic\b/,
+    "mountain bike": /\bbike|mtb|cycl/,
+    equestrian: /\bhorse|equestrian|bridle\b/,
+    ohv: /\bohv|atv|jeep|4wd|4x4\b/,
+  }[kind];
+  return inName && inName.test(nameLc) ? "" : kind;
+}
+
+function googleSearchUrlFor(name, regionVal, activities) {
   const cleanName = String(name || "").trim().replace(/"/g, "");
   const region = String(regionVal || "").trim();
-  const query = region ? `"${cleanName}" ${region} trail` : `"${cleanName}" trail`;
+  const type = _globeTypeWord(cleanName, activities);
+  const query = [`"${cleanName}"`, region, type, "trail"].filter(Boolean).join(" ");
   return `https://www.google.com/search?q=${encodeURIComponent(query)}`;
 }
 
-function globeButtonHtml(name, regionVal, extraClass = "") {
+function globeButtonHtml(name, regionVal, activities, extraClass = "") {
   const label = `Search Google for ${String(name || "this trail")}`;
-  return `<a class="btn btn-sm btn-ghost icon-btn globe-btn ${extraClass}" href="${escapeHtml(googleSearchUrlFor(name, regionVal))}" target="_blank" rel="noopener" title="Search Google for this trail" aria-label="${escapeHtml(label)}" style="text-decoration:none;" data-action="stop">🌐</a>`;
+  return `<a class="btn btn-sm btn-ghost icon-btn globe-btn ${extraClass}" href="${escapeHtml(googleSearchUrlFor(name, regionVal, activities))}" target="_blank" rel="noopener" title="Search Google for this trail" aria-label="${escapeHtml(label)}" style="text-decoration:none;" data-action="stop">🌐</a>`;
 }
 
 /* For static placeholders beside modal/drawer titles. */
-function setGlobeLink(el, name, regionVal) {
+function setGlobeLink(el, name, regionVal, activities) {
   if (!el) return;
   if (!String(name || "").trim()) {
     el.classList.add("hidden");
     el.removeAttribute("href");
     return;
   }
-  el.href = googleSearchUrlFor(name, regionVal);
+  el.href = googleSearchUrlFor(name, regionVal, activities);
   el.title = "Search Google for this trail";
   el.setAttribute("aria-label", `Search Google for ${String(name)}`);
   el.classList.remove("hidden");
@@ -1453,7 +1490,7 @@ function showTrailPopup(props, lngLat) {
       <button class="btn btn-sm" data-action="open-send" data-id="${Number(props.id)}">Send to Device</button>
       <button class="btn btn-sm" data-action="open-editor" data-id="${Number(props.id)}">✏ Edit GPX</button>
       <a class="btn btn-sm" href="${drivingDirectionsUrl(dirLat, dirLon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
-      ${globeButtonHtml(props.name, props.state)}
+      ${globeButtonHtml(props.name, props.state, props.activities)}
       <button class="btn btn-sm" data-action="reveal" data-id="${Number(props.id)}">Folder</button>
       <button class="btn btn-sm btn-danger" data-action="delete-trail" data-id="${Number(props.id)}">Delete</button>
     </div>
@@ -2197,7 +2234,7 @@ function renderTrailList() {
           <button class="btn btn-sm ${btnCls}" type="button" data-action="open-send" data-id="${Number(t.id)}">Send</button>
           <button class="btn btn-sm ${isDevice ? "btn-purple" : ""}" type="button" title="Edit GPX copy (2D/3D Topo & Satellite)" data-action="open-editor" data-id="${Number(t.id)}">✏ Edit</button>
           <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>
-          ${globeButtonHtml(t.name, t.state)}
+          ${globeButtonHtml(t.name, t.state, t.activities)}
           <button class="btn btn-sm btn-ghost" type="button" data-action="reveal" data-id="${Number(t.id)}">Folder</button>
           <button class="btn btn-sm btn-ghost btn-danger-ghost" type="button" title="Delete trail from library" data-action="open-delete" data-id="${Number(t.id)}">🗑 Delete</button>
         </div>
@@ -2702,7 +2739,7 @@ function _renderMainElevationContent(trail, prof) {
 async function openMainElevationDrawer(trail) {
   const drawer = document.getElementById("elev-drawer");
   document.getElementById("elev-trail-name").textContent = trail.name;
-  setGlobeLink(document.getElementById("elev-globe"), trail.name, trail.state);
+  setGlobeLink(document.getElementById("elev-globe"), trail.name, trail.state, trail.activities);
   document.getElementById("elev-stats").textContent = "Loading elevation profile...";
   document.getElementById("elev-chart-container").innerHTML = "";
   drawer.classList.remove("hidden");
@@ -3065,7 +3102,7 @@ function renderResultRowHtml(item) {
               ? `<a class="btn btn-sm btn-ghost icon-btn" href="${drivingDirectionsUrl(item.lat, item.lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>`
               : ""
           }
-          ${globeButtonHtml(item.name, item.state || item.region)}
+          ${globeButtonHtml(item.name, item.state || item.region, item.activities)}
           <button
             type="button"
             class="btn btn-sm btn-primary icon-btn"
@@ -4586,7 +4623,7 @@ function renderExploreSidebarList(decorated) {
           <div class="explore-row-bottom">
             <span>${fmtDist(p.distance_km)} • ${escapeHtml(p.route_type || "")}${tag}${difficultyBadgeHtml(p.difficulty)}</span>
             <span class="explore-row-btns" data-action="stop">
-              ${globeButtonHtml(p.name, p.state)}
+              ${globeButtonHtml(p.name, p.state, p.activities)}
               <button class="btn btn-sm btn-ghost" type="button" title="Preview elevation" data-action="preview-explore" data-key="${safeKey}">🗺</button>
               ${
                 p.already_downloaded
@@ -4668,7 +4705,7 @@ async function openExploreElevationDrawer(feature) {
   if (!drawer || !nameEl || !statsEl || !chartEl) return;
 
   nameEl.textContent = p.name || "Trail Elevation Profile";
-  setGlobeLink(document.getElementById("explore-elev-globe"), p.name, p.state);
+  setGlobeLink(document.getElementById("explore-elev-globe"), p.name, p.state, p.activities);
   drawer.classList.remove("hidden");
 
   const cached = exploreProfileCache.get(key);
@@ -5832,7 +5869,7 @@ function ensureExploreMap() {
             }
             <button class="btn btn-sm" data-action="preview-explore" data-key="${escapeHtml(key)}">🗺 Elev</button>
             <a class="btn btn-sm" href="${drivingDirectionsUrl(p.start_lat, p.start_lon)}" target="_blank" rel="noopener" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
-            ${globeButtonHtml(p.name, p.state)}
+            ${globeButtonHtml(p.name, p.state, p.activities)}
           </div>
         `
         )
@@ -6528,7 +6565,7 @@ window.previewSearchResult = async (key) => {
   pendingPreviewData = null;
 
   document.getElementById("preview-title").textContent = item.name;
-  setGlobeLink(document.getElementById("preview-globe"), item.name, item.state || item.region);
+  setGlobeLink(document.getElementById("preview-globe"), item.name, item.state || item.region, item.activities);
   document.getElementById("preview-meta").textContent = "Loading route geometry & elevation profile...";
   document.getElementById("btn-preview-download").disabled = true;
   document.getElementById("btn-preview-explore").disabled = true;
