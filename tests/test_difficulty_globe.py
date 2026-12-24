@@ -35,6 +35,7 @@ def _node(body: str) -> dict:
         _extract(n)
         for n in (
             "escapeHtml",
+            "_globeTypeWord",
             "googleSearchUrlFor",
             "globeButtonHtml",
             "difficultyTier",
@@ -157,6 +158,14 @@ console.log(JSON.stringify({
   noState: googleSearchUrlFor("Sunset Trail", ""),
   quoted: googleSearchUrlFor('O"Brien <Trail>', "Utah"),
   btn: globeButtonHtml("O'Brien Trail", "Arizona"),
+  ski: googleSearchUrlFor("Blue Spruce", "Arizona", ["Ski / Snow"]),
+  skiInName: googleSearchUrlFor("Blue Spruce Ski Run", "Arizona", ["Ski / Snow"]),
+  mtb: googleSearchUrlFor("Slickrock", "Utah", ["Bike"]),
+  multi: googleSearchUrlFor("Shared Path", "Utah", ["Hiking", "Bike", "Horse"]),
+  hikingOnly: googleSearchUrlFor("Sunset Trail", "Arizona", ["Hiking"]),
+  dogsOnly: googleSearchUrlFor("Sunset Trail", "Arizona", ["Hiking", "Dogs OK"]),
+  ohv: googleSearchUrlFor("Hell's Revenge", "Utah", '["4WD / OHV"]'),
+  none: googleSearchUrlFor("Sunset Trail", "Arizona", undefined),
 }));
 """
     )
@@ -170,6 +179,15 @@ console.log(JSON.stringify({
     assert 'title="Search Google for this trail"' in btn
     assert 'data-action="stop"' in btn and "🌐" in btn
     assert "O&#39;Brien" in btn  # apostrophe escaped in aria-label
+    # Trail type added only when unambiguous (single non-hiking activity).
+    q = lambda url: url.split("q=")[1]
+    assert q(out["ski"]) == "%22Blue%20Spruce%22%20Arizona%20ski%20trail"
+    assert q(out["skiInName"]) == "%22Blue%20Spruce%20Ski%20Run%22%20Arizona%20trail"
+    assert q(out["mtb"]) == "%22Slickrock%22%20Utah%20mountain%20bike%20trail"
+    assert q(out["ohv"]) == "%22Hell's%20Revenge%22%20Utah%20ohv%20trail"
+    for key in ("multi", "hikingOnly", "dogsOnly", "none"):
+        assert q(out[key]).endswith("%20trail"), key
+        assert "ski" not in q(out[key]) and "bike" not in q(out[key]), key
 
 
 def test_difficulty_chip_rows_both_views():
@@ -197,14 +215,14 @@ def test_globe_surfaces_present():
     # 1 library row, 2 library popup, 3 explore row, 4 explore popup,
     # 5 discover row, 8 ideas candidate: globeButtonHtml call sites.
     for call in (
-        "globeButtonHtml(t.name, t.state)",          # library row
-        "globeButtonHtml(props.name, props.state)",  # library popup
-        "globeButtonHtml(p.name, p.state)",          # explore row + popup
-        "globeButtonHtml(item.name, item.state || item.region)",  # discover row
+        "globeButtonHtml(t.name, t.state, t.activities)",          # library row
+        "globeButtonHtml(props.name, props.state, props.activities)",  # library popup
+        "globeButtonHtml(p.name, p.state, p.activities)",          # explore row + popup
+        "globeButtonHtml(item.name, item.state || item.region, item.activities)",  # discover row
         'globeButtonHtml(c, "")',                    # ideas candidate
     ):
         assert call in JS, call
-    assert JS.count("globeButtonHtml(p.name, p.state)") == 2
+    assert JS.count("globeButtonHtml(p.name, p.state, p.activities)") == 2
     # 6 preview modal, 7 elevation drawers: static placeholders + setters.
     for el in ("preview-globe", "elev-globe", "explore-elev-globe"):
         assert f'id="{el}"' in HTML
