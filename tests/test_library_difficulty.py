@@ -14,6 +14,7 @@ from app.config import AppSettings
 
 ROOT = Path(__file__).resolve().parent.parent
 JS = (ROOT / "app/static/app.js").read_text(encoding="utf-8")
+HTML = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
 
 
 @pytest.fixture()
@@ -156,3 +157,21 @@ def test_ui_badge_in_library_surfaces():
     assert "difficultyBadgeHtml(props.difficulty)" in JS  # library popup
     assert "difficultyBadgeHtml(trail.difficulty)" in JS  # elevation drawer
     assert "onclick=" not in JS
+
+
+def test_library_difficulty_filter_ui():
+    # Chip row present with Unknown on by default, same tiers as Explore.
+    assert 'id="library-diff-chips"' in HTML
+    for tier in ("green", "blue", "black", "double", "unknown"):
+        assert f'data-diff-tier="{tier}"' in HTML
+    # Wired through the shared helpers/state machinery (no forked semantics).
+    assert '_wireDifficultyChipBar("#library-diff-chips", libFilterState, _onLibraryChipsChanged)' in JS
+    assert "_matchesDifficulty(libFilterState, t.difficulty)" in JS
+    # Counts over the current (server-filtered) library set.
+    assert '_updateDifficultyCounts("#library-diff-chips"' in JS
+    # List AND map geometry follow the chips, client-side, no refetch.
+    assert "_applyLibraryGeometry(getFilteredLibraryTrails())" in JS
+    assert "_applyLibraryGeometry(state.trails)" not in JS
+    # Persisted alongside other library chip filters; old state defaults.
+    assert "filters: _serializeChipState(libFilterState)" in JS
+    assert "_restoreChipState(libFilterState, saved.library.filters)" in JS
