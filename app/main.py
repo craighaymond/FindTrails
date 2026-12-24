@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,7 @@ from app.devices import (
 )
 from app.devices import trail_identity_key as _trail_identity_key
 from app.downloader import download_manager
+from app.elevation import enrich_gpx_elevation
 from app.geocoder import warm_up_geocoder
 from app.geometry import simplify_geojson, tolerance_for_zoom
 from app.gpx_health import autofix_trail_gpx, gpx_health_checker
@@ -168,8 +170,10 @@ class EditPoint(BaseModel):
     lon: float = Field(ge=-180.0, le=180.0)
     ele: float | None = None
     time: str | None = None
+    # Per-point heart rate (gpxtpx:hr), carried through the editor.
+    hr: float | None = Field(default=None, ge=0.0, le=400.0)
 
-    @field_validator("lat", "lon", "ele", mode="after")
+    @field_validator("lat", "lon", "ele", "hr", mode="after")
     @classmethod
     def _finite(cls, v: float | None) -> float | None:
         import math
@@ -182,8 +186,30 @@ class EditPoint(BaseModel):
 class EditWaypoint(BaseModel):
     lat: float = Field(ge=-90.0, le=90.0)
     lon: float = Field(ge=-180.0, le=180.0)
-    name: str = "Waypoint"
-    sym: str = ""
+    name: str = Field(default="Waypoint", max_length=500)
+    sym: str = Field(default="", max_length=200)
+    ele: float | None = None
+    desc: str = Field(default="", max_length=5_000)
+    # Alias accepted from clients that spell it out; merged with desc.
+    description: str = Field(default="", max_length=5_000)
+    time: str | None = None
+
+    @field_validator("lat", "lon", "ele", mode="after")
+    @classmethod
+    def _finite(cls, v: float | None) -> float | None:
+        import math
+
+        if v is not None and not math.isfinite(v):
+            raise ValueError("coordinate/elevation must be a finite number")
+        return v
+
+
+class EditTrack(BaseModel):
+    """Per-track metadata, aligned by track_index (see segment_track_indexes)."""
+
+    name: str | None = Field(default=None, max_length=500)
+    desc: str = Field(default="", max_length=5_000)
+    description: str = Field(default="", max_length=5_000)
 
 
 # Save-edit payload caps: generous for real trails, bounded against abuse.
@@ -191,12 +217,30 @@ MAX_EDIT_SEGMENTS = 200
 MAX_EDIT_POINTS_PER_SEGMENT = 50_000
 MAX_EDIT_TOTAL_POINTS = 200_000
 MAX_EDIT_WAYPOINTS = 1_000
+# Editable vertices per segment. Raised 120 -> 500: the editor frontend
+# renders/handles every returned point, and 500 shape-aware (Douglas-
+# Peucker) vertices keep switchback apexes a 120-point uniform stride
+# cut off, while still bounding payload/DOM size on huge recordings.
+EDITABLE_MAX_POINTS_PER_SEGMENT = 500
+_GPXTPX_NS = "http://www.garmin.com/xmlschemas/TrackPointExtension/v1"
+# Serializes the ingest step of editor saves only (see _build_and_save: the
+# thread-scoped suppression of ingest's own auto-enrich).
+_EDITOR_INGEST_LOCK = threading.Lock()
 
 
 class SaveEditedTrailRequest(BaseModel):
     new_name: str
     segments: list[list[EditPoint]]
     segment_origins: list[str] = []
+    # Parallel to segments: which track each segment belongs to. Absent
+    # (older clients) means every segment goes in a single track.
+    segment_track_indexes: list[int] = []
+    # Track metadata aligned by track_index; absent means name tracks
+    # after new_name (the pre-multi-track behavior).
+    tracks: list[EditTrack] = []
+    track_name: str | None = Field(default=None, max_length=500)
+    track_desc: str = Field(default="", max_length=5_000)
+    description: str = Field(default="", max_length=5_000)
     waypoints: list[EditWaypoint] = []
     enrich_elevation: bool = True
 
@@ -796,6 +840,201 @@ def api_get_trail_profile(trail_id: int) -> dict[str, Any]:
     return {"trail_id": trail_id, "name": trail["name"], **prof}
 
 
+# ---------------------------------------------------------- GPX editor ----
+# Editable/save-edit carry through per-point HR (gpxtpx:hr), waypoint
+# ele/desc/sym, track name/desc, and multi-track structure (segments are
+# tagged with segment_track_indexes, parallel to segments; tracks holds
+# the per-track name/desc aligned by that index). Anything the editor
+# still cannot represent is disclosed in dropped_data_warnings instead
+# of being dropped silently.
+
+
+def _local_tag(elem: Any) -> str:
+    tag = getattr(elem, "tag", "")
+    return tag.split("}")[-1] if isinstance(tag, str) else ""
+
+
+def _point_hr_and_dropped_tags(pt: Any) -> tuple[float | None, set[str]]:
+    """Heart rate from point extensions + names of extension data the
+    editor does not carry (cadence, temperature, power, ...)."""
+    hr: float | None = None
+    dropped: set[str] = set()
+    for ext in getattr(pt, "extensions", []) or []:
+        for el in ext.iter() if hasattr(ext, "iter") else [ext]:
+            tag = _local_tag(el)
+            low = tag.lower()
+            if low in ("hr", "heartrate"):
+                if hr is None and el.text:
+                    try:
+                        hr = float(el.text)
+                    except ValueError:
+                        hr = None
+            elif low not in ("trackpointextension", "extensions"):
+                dropped.add(tag)
+    return hr, dropped
+
+
+def _downsample_indices(
+    latlons: list[tuple[float, float]], cap: int = EDITABLE_MAX_POINTS_PER_SEGMENT
+) -> list[int]:
+    """Indices of at most ``cap`` points, chosen shape-aware.
+
+    Priority-split Douglas-Peucker: repeatedly keep the point with the
+    largest perpendicular deviation from its chord, until the cap is
+    reached — switchback apexes and other high-deviation vertices
+    survive exactly, unlike the old uniform stride (and unlike
+    app.geometry.simplify_line, whose radial prefilter can drop the
+    exact apex vertex before DP sees it). If the shape needs far
+    fewer than ``cap`` vertices (e.g. a straight segment), the remaining budget is
+    filled with evenly spaced points so elevation/time/HR density along
+    the segment is not thrown away either. Endpoints always kept.
+    """
+    import heapq
+    import math
+
+    n = len(latlons)
+    if n <= cap:
+        return list(range(n))
+
+    # Candidate pool: original indices considered by the DP splits.
+    # Very large segments are pre-reduced with an O(n) radial pass
+    # (keep a point only once it is path_length/6000 from the last kept
+    # one, so at most ~6000 candidates survive) to bound the DP split
+    # scans; exact apex vertices are guaranteed at/below that size and
+    # approximated within the radial spacing above it.
+    candidates = list(range(n))
+    if n > 12_000:
+        path_len = sum(
+            math.hypot(latlons[i][0] - latlons[i - 1][0],
+                       latlons[i][1] - latlons[i - 1][1])
+            for i in range(1, n)
+        )
+        if path_len > 0:
+            spacing_sq = (path_len / 6_000) ** 2
+            reduced = [0]
+            last_lat, last_lon = latlons[0]
+            for i in range(1, n - 1):
+                lat, lon = latlons[i]
+                if (lat - last_lat) ** 2 + (lon - last_lon) ** 2 > spacing_sq:
+                    reduced.append(i)
+                    last_lat, last_lon = lat, lon
+            reduced.append(n - 1)
+            if cap < len(reduced) < n:
+                candidates = reduced
+
+    xs = [latlons[i][1] for i in candidates]
+    ys = [latlons[i][0] for i in candidates]
+    m = len(candidates)
+
+    def _argmax_dev(lo: int, hi: int) -> tuple[int, float]:
+        ax, ay = xs[lo], ys[lo]
+        bx, by = xs[hi], ys[hi]
+        dx, dy = bx - ax, by - ay
+        seg_len_sq = dx * dx + dy * dy
+        best_i, best_d = -1, 0.0
+        for i in range(lo + 1, hi):
+            px, py = xs[i], ys[i]
+            if seg_len_sq == 0:
+                d = (px - ax) ** 2 + (py - ay) ** 2
+            else:
+                t = ((px - ax) * dx + (py - ay) * dy) / seg_len_sq
+                t = max(0.0, min(1.0, t))
+                cx, cy = ax + t * dx, ay + t * dy
+                d = (px - cx) ** 2 + (py - cy) ** 2
+            if d > best_d:
+                best_d, best_i = d, i
+        return best_i, best_d
+
+    chosen_pos = {0, m - 1}
+    first_i, first_d = _argmax_dev(0, m - 1)
+    heap: list[tuple[float, int, int, int]] = [(-first_d, 0, m - 1, first_i)]
+    while heap and len(chosen_pos) < cap:
+        neg_d, lo, hi, i = heapq.heappop(heap)
+        if i < 0 or neg_d == 0.0:
+            break  # remaining points are collinear with their chords
+        chosen_pos.add(i)
+        for a, b in ((lo, i), (i, hi)):
+            if b > a + 1:
+                j, d = _argmax_dev(a, b)
+                if j >= 0 and d > 0:
+                    heapq.heappush(heap, (-d, a, b, j))
+
+    chosen = {candidates[pos] for pos in chosen_pos}
+    chosen.add(0)
+    chosen.add(n - 1)
+    if len(chosen) < cap:
+        for i in range(cap):
+            if len(chosen) >= cap:
+                break
+            chosen.add(round(i * (n - 1) / (cap - 1)))
+    return sorted(chosen)
+
+
+def _restamp_segment_times(times: list[Any]) -> list[Any]:
+    """Guarantee strictly increasing timestamps within a saved segment.
+
+    Already-monotonic times pass through untouched. Non-monotonic times
+    (a reversed segment whose timestamps travelled with the points, an
+    out-and-back splice, ...) are re-stamped from the earliest original
+    time, preserving the total duration (sum of the original leg
+    durations) and the spacing pattern in traversal order — for a
+    reversed segment that is the original spacing reversed, so the leg
+    that took longest still takes longest. Missing times are
+    interpolated between timed neighbours (extrapolated at the ends);
+    a segment with fewer than two timed points keeps no times at all
+    rather than inventing a schedule around a single stamp.
+    """
+    from datetime import timedelta
+
+    n = len(times)
+    known = [(i, t) for i, t in enumerate(times) if t is not None]
+    if len(known) < 2:
+        return [None] * n
+    if len(known) == n and all(times[i] > times[i - 1] for i in range(1, n)):
+        return list(times)
+    # Fill gaps by index-space interpolation/extrapolation first, so the
+    # re-stamp below sees a complete series.
+    filled: list[Any] = [None] * n
+    for i, t in known:
+        filled[i] = t
+    for (i0, t0), (i1, t1) in zip(known, known[1:]):
+        span = (t1 - t0).total_seconds()
+        for i in range(i0 + 1, i1):
+            filled[i] = t0 + timedelta(seconds=span * (i - i0) / (i1 - i0))
+    first_i, first_t = known[0]
+    if first_i > 0:
+        next_i, next_t = known[1]
+        per = (next_t - first_t).total_seconds() / max(1, next_i - first_i)
+        for i in range(first_i):
+            filled[i] = first_t - timedelta(seconds=per * (first_i - i))
+    last_i, last_t = known[-1]
+    if last_i < n - 1:
+        prev_i, prev_t = known[-2]
+        per = (last_t - prev_t).total_seconds() / max(1, last_i - prev_i)
+        for i in range(last_i + 1, n):
+            filled[i] = last_t + timedelta(seconds=per * (i - last_i))
+    if all(filled[i] > filled[i - 1] for i in range(1, n)):
+        return filled
+    intervals = [
+        abs((filled[i] - filled[i - 1]).total_seconds()) for i in range(1, n)
+    ]
+    total = sum(intervals)
+    start = min(filled)
+    if total <= 0:
+        return [start + timedelta(seconds=i) for i in range(n)]
+    # Floor zero/tiny legs so the result is strictly increasing, then
+    # rescale so the total duration is preserved exactly.
+    floor = min(1.0, total / (2.0 * (n - 1)))
+    intervals = [max(iv, floor) for iv in intervals]
+    scale = total / sum(intervals)
+    out = [start]
+    elapsed = 0.0
+    for iv in intervals:
+        elapsed += iv * scale
+        out.append(start + timedelta(seconds=elapsed))
+    return out
+
+
 @app.get("/api/trails/{trail_id}/editable")
 def api_get_editable_trail(trail_id: int) -> dict[str, Any]:
     import gpxpy
@@ -816,68 +1055,151 @@ def api_get_editable_trail(trail_id: int) -> dict[str, Any]:
 
     segments: list[list[dict[str, Any]]] = []
     segment_origins: list[str] = []
+    segment_track_indexes: list[int] = []
+    tracks: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    dropped_ext_tags: set[str] = set()
     original_point_count = 0
     downsampled = False
-    for trk in gpx.tracks:
-        for seg in trk.segments:
-            if len(seg.points) < 2:
-                continue
-            original_point_count += len(seg.points)
-            pts = seg.points
-            # Keep editable vertex count responsive (max ~120 vertices per
-            # segment). This simplification is disclosed to the user via
-            # downsampled/original_point_count — saving an edit writes the
-            # simplified geometry as a NEW trail; the original is untouched.
-            if len(pts) > 120:
-                downsampled = True
-                step = (len(pts) - 1) / 119.0
-                pts = [pts[round(i * step)] for i in range(119)] + [pts[-1]]
-            segments.append(
-                [
-                    {
-                        "lat": round(p.latitude, 6),
-                        "lon": round(p.longitude, 6),
-                        "ele": round(p.elevation, 1) if p.elevation is not None else None,
-                        "time": p.time.isoformat() if p.time is not None else None,
-                    }
-                    for p in pts
-                ]
-            )
-            origin = "original"
-            for ext in seg.extensions or []:
-                tag = ext.tag.split("}")[-1] if isinstance(ext.tag, str) else ""
-                if tag == "trail_origin" and ext.text:
-                    val = ext.text.strip().lower()
-                    if val in ("original", "modified", "added"):
-                        origin = val
-            segment_origins.append(origin)
-    if not segments:
-        for rte in gpx.routes:
-            if len(rte.points) >= 2:
-                original_point_count += len(rte.points)
-                segments.append(
-                    [
-                        {
-                            "lat": round(p.latitude, 6),
-                            "lon": round(p.longitude, 6),
-                            "ele": round(p.elevation, 1) if p.elevation is not None else None,
-                            "time": p.time.isoformat() if p.time is not None else None,
-                        }
-                        for p in rte.points
-                    ]
-                )
-                segment_origins.append("original")
+    short_segments = 0
+    point_extra_fields = False
 
-    waypoints = [
-        {
-            "lat": round(w.latitude, 6),
-            "lon": round(w.longitude, 6),
-            "name": w.name or "Waypoint",
-            "sym": w.symbol or "",
+    def _warn(msg: str) -> None:
+        if msg not in warnings:
+            warnings.append(msg)
+
+    def _point_dict(p: Any) -> dict[str, Any]:
+        nonlocal point_extra_fields
+        hr, dropped = _point_hr_and_dropped_tags(p)
+        dropped_ext_tags.update(dropped)
+        if any(
+            getattr(p, attr, None)
+            for attr in ("name", "comment", "description", "symbol", "type", "speed")
+        ):
+            point_extra_fields = True
+        return {
+            "lat": round(p.latitude, 6),
+            "lon": round(p.longitude, 6),
+            "ele": round(p.elevation, 1) if p.elevation is not None else None,
+            "time": p.time.isoformat() if p.time is not None else None,
+            "hr": int(hr) if hr is not None and float(hr).is_integer() else hr,
         }
-        for w in gpx.waypoints
-    ]
 
+    def _add_segment(points: list[Any], origin: str, track_index: int) -> None:
+        nonlocal original_point_count, downsampled
+        original_point_count += len(points)
+        # Dropped-data disclosure scans every point, not just the kept
+        # vertices, so extension data on downsampled-away points is
+        # still reported.
+        for p in points:
+            if getattr(p, "extensions", None):
+                dropped_ext_tags.update(_point_hr_and_dropped_tags(p)[1])
+        idx = _downsample_indices([(p.latitude, p.longitude) for p in points])
+        if len(idx) < len(points):
+            downsampled = True
+        segments.append([_point_dict(points[i]) for i in idx])
+        segment_origins.append(origin)
+        segment_track_indexes.append(track_index)
+
+    def _segment_origin(seg: Any) -> str:
+        origin = "original"
+        for ext in seg.extensions or []:
+            tag = _local_tag(ext)
+            if tag == "trail_origin" and ext.text:
+                val = ext.text.strip().lower()
+                if val in ("original", "modified", "added"):
+                    origin = val
+            elif tag:
+                dropped_ext_tags.add(tag)
+        return origin
+
+    for trk in gpx.tracks:
+        valid_segs = [seg for seg in trk.segments if len(seg.points) >= 2]
+        short_segments += len(trk.segments) - len(valid_segs)
+        if not valid_segs:
+            if (trk.name or "").strip() or (getattr(trk, "description", None) or "").strip():
+                _warn(
+                    f"Track '{trk.name or 'unnamed'}' has no editable segment "
+                    "and will not be carried through the editor."
+                )
+            continue
+        if any(
+            getattr(trk, attr, None)
+            for attr in ("type", "comment", "link", "number", "source")
+        ) or getattr(trk, "extensions", None):
+            _warn(
+                "Track metadata beyond name/description (type/comment/link/"
+                "extensions) will not be carried through the editor."
+            )
+        track_index = len(tracks)
+        desc = (getattr(trk, "description", None) or "")
+        tracks.append({"name": trk.name or "", "desc": desc, "description": desc})
+        for seg in valid_segs:
+            _add_segment(list(seg.points), _segment_origin(seg), track_index)
+
+    if not segments:
+        # Route-only file: each route becomes an editable track.
+        for rte in gpx.routes:
+            if len(rte.points) < 2:
+                short_segments += 1
+                continue
+            track_index = len(tracks)
+            desc = (getattr(rte, "description", None) or "")
+            tracks.append({"name": rte.name or "", "desc": desc, "description": desc})
+            _add_segment(list(rte.points), "original", track_index)
+    elif gpx.routes:
+        route_points = sum(len(rte.points) for rte in gpx.routes)
+        _warn(
+            f"{len(gpx.routes)} route(s) ({route_points} points) alongside "
+            "tracks will not be carried through the editor; saving an edit "
+            "keeps the tracks only."
+        )
+    if short_segments:
+        _warn(
+            f"{short_segments} segment(s) with fewer than 2 points will not "
+            "be carried through the editor."
+        )
+    if dropped_ext_tags:
+        _warn(
+            "Extension data other than heart rate ("
+            + ", ".join(sorted(dropped_ext_tags))
+            + ") will not be carried through the editor."
+        )
+    if point_extra_fields:
+        _warn(
+            "Per-point name/comment/description/symbol/type/speed fields "
+            "will not be carried through the editor."
+        )
+    if getattr(gpx, "extensions", None):
+        _warn("GPX-level extension data will not be carried through the editor.")
+
+    waypoints = []
+    for w in gpx.waypoints:
+        if (
+            getattr(w, "comment", None)
+            or getattr(w, "type", None)
+            or getattr(w, "extensions", None)
+        ):
+            _warn(
+                "Waypoint comment/type/extension data will not be carried "
+                "through the editor (name, elevation, description, symbol "
+                "and time are kept)."
+            )
+        desc = w.description or ""
+        waypoints.append(
+            {
+                "lat": round(w.latitude, 6),
+                "lon": round(w.longitude, 6),
+                "name": w.name or "Waypoint",
+                "sym": w.symbol or "",
+                "ele": round(w.elevation, 1) if w.elevation is not None else None,
+                "desc": desc,
+                "description": desc,
+                "time": w.time.isoformat() if w.time is not None else None,
+            }
+        )
+
+    editable_point_count = sum(len(seg) for seg in segments)
     return {
         "trail_id": trail_id,
         "name": trail["name"],
@@ -887,16 +1209,23 @@ def api_get_editable_trail(trail_id: int) -> dict[str, Any]:
         "gpx_date": trail.get("gpx_date") or "",
         "segments": segments,
         "segment_origins": segment_origins,
+        "segment_track_indexes": segment_track_indexes,
+        "tracks": tracks,
+        "track_name": tracks[0]["name"] if tracks else "",
+        "track_desc": tracks[0]["desc"] if tracks else "",
         "waypoints": waypoints,
         "downsampled": downsampled,
         "original_point_count": original_point_count,
-        "editable_point_count": sum(len(seg) for seg in segments),
+        "editable_point_count": editable_point_count,
         "downsample_notice": (
             f"Editor simplified {original_point_count} points to "
-            f"{sum(len(seg) for seg in segments)} vertices for responsiveness. "
+            f"{editable_point_count} vertices (max "
+            f"{EDITABLE_MAX_POINTS_PER_SEGMENT} per segment, shape-aware "
+            "Douglas-Peucker) for responsiveness. "
             "Saving writes the simplified geometry as a new trail; the original file is unchanged."
             if downsampled else ""
         ),
+        "dropped_data_warnings": warnings,
     }
 
 
@@ -905,6 +1234,7 @@ async def api_save_edited_trail(trail_id: int, req: SaveEditedTrailRequest) -> d
     import asyncio
     import xml.etree.ElementTree as ET
     import gpxpy.gpx
+    from app.formats import _parse_time
     from app.geocoder import sanitize_fs_name
 
     orig = get_trail_by_id(trail_id, include_geojson=False)
@@ -924,6 +1254,8 @@ async def api_save_edited_trail(trail_id: int, req: SaveEditedTrailRequest) -> d
 
     if len(req.segments) > MAX_EDIT_SEGMENTS:
         raise HTTPException(status_code=413, detail=f"Too many segments (limit {MAX_EDIT_SEGMENTS}).")
+    if len(req.tracks) > MAX_EDIT_SEGMENTS:
+        raise HTTPException(status_code=413, detail=f"Too many tracks (limit {MAX_EDIT_SEGMENTS}).")
     if len(req.waypoints) > MAX_EDIT_WAYPOINTS:
         raise HTTPException(status_code=413, detail=f"Too many waypoints (limit {MAX_EDIT_WAYPOINTS}).")
     total_points = sum(len(seg) for seg in req.segments)
@@ -950,82 +1282,217 @@ async def api_save_edited_trail(trail_id: int, req: SaveEditedTrailRequest) -> d
             validate_coordinate(wp.lat, wp.lon, f"waypoint {wp_idx}")
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    for ti in req.segment_track_indexes:
+        if ti < 0 or ti > MAX_EDIT_SEGMENTS:
+            raise HTTPException(status_code=400, detail=f"Invalid track index {ti}.")
 
-    valid_pairs = [
-        (seg, req.segment_origins[idx] if idx < len(req.segment_origins) else "original")
+    # (segment, origin, track_index); absent track indexes (older
+    # clients) put every segment in one track, as before.
+    valid_entries = [
+        (
+            seg,
+            req.segment_origins[idx] if idx < len(req.segment_origins) else "original",
+            req.segment_track_indexes[idx] if idx < len(req.segment_track_indexes) else 0,
+        )
         for idx, seg in enumerate(req.segments)
         if len(seg) >= 2
     ]
-    if not valid_pairs:
+    if not valid_entries:
         raise HTTPException(status_code=400, detail="Trail must contain at least one segment with 2 or more points.")
 
-    counts_origin = {"original": 0, "modified": 0, "added": 0}
-    gpx = gpxpy.gpx.GPX()
-    gpx.creator = "FindTrails (GPX Editor)"
-    gpx.name = clean_new
-
-    track = gpxpy.gpx.GPXTrack(name=clean_new)
-    gpx.tracks.append(track)
-    for seg, raw_origin in valid_pairs:
-        origin = raw_origin if raw_origin in counts_origin else "original"
-        counts_origin[origin] += 1
-        gseg = gpxpy.gpx.GPXTrackSegment()
-        ext_el = ET.Element("trail_origin")
-        ext_el.text = origin
-        gseg.extensions.append(ext_el)
-        for pt in seg:
-            when = None
-            if pt.time:
-                from app.formats import _parse_time
-
-                when = _parse_time(pt.time)
-            gseg.points.append(
-                gpxpy.gpx.GPXTrackPoint(
-                    latitude=float(pt.lat),
-                    longitude=float(pt.lon),
-                    elevation=float(pt.ele) if pt.ele is not None else None,
-                    time=when,
-                )
-            )
-        track.segments.append(gseg)
-
-    gpx.description = (
-        f"Edited GPX (base: {orig['filename']}) — "
-        f"{counts_origin['original']} original, {counts_origin['modified']} modified, "
-        f"{counts_origin['added']} added segment(s)"
-    )
-
-    for wp in req.waypoints:
-        gpx.waypoints.append(
-            gpxpy.gpx.GPXWaypoint(
-                latitude=float(wp.lat),
-                longitude=float(wp.lon),
-                name=wp.name.strip() or "Waypoint",
-                symbol=wp.sym.strip() or None,
-            )
-        )
-
-    xml_bytes = gpx.to_xml().encode("utf-8")
     settings = load_settings()
 
-    def _do_save() -> dict[str, Any]:
-        # Strictly prevent overwriting any existing file with the exact same name in target folder
-        res = ingest_gpx_bytes(
-            data=xml_bytes,
-            original_filename=f"{clean_new}.gpx",
-            source="edited",
-            source_id=None,
-            source_url=None,
-            override_name=clean_new,
-            allow_spatial_duplicate=True,
-            settings=settings,
-            difficulty=orig.get("difficulty") or "",
-            activities=orig.get("activities") or [],
+    def _build_and_save() -> dict[str, Any]:
+        """GPX XML build + elevation enrich + ingest, all off the event
+        loop (run in the worker pool by the handler below). Building
+        50k-point XML and DEM enrichment must never stall the API."""
+        counts_origin = {"original": 0, "modified": 0, "added": 0}
+        gpx = gpxpy.gpx.GPX()
+        gpx.creator = "FindTrails (GPX Editor)"
+        gpx.name = clean_new
+        if any(pt.hr is not None for seg, _o, _t in valid_entries for pt in seg):
+            gpx.nsmap["gpxtpx"] = _GPXTPX_NS
+
+        # Group segments by track, preserving payload order within each
+        # track and numeric track order overall.
+        track_indexes = sorted({ti for _s, _o, ti in valid_entries})
+        segment_points: list[Any] = []
+        for pos, ti in enumerate(track_indexes):
+            meta = req.tracks[ti] if ti < len(req.tracks) else None
+            meta_name = (meta.name or "").strip() if meta else ""
+            if meta_name:
+                track_name = meta_name
+            elif pos == 0 and (req.track_name or "").strip():
+                track_name = (req.track_name or "").strip()
+            elif len(track_indexes) == 1:
+                track_name = clean_new
+            else:
+                track_name = f"{clean_new} {pos + 1}"
+            track_desc = ""
+            if meta:
+                track_desc = (meta.desc or meta.description or "").strip()
+            if not track_desc and pos == 0:
+                track_desc = (req.track_desc or "").strip()
+            track = gpxpy.gpx.GPXTrack(name=track_name)
+            if track_desc:
+                track.description = track_desc
+            gpx.tracks.append(track)
+            for seg, raw_origin, seg_ti in valid_entries:
+                if seg_ti != ti:
+                    continue
+                origin = raw_origin if raw_origin in counts_origin else "original"
+                counts_origin[origin] += 1
+                gseg = gpxpy.gpx.GPXTrackSegment()
+                ext_el = ET.Element("trail_origin")
+                ext_el.text = origin
+                gseg.extensions.append(ext_el)
+                # Backend safety net: strictly increasing times even if
+                # the client reversed/spliced segments without restamping.
+                whens = _restamp_segment_times(
+                    [_parse_time(pt.time) if pt.time else None for pt in seg]
+                )
+                for pt, when in zip(seg, whens):
+                    gpt = gpxpy.gpx.GPXTrackPoint(
+                        latitude=float(pt.lat),
+                        longitude=float(pt.lon),
+                        elevation=float(pt.ele) if pt.ele is not None else None,
+                        time=when,
+                    )
+                    if pt.hr is not None:
+                        wrapper = ET.Element("gpxtpx:TrackPointExtension")
+                        hr_el = ET.SubElement(wrapper, "gpxtpx:hr")
+                        hr_el.text = (
+                            str(int(pt.hr)) if float(pt.hr).is_integer() else str(pt.hr)
+                        )
+                        gpt.extensions.append(wrapper)
+                    gseg.points.append(gpt)
+                    segment_points.append(gpt)
+                track.segments.append(gseg)
+
+        gpx.description = (req.description or "").strip() or (
+            f"Edited GPX (base: {orig['filename']}) — "
+            f"{counts_origin['original']} original, {counts_origin['modified']} modified, "
+            f"{counts_origin['added']} added segment(s)"
         )
-        return res.to_dict()
+
+        for wp in req.waypoints:
+            gpx.waypoints.append(
+                gpxpy.gpx.GPXWaypoint(
+                    latitude=float(wp.lat),
+                    longitude=float(wp.lon),
+                    elevation=float(wp.ele) if wp.ele is not None else None,
+                    time=_parse_time(wp.time) if wp.time else None,
+                    name=wp.name.strip() or "Waypoint",
+                    description=(wp.desc or wp.description or "").strip() or None,
+                    symbol=wp.sym.strip() or None,
+                )
+            )
+
+        # Elevation: honor enrich_elevation exactly. True fills only the
+        # holes (existing elevations are never overwritten) by enriching
+        # an elevation-stripped copy and merging DEM values into the
+        # missing points — enrich_gpx_elevation alone no-ops when >=50%
+        # of points already have elevation, which would leave partial
+        # holes unfilled. False makes no DEM call at all (ingest's own
+        # auto-enrich is suppressed below for the same reason).
+        total_pts = len(segment_points)
+        missing_before = sum(1 for p in segment_points if p.elevation is None)
+        elevation_filled = 0
+        if req.enrich_elevation and missing_before:
+            try:
+                stripped = gpxpy.gpx.GPX()
+                stripped.creator = "FindTrails (GPX Editor)"
+                for trk in gpx.tracks:
+                    s_trk = gpxpy.gpx.GPXTrack(name=trk.name)
+                    stripped.tracks.append(s_trk)
+                    for seg in trk.segments:
+                        s_seg = gpxpy.gpx.GPXTrackSegment()
+                        s_trk.segments.append(s_seg)
+                        for p in seg.points:
+                            s_seg.points.append(
+                                gpxpy.gpx.GPXTrackPoint(
+                                    latitude=p.latitude, longitude=p.longitude
+                                )
+                            )
+                enriched_bytes, was_enriched = enrich_gpx_elevation(
+                    stripped.to_xml().encode("utf-8")
+                )
+                if was_enriched:
+                    import gpxpy as _gpxpy
+
+                    enriched = _gpxpy.parse(enriched_bytes.decode("utf-8-sig"))
+                    enriched_eles = [
+                        p.elevation
+                        for trk in enriched.tracks
+                        for seg in trk.segments
+                        for p in seg.points
+                    ]
+                    if len(enriched_eles) == total_pts:
+                        for p, ele in zip(segment_points, enriched_eles):
+                            if p.elevation is None and ele is not None:
+                                p.elevation = float(ele)
+            except Exception:
+                pass  # DEM failure leaves holes; reported below, not fatal.
+        elevation_missing = sum(1 for p in segment_points if p.elevation is None)
+        elevation_filled = missing_before - elevation_missing
+        elevation_warning = ""
+        if elevation_missing:
+            if req.enrich_elevation:
+                elevation_warning = (
+                    f"Elevation is missing for {elevation_missing} of {total_pts} "
+                    "points; elevation data could not fill every hole."
+                )
+            else:
+                elevation_warning = (
+                    f"Elevation is missing for {elevation_missing} of {total_pts} "
+                    "points (elevation enrichment was off)."
+                )
+
+        xml_bytes = gpx.to_xml().encode("utf-8")
+
+        # ingest_gpx_bytes auto-enriches flat/no-elevation GPX with no
+        # opt-out, which would override the user's enrich_elevation
+        # choice (and double-call the DEM after the fill above).
+        # Suppress it for this thread only during the editor ingest;
+        # concurrent imports on other threads delegate to the original.
+        import app.organizer as organizer_module
+
+        with _EDITOR_INGEST_LOCK:
+            original_enrich = organizer_module.enrich_gpx_elevation
+            editor_thread = threading.get_ident()
+
+            def _editor_scoped_enrich(data: bytes, _orig: Any = original_enrich,
+                                      _tid: int = editor_thread) -> tuple[bytes, bool]:
+                if threading.get_ident() == _tid:
+                    return data, False
+                return _orig(data)
+
+            organizer_module.enrich_gpx_elevation = _editor_scoped_enrich
+            try:
+                res = ingest_gpx_bytes(
+                    data=xml_bytes,
+                    original_filename=f"{clean_new}.gpx",
+                    source="edited",
+                    source_id=None,
+                    source_url=None,
+                    override_name=clean_new,
+                    allow_spatial_duplicate=True,
+                    settings=settings,
+                    difficulty=orig.get("difficulty") or "",
+                    activities=orig.get("activities") or [],
+                )
+            finally:
+                organizer_module.enrich_gpx_elevation = original_enrich
+        result = res.to_dict()
+        result["enrich_elevation"] = bool(req.enrich_elevation)
+        result["elevation_filled"] = elevation_filled
+        result["elevation_missing"] = elevation_missing
+        result["elevation_warning"] = elevation_warning
+        result["warning"] = elevation_warning
+        return result
 
     loop = asyncio.get_running_loop()
-    result = await loop.run_in_executor(get_worker_pool(), _do_save)
+    result = await loop.run_in_executor(get_worker_pool(), _build_and_save)
     if result["status"] != "imported":
         raise HTTPException(status_code=400, detail=result["message"])
     return result

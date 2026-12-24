@@ -527,7 +527,7 @@ def test_editable_discloses_downsampling_and_preserves_time(client, monkeypatch,
     from app import main
 
     monkeypatch.setattr(main, "load_settings", lambda: ingest_env)
-    points = [(33.400 + i * 0.0001, -111.900, 300.0 + i) for i in range(300)]
+    points = [(33.400 + i * 0.0001, -111.900, 300.0 + i) for i in range(800)]
     seg = "".join(
         f'<trkpt lat="{lat}" lon="{lon}"><ele>{ele}</ele>'
         f"<time>2026-06-01T15:{i // 60:02d}:{i % 60:02d}Z</time></trkpt>"
@@ -542,5 +542,5 @@ def test_editable_discloses_downsampling_and_preserves_time(client, monkeypatch,
     assert editable.status_code == 200
     body = editable.json()
     assert body["downsampled"] is True
-    assert body["original_point_count"] == 300
+    assert body["original_point_count"] == 800
     assert body["segments"][0][0]["time"].startswith("2026-06-01T15:00:00")

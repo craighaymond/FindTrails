@@ -6459,7 +6459,7 @@ function ensurePreviewMap() {
       type: "line",
       source: "preview-line",
       layout: { "line-join": "round", "line-cap": "round" },
-      paint: { "line-color": "#ff6b2b", "line-width": 4 },
+      paint: { "line-color": ["case", ["==", ["get", "selected"], 1], "#38bdf8", "#ff6b2b"], "line-width": ["case", ["==", ["get", "selected"], 1], 7, 4] },
     });
     previewMap.addLayer({
       id: "preview-endpoints-circle",
@@ -6970,6 +6970,22 @@ let editorVertexMarkers = [];
 let editorWptMarkers = [];
 let editorShiftDrag = null;
 let _editorCleanSnapshot = null;
+let editorSelectedVertex = null; // { sIdx, pIdx } | null
+let editorUndoStack = [];
+let editorRedoStack = [];
+const EDITOR_UNDO_CAP = 50;
+let _editorSuppressMapClickUntil = 0;
+let _editorTouchTap = null;
+let _editorLastNudge = null; // { sIdx, pIdx, at } for undo coalescing
+let editorSelectedSegment = -1; // index into editorSegments, -1 = none
+let editorSegmentTrims = []; // parallel to editorSegments: {start, end} pts removed per segment
+let editorLastClickLngLat = null; // {lat, lon} of last map click (split/trim target)
+let editorSplitArmed = false; // next map click splits the selected segment there
+let editorTrimClickTarget = null; // "start" | "end" | null: next click sets that global trim
+let editorSpaceHeld = false; // hold-space temporary pan in any mode
+let editorRightPan = null; // right-drag pan state {startX, startY, centerPx}
+let _editorSnapCache = null; // { zoom, index } projected-point grid; see _findEditorSnapPoint
+let _editorWptEditIdx = null; // waypoint index open in the popover, or null
 
 function haversineKmJs(lat1, lon1, lat2, lon2) {
   const R = 6371.0;
@@ -6981,12 +6997,625 @@ function haversineKmJs(lat1, lon1, lat2, lon2) {
   return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+/* ---- Editor undo/redo (snapshot stack, cap 50) ----
+   Snapshot covers segments + origins + waypoints + trim + draft
+   (plus the selected vertex, so undo lands selection sensibly).
+   Every mutating op calls _editorPushUndo() BEFORE it mutates.
+   Exposed on window so other editor areas can do the same. */
+function _editorStateSnapshot() {
+  const deep = (v) => JSON.parse(JSON.stringify(v));
+  return {
+    segments: deep(editorSegments),
+    origins: [...editorSegmentOrigins],
+    waypoints: deep(editorWaypoints),
+    draft: deep(editorDraftSeg),
+    trimStart: Number(document.getElementById("ed-trim-start")?.value || 0),
+    trimEnd: Number(document.getElementById("ed-trim-end")?.value || 0),
+    selected: editorSelectedVertex ? { ...editorSelectedVertex } : null,
+    segTrims: typeof editorSegmentTrims !== "undefined" ? deep(editorSegmentTrims) : [],
+    selectedSegment: typeof editorSelectedSegment !== "undefined" ? editorSelectedSegment : -1,
+  };
+}
+
+function _validateEditorSelection() {
+  if (!editorSelectedVertex) return;
+  const seg = editorSegments[editorSelectedVertex.sIdx];
+  if (!seg || editorSelectedVertex.pIdx < 0 || editorSelectedVertex.pIdx >= seg.length) {
+    editorSelectedVertex = null;
+  }
+}
+
+function _updateEditorUndoButtons() {
+  const undoBtn = document.getElementById("btn-ed-undo");
+  const redoBtn = document.getElementById("btn-ed-redo");
+  const delBtn = document.getElementById("btn-ed-delete-vertex");
+  if (undoBtn) undoBtn.disabled = editorUndoStack.length === 0;
+  if (redoBtn) redoBtn.disabled = editorRedoStack.length === 0;
+  if (delBtn) {
+    _validateEditorSelection();
+    const seg = editorSelectedVertex ? editorSegments[editorSelectedVertex.sIdx] : null;
+    delBtn.disabled = !seg || seg.length <= 2;
+  }
+}
+
+function _applyEditorStateSnapshot(snap) {
+  const deep = (v) => JSON.parse(JSON.stringify(v));
+  editorSegments = deep(snap.segments);
+  editorSegmentOrigins = [...snap.origins];
+  editorWaypoints = deep(snap.waypoints);
+  editorDraftSeg = deep(snap.draft);
+  editorSelectedVertex = snap.selected ? { ...snap.selected } : null;
+  if (typeof editorSegmentTrims !== "undefined") editorSegmentTrims = snap.segTrims ? deep(snap.segTrims)
+    : editorSegments.map(() => ({ start: 0, end: 0 }));
+  if (typeof editorSelectedSegment !== "undefined") editorSelectedSegment = typeof snap.selectedSegment === "number" ? snap.selectedSegment : -1;
+  const sEl = document.getElementById("ed-trim-start");
+  const eEl = document.getElementById("ed-trim-end");
+  if (sEl) sEl.value = snap.trimStart || 0;
+  if (eEl) eEl.value = snap.trimEnd || 0;
+  syncEditorTrimSliders(); // clamp only — restored trim is preserved
+  _validateEditorSelection();
+  _updateEditorUndoButtons();
+  renderEditorGeometry();
+}
+
+function _editorPushUndo() {
+  editorUndoStack.push(_editorStateSnapshot());
+  while (editorUndoStack.length > EDITOR_UNDO_CAP) editorUndoStack.shift();
+  editorRedoStack = [];
+  _updateEditorUndoButtons();
+}
+
+function _editorUndo() {
+  if (!editorUndoStack.length) return false;
+  editorRedoStack.push(_editorStateSnapshot());
+  while (editorRedoStack.length > EDITOR_UNDO_CAP) editorRedoStack.shift();
+  _applyEditorStateSnapshot(editorUndoStack.pop());
+  return true;
+}
+
+function _editorRedo() {
+  if (!editorRedoStack.length) return false;
+  editorUndoStack.push(_editorStateSnapshot());
+  while (editorUndoStack.length > EDITOR_UNDO_CAP) editorUndoStack.shift();
+  _applyEditorStateSnapshot(editorRedoStack.pop());
+  return true;
+}
+if (typeof window !== "undefined") window._editorPushUndo = _editorPushUndo;
+if (typeof window !== "undefined") window._editorUndo = _editorUndo;
+if (typeof window !== "undefined") window._editorRedo = _editorRedo;
+
+function _selectEditorVertex(sIdx, pIdx) {
+  const seg = editorSegments[sIdx];
+  if (!seg || pIdx < 0 || pIdx >= seg.length) {
+    editorSelectedVertex = null;
+  } else {
+    editorSelectedVertex = { sIdx, pIdx };
+  }
+  for (const m of editorVertexMarkers) {
+    const el = m.getElement();
+    const on = Boolean(editorSelectedVertex) &&
+      Number(el.dataset.sIdx) === sIdx && Number(el.dataset.pIdx) === pIdx;
+    el.classList.toggle("selected", on);
+    el.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  _updateEditorUndoButtons();
+}
+
+function _focusSelectedEditorVertex() {
+  if (!editorSelectedVertex) return;
+  for (const m of editorVertexMarkers) {
+    const el = m.getElement();
+    if (Number(el.dataset.sIdx) === editorSelectedVertex.sIdx &&
+        Number(el.dataset.pIdx) === editorSelectedVertex.pIdx) {
+      el.focus({ preventScroll: true });
+      return;
+    }
+  }
+}
+
+function _deleteEditorVertex(sIdx, pIdx) {
+  const seg = editorSegments[sIdx];
+  if (!seg || pIdx < 0 || pIdx >= seg.length) return false;
+  if (seg.length <= 2) {
+    toast("A segment needs at least 2 points — cannot delete this vertex.", "warn");
+    return false;
+  }
+  _editorPushUndo();
+  seg.splice(pIdx, 1);
+  if ((editorSegmentOrigins[sIdx] || "original") === "original") {
+    editorSegmentOrigins[sIdx] = "modified";
+  }
+  editorSelectedVertex = { sIdx, pIdx: Math.min(pIdx, seg.length - 1) };
+  syncEditorTrimSliders();
+  _updateEditorUndoButtons();
+  renderEditorGeometry();
+  return true;
+}
+
+function _insertEditorVertex(sIdx, insertIdx, point) {
+  const seg = editorSegments[sIdx];
+  if (!seg || insertIdx < 1 || insertIdx > seg.length - 1) return false;
+  _editorPushUndo();
+  seg.splice(insertIdx, 0, point);
+  if ((editorSegmentOrigins[sIdx] || "original") === "original") {
+    editorSegmentOrigins[sIdx] = "modified";
+  }
+  editorSelectedVertex = { sIdx, pIdx: insertIdx };
+  syncEditorTrimSliders();
+  _updateEditorUndoButtons();
+  renderEditorGeometry();
+  return true;
+}
+
+/* Nearest point on segment AB to (x, y) in any planar units (pixels here).
+   Returns the clamped projection, its parameter t in [0, 1], and distance. */
+function _nearestPointOnSegmentJs(x, y, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  let t = lenSq === 0 ? 0 : ((x - ax) * dx + (y - ay) * dy) / lenSq;
+  t = Math.max(0, Math.min(1, t));
+  const nx = ax + t * dx;
+  const ny = ay + t * dy;
+  return { x: nx, y: ny, t, distance: Math.hypot(x - nx, y - ny) };
+}
+
+/* ---- Time restamping for Reverse / Out & Back ----
+   Reversing points makes their timestamps run backwards. Restamp so
+   times are monotonic while the total duration (last - first) and the
+   start time are preserved exactly, with the original pacing mirrored. */
+function _editorPointTimeMs(p) {
+  if (!p || !p.time) return null;
+  const ms = Date.parse(p.time);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function _makeEditorTimesMonotonicJs(points) {
+  let prev = null;
+  for (const p of points) {
+    const ms = _editorPointTimeMs(p);
+    if (ms === null) continue;
+    const clamped = prev === null ? ms : Math.max(prev, ms);
+    if (clamped !== ms) p.time = new Date(clamped).toISOString();
+    prev = clamped;
+  }
+}
+
+function _fillNullEditorTimesJs(points) {
+  // Interpolate interior untimed points between timed neighbours
+  // (weighted by distance, index fraction when distance is degenerate).
+  let i = 0;
+  while (i < points.length) {
+    if (_editorPointTimeMs(points[i]) !== null) { i++; continue; }
+    let j = i;
+    while (j < points.length && _editorPointTimeMs(points[j]) === null) j++;
+    if (i > 0 && j < points.length) {
+      const t0 = _editorPointTimeMs(points[i - 1]);
+      const t1 = _editorPointTimeMs(points[j]);
+      const weights = [];
+      let total = 0;
+      for (let k = i; k <= j; k++) {
+        total += haversineKmJs(points[k - 1].lat, points[k - 1].lon, points[k].lat, points[k].lon);
+        weights.push(total);
+      }
+      for (let k = i; k < j; k++) {
+        const frac = total > 0 ? weights[k - i] / total : (k - i + 1) / (j - i + 1);
+        points[k].time = new Date(Math.round(t0 + frac * (t1 - t0))).toISOString();
+      }
+    }
+    i = j;
+  }
+}
+
+function _restampReversedTimesJs(segments) {
+  // Segments/points are already in reversed order carrying old times:
+  // reflect each time around the midpoint (start + end - t).
+  const flat = segments.flat();
+  const times = flat.map(_editorPointTimeMs).filter((ms) => ms !== null);
+  if (times.length >= 2) {
+    const start = Math.min(...times);
+    const end = Math.max(...times);
+    if (end > start) {
+      for (const p of flat) {
+        const ms = _editorPointTimeMs(p);
+        if (ms !== null) p.time = new Date(start + end - ms).toISOString();
+      }
+    }
+  }
+  _makeEditorTimesMonotonicJs(flat);
+  _fillNullEditorTimesJs(flat);
+  return segments;
+}
+
+function _buildOutAndBackSegmentJs(flat) {
+  // Out along flat, back along its reverse. Total duration is preserved:
+  // each leg takes half the original duration, return pacing mirrored.
+  const out = flat.map((p) => ({ ...p }));
+  const back = [...flat].reverse().slice(1).map((p) => ({ ...p }));
+  const points = [...out, ...back];
+  const times = flat.map(_editorPointTimeMs).filter((ms) => ms !== null);
+  if (times.length >= 2) {
+    const start = Math.min(...times);
+    const end = Math.max(...times);
+    const duration = end - start;
+    if (duration > 0) {
+      for (const p of out) {
+        const ms = _editorPointTimeMs(p);
+        if (ms !== null) p.time = new Date(Math.round(start + (ms - start) / 2)).toISOString();
+      }
+      for (const p of back) {
+        const ms = _editorPointTimeMs(p);
+        if (ms !== null) {
+          p.time = new Date(Math.round(start + duration / 2 + (end - ms) / 2)).toISOString();
+        }
+      }
+    }
+  }
+  _makeEditorTimesMonotonicJs(points);
+  _fillNullEditorTimesJs(points);
+  return points;
+}
+
+/* ---- Join a finished draft onto existing segment endpoint(s) ----
+   Pure: returns { segments, origins, joined: true, sIdx } with fresh
+   point copies, or null when neither draft endpoint coincides with an
+   existing segment endpoint (caller then appends it as a new segment).
+   Both-ends matches bridge two segments into one (or close a loop). */
+function _joinDraftToSegmentsJs(segments, origins, draft) {
+  if (!draft || draft.length < 2 || !segments.length) return null;
+  const copySegs = segments.map((seg) => seg.map((p) => ({ ...p })));
+  const copyOrigins = [...origins];
+  const samePt = (a, b) => Math.abs(a.lat - b.lat) <= 1e-6 && Math.abs(a.lon - b.lon) <= 1e-6;
+  const findMatch = (pt) => {
+    for (let sIdx = 0; sIdx < copySegs.length; sIdx++) {
+      const seg = copySegs[sIdx];
+      if (!seg.length) continue;
+      if (samePt(pt, seg[0])) return { sIdx, atStart: true };
+      if (samePt(pt, seg[seg.length - 1])) return { sIdx, atStart: false };
+    }
+    return null;
+  };
+  const mergeOrigin = (a, b) =>
+    (a === "added" && b === "added") ? "added" : "modified";
+  const draftCopy = draft.map((p) => ({ ...p }));
+  const mStart = findMatch(draftCopy[0]);
+  const mEnd = findMatch(draftCopy[draftCopy.length - 1]);
+  if (!mStart && !mEnd) return null;
+
+  if (mStart && mEnd && mStart.sIdx === mEnd.sIdx) {
+    // Both ends on one segment: close/extend the loop in draft order,
+    // orienting the segment so the draft start attaches at its end.
+    const sIdx = mStart.sIdx;
+    let seg = copySegs[sIdx];
+    if (mStart.atStart && !mEnd.atStart) seg = [...seg].reverse();
+    else if (mStart.atStart && mEnd.atStart) seg = [...seg].reverse();
+    // mStart at end: draft appends as-is (ends back at seg start = loop,
+    // or at seg end when the draft itself is a closed loop).
+    copySegs[sIdx] = [...seg, ...draftCopy.slice(1)];
+    copyOrigins[sIdx] = mergeOrigin(copyOrigins[sIdx] || "original", "added");
+    return { segments: copySegs, origins: copyOrigins, joined: true, sIdx };
+  }
+
+  if (mStart && mEnd) {
+    // Bridge: orient A so its match is last, B so its match is first.
+    const aIdx = mStart.sIdx;
+    const bIdx = mEnd.sIdx;
+    let a = copySegs[aIdx];
+    let b = copySegs[bIdx];
+    if (mStart.atStart) a = [...a].reverse();
+    if (!mEnd.atStart) b = [...b].reverse();
+    const merged = [...a, ...draftCopy.slice(1, -1), ...b];
+    const keepIdx = Math.min(aIdx, bIdx);
+    const dropIdx = Math.max(aIdx, bIdx);
+    copySegs[keepIdx] = merged;
+    copyOrigins[keepIdx] = mergeOrigin(copyOrigins[aIdx] || "original", copyOrigins[bIdx] || "original");
+    copySegs.splice(dropIdx, 1);
+    copyOrigins.splice(dropIdx, 1);
+    return { segments: copySegs, origins: copyOrigins, joined: true, sIdx: keepIdx };
+  }
+
+  const m = mStart || mEnd;
+  const sIdx = m.sIdx;
+  const seg = copySegs[sIdx];
+  if (mStart && !m.atStart) {
+    copySegs[sIdx] = [...seg, ...draftCopy.slice(1)]; // draft extends the end
+  } else if (mStart && m.atStart) {
+    copySegs[sIdx] = [...[...draftCopy].reverse().slice(0, -1), ...seg];
+  } else if (mEnd && m.atStart) {
+    copySegs[sIdx] = [...draftCopy.slice(0, -1), ...seg]; // draft leads into start
+  } else {
+    copySegs[sIdx] = [...seg, ...[...draftCopy].reverse().slice(1)];
+  }
+  copyOrigins[sIdx] = mergeOrigin(copyOrigins[sIdx] || "original", "added");
+  return { segments: copySegs, origins: copyOrigins, joined: true, sIdx };
+}
+
+function _finishEditorDraftSegment() {
+  // Caller guarantees editorDraftSeg.length >= 2. Pushes undo first, so
+  // finishing (including an auto-join) is one undoable step.
+  _editorPushUndo();
+  const joined = _joinDraftToSegmentsJs(editorSegments, editorSegmentOrigins, editorDraftSeg);
+  if (joined) {
+    editorSegments = joined.segments;
+    editorSegmentOrigins = joined.origins;
+  } else {
+    editorSegments.push(editorDraftSeg.map((p) => ({ ...p })));
+    editorSegmentOrigins.push("added");
+  }
+  editorDraftSeg = [];
+  editorSelectedVertex = null;
+  syncEditorTrimSliders();
+  renderEditorGeometry();
+  return Boolean(joined);
+}
+
+/* editor-segment-pure:start (node-extractable, no DOM/map deps) */
+function _dpSimplifyJs(points, toleranceM) {
+  // Douglas-Peucker in local equirectangular meters; endpoints always kept.
+  if (!points || points.length <= 2 || !(toleranceM > 0)) return points ? [...points] : [];
+  const lat0 = (points[0].lat * Math.PI) / 180;
+  const kx = 111320 * Math.cos(lat0);
+  const ky = 111132;
+  const xy = points.map((pt) => [pt.lon * kx, pt.lat * ky]);
+  const keep = new Array(points.length).fill(false);
+  keep[0] = keep[points.length - 1] = true;
+  const stack = [[0, points.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    const [ax, ay] = xy[a];
+    const dx = xy[b][0] - ax;
+    const dy = xy[b][1] - ay;
+    const len2 = dx * dx + dy * dy;
+    let worst = -1;
+    let worstDist = toleranceM;
+    for (let i = a + 1; i < b; i++) {
+      let dist;
+      if (len2 === 0) {
+        dist = Math.hypot(xy[i][0] - ax, xy[i][1] - ay);
+      } else {
+        const t = Math.max(0, Math.min(1, ((xy[i][0] - ax) * dx + (xy[i][1] - ay) * dy) / len2));
+        dist = Math.hypot(xy[i][0] - (ax + t * dx), xy[i][1] - (ay + t * dy));
+      }
+      if (dist > worstDist) { worstDist = dist; worst = i; }
+    }
+    if (worst > 0) {
+      keep[worst] = true;
+      stack.push([a, worst], [worst, b]);
+    }
+  }
+  return points.filter((_, i) => keep[i]);
+}
+
+function _applySegmentTrimJs(seg, trim) {
+  // Per-segment trim: drop trim.start pts from the head, trim.end from the
+  // tail, always keeping at least 2 points (end yields first, then start).
+  if (!seg || seg.length <= 2) return seg ? [...seg] : [];
+  let start = Math.max(0, Math.floor((trim && trim.start) || 0));
+  let end = Math.max(0, Math.floor((trim && trim.end) || 0));
+  start = Math.min(start, seg.length - 2);
+  end = Math.min(end, seg.length - 2 - start);
+  return seg.slice(start, seg.length - end);
+}
+
+function _trimRemovedStatsJs(seg, count, fromEnd) {
+  // Distance/time a head (fromEnd=false) or tail trim of `count` points
+  // removes, including the boundary edge to the first kept point.
+  const n = seg ? seg.length : 0;
+  const c = Math.max(0, Math.min(Math.floor(count || 0), Math.max(0, n - 2)));
+  if (!n || c === 0) return { points: 0, km: 0, seconds: 0 };
+  const R = 6371.0;
+  const edgeKm = (a, b) => {
+    const dLat = ((b.lat - a.lat) * Math.PI) / 180;
+    const dLon = ((b.lon - a.lon) * Math.PI) / 180;
+    const h = Math.sin(dLat / 2) ** 2 +
+      Math.cos((a.lat * Math.PI) / 180) * Math.cos((b.lat * Math.PI) / 180) * Math.sin(dLon / 2) ** 2;
+    return 2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+  };
+  let km = 0;
+  const i0 = fromEnd ? n - c - 1 : 0;
+  const i1 = fromEnd ? n - 2 : c - 1;
+  for (let i = i0; i <= i1; i++) km += edgeKm(seg[i], seg[i + 1]);
+  const tA = Date.parse(fromEnd ? seg[n - c - 1].time : seg[0].time);
+  const tB = Date.parse(fromEnd ? seg[n - 1].time : seg[c].time);
+  const seconds = Number.isFinite(tA) && Number.isFinite(tB) && tB >= tA ? (tB - tA) / 1000 : null;
+  return { points: c, km, seconds };
+}
+
+function _nearestPointIndexJs(seg, lat, lon) {
+  if (!seg || !seg.length) return -1;
+  const kx = Math.cos((lat * Math.PI) / 180);
+  let best = 0;
+  let bestD = Infinity;
+  for (let i = 0; i < seg.length; i++) {
+    const d = ((seg[i].lon - lon) * kx) ** 2 + (seg[i].lat - lat) ** 2;
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best;
+}
+
+function _splitSegmentAtJs(seg, idx) {
+  // Split at vertex idx (shared by both halves); null if either half < 2 pts.
+  if (!seg || idx < 1 || idx > seg.length - 2) return null;
+  return [seg.slice(0, idx + 1), seg.slice(idx)];
+}
+
+function _mergeSegmentsJs(a, b) {
+  if (!a || !a.length) return b ? [...b] : [];
+  if (!b || !b.length) return [...a];
+  const last = a[a.length - 1];
+  const jointDup = Math.abs(last.lat - b[0].lat) < 1e-6 && Math.abs(last.lon - b[0].lon) < 1e-6;
+  return [...a, ...(jointDup ? b.slice(1) : b)];
+}
+
+function _closeLoopJs(seg) {
+  // Append a copy of the start point (time cleared: it would run backwards).
+  if (!seg || seg.length < 3) return null;
+  const first = seg[0];
+  const last = seg[seg.length - 1];
+  if (Math.abs(last.lat - first.lat) < 1e-6 && Math.abs(last.lon - first.lon) < 1e-6) return null;
+  return [...seg, { ...first, time: null }];
+}
+
+function _shiftedCoordsJs(origSegs, origWpts, dLat, dLon, roundPlaces) {
+  // Apply a drag-origin delta to the ORIGINAL coords (never incrementally),
+  // rounding only when roundPlaces is set (once, on release).
+  const fix = (v) => (roundPlaces == null ? v : Number(v.toFixed(roundPlaces)));
+  return {
+    segments: (origSegs || []).map((seg) =>
+      seg.map((pt) => ({ ...pt, lat: fix(pt.lat + dLat), lon: fix(pt.lon + dLon), ele: null }))),
+    waypoints: (origWpts || []).map((wp) => ({ ...wp, lat: fix(wp.lat + dLat), lon: fix(wp.lon + dLon) })),
+  };
+}
+/* editor-segment-pure:end */
+
+function _editorPushUndoGuard() {
+  // Undo stack lives in parallel work; call it when present, no-op standalone.
+  if (typeof window !== "undefined" && typeof window._editorPushUndo === "function") {
+    window._editorPushUndo();
+  }
+}
+
+function _ensureSegmentTrims() {
+  while (editorSegmentTrims.length < editorSegments.length) editorSegmentTrims.push({ start: 0, end: 0 });
+  editorSegmentTrims.length = editorSegments.length;
+  return editorSegmentTrims;
+}
+
+function _markSegmentModified(idx) {
+  if ((editorSegmentOrigins[idx] || "original") === "original") editorSegmentOrigins[idx] = "modified";
+}
+
+/* ---- editor pure helpers (node-tested in tests/test_editor_ux.py) ---- */
+// Live-stats math: distance, elevation gain/loss (null elevations are
+// skipped — the next known elevation is compared with the last known one —
+// and counted as holes), and distance delta vs the original segments.
+function computeEditorStats(activeSegs, originalSegs) {
+  let totalKm = 0;
+  let totalPts = 0;
+  let gainM = 0;
+  let lossM = 0;
+  let eleHoles = 0;
+  for (const seg of activeSegs || []) {
+    totalPts += seg.length;
+    let lastEle = null;
+    for (let i = 0; i < seg.length; i++) {
+      if (i > 0) totalKm += haversineKmJs(seg[i - 1].lat, seg[i - 1].lon, seg[i].lat, seg[i].lon);
+      const ele = seg[i].ele;
+      if (ele === null || ele === undefined || !Number.isFinite(Number(ele))) {
+        eleHoles++;
+        continue;
+      }
+      const e = Number(ele);
+      if (lastEle !== null) {
+        if (e > lastEle) gainM += e - lastEle;
+        else lossM += lastEle - e;
+      }
+      lastEle = e;
+    }
+  }
+  let originalKm = null;
+  if (originalSegs && originalSegs.length) {
+    originalKm = 0;
+    for (const seg of originalSegs) {
+      for (let i = 1; i < seg.length; i++) {
+        originalKm += haversineKmJs(seg[i - 1].lat, seg[i - 1].lon, seg[i].lat, seg[i].lon);
+      }
+    }
+  }
+  return {
+    totalKm,
+    totalPts,
+    gainM,
+    lossM,
+    eleHoles,
+    originalKm,
+    deltaKm: originalKm === null ? null : totalKm - originalKm,
+  };
+}
+
+// Snap spatial index: projected points bucketed into a uniform grid so a
+// hover query only inspects cells overlapping the snap radius instead of
+// projecting every trail point on every mousemove.
+const EDITOR_SNAP_CELL_PX = 32;
+// Numeric cell key (string keys measurably slow the 50k-point build).
+// Offsets keep off-screen negative cells unique at any practical zoom.
+function _editorSnapCellKey(cx, cy) {
+  return (cx + 2097152) * 4194304 + (cy + 2097152);
+}
+// Flat typed arrays, not per-point objects: allocating 50k point objects
+// made the one-time build costlier than the queries it saves.
+function buildEditorSnapIndex(segments, projectFn) {
+  let count = 0;
+  for (const seg of segments) count += seg.length;
+  const xs = new Float64Array(count);
+  const ys = new Float64Array(count);
+  const lats = new Float64Array(count);
+  const lons = new Float64Array(count);
+  const endpoints = new Uint8Array(count);
+  const cells = new Map();
+  let idx = 0;
+  for (const seg of segments) {
+    for (let i = 0; i < seg.length; i++, idx++) {
+      const pt = seg[i];
+      const px = projectFn(pt.lon, pt.lat);
+      xs[idx] = px.x; ys[idx] = px.y; lats[idx] = pt.lat; lons[idx] = pt.lon;
+      endpoints[idx] = i === 0 || i === seg.length - 1 ? 1 : 0;
+      const key = _editorSnapCellKey(
+        Math.floor(px.x / EDITOR_SNAP_CELL_PX), Math.floor(px.y / EDITOR_SNAP_CELL_PX));
+      let bucket = cells.get(key);
+      if (!bucket) { bucket = []; cells.set(key, bucket); }
+      bucket.push(idx);
+    }
+  }
+  return { cells, count, xs, ys, lats, lons, endpoints };
+}
+
+// Preserves the original snap semantics exactly: any segment endpoint
+// within maxPx+4 wins (nearest such endpoint); otherwise the nearest
+// interior point strictly within maxPx.
+function queryEditorSnapIndex(index, cursorPx, maxPx = 18) {
+  if (!index) return null;
+  const radius = maxPx + 4;
+  const cx0 = Math.floor((cursorPx.x - radius) / EDITOR_SNAP_CELL_PX);
+  const cx1 = Math.floor((cursorPx.x + radius) / EDITOR_SNAP_CELL_PX);
+  const cy0 = Math.floor((cursorPx.y - radius) / EDITOR_SNAP_CELL_PX);
+  const cy1 = Math.floor((cursorPx.y + radius) / EDITOR_SNAP_CELL_PX);
+  let bestEndpoint = -1;
+  let bestEndpointDist = Infinity;
+  let bestInterior = -1;
+  let bestInteriorDist = maxPx;
+  for (let cx = cx0; cx <= cx1; cx++) {
+    for (let cy = cy0; cy <= cy1; cy++) {
+      const bucket = index.cells.get(_editorSnapCellKey(cx, cy));
+      if (!bucket) continue;
+      for (const idx of bucket) {
+        const d = Math.hypot(index.xs[idx] - cursorPx.x, index.ys[idx] - cursorPx.y);
+        if (index.endpoints[idx]) {
+          if (d <= radius && d < bestEndpointDist) { bestEndpointDist = d; bestEndpoint = idx; }
+        } else if (d < bestInteriorDist) {
+          bestInteriorDist = d; bestInterior = idx;
+        }
+      }
+    }
+  }
+  const best = bestEndpoint >= 0 ? bestEndpoint : bestInterior;
+  return best >= 0
+    ? { lat: index.lats[best], lon: index.lons[best], isEndpoint: Boolean(index.endpoints[best]) }
+    : null;
+}
+/* ---- end editor pure helpers ---- */
+
+function _invalidateEditorSnapCache() {
+  _editorSnapCache = null;
+}
+
 function getTrimmedEditorSegments() {
   if (!editorSegments.length) return [];
   const startSlider = Number(document.getElementById("ed-trim-start").value || 0);
   const endSlider = Number(document.getElementById("ed-trim-end").value || 0);
-  // Apply trim across flattened first/last segments cleanly
-  const out = editorSegments.map((seg) => [...seg]);
+  _ensureSegmentTrims();
+  // Per-segment trims first, then the global start/end sliders on top.
+  const out = editorSegments.map((seg, idx) => _applySegmentTrimJs(seg, editorSegmentTrims[idx]));
   if (out.length === 1) {
     const s = out[0];
     const i0 = Math.min(startSlider, Math.max(0, s.length - 2));
@@ -7014,10 +7643,13 @@ function clearEditorMarkers() {
 function getTrimmedOrigins() {
   const startSlider = Number(document.getElementById("ed-trim-start").value || 0);
   const endSlider = Number(document.getElementById("ed-trim-end").value || 0);
+  _ensureSegmentTrims();
   return editorSegments.map((_, idx) => {
     let orig = editorSegmentOrigins[idx] || "original";
     if (orig === "original") {
-      if ((idx === 0 && startSlider > 0) || (idx === editorSegments.length - 1 && endSlider > 0)) {
+      const t = editorSegmentTrims[idx] || { start: 0, end: 0 };
+      if (t.start > 0 || t.end > 0 ||
+          (idx === 0 && startSlider > 0) || (idx === editorSegments.length - 1 && endSlider > 0)) {
         orig = "modified";
       }
     }
@@ -7025,18 +7657,40 @@ function getTrimmedOrigins() {
   });
 }
 
-function renderEditorGeometry() {
-  if (!editorMap || !editorMapLoaded) return;
-  const activeSegs = getTrimmedEditorSegments();
-  const activeOrigins = getTrimmedOrigins();
-  const lineFeats = activeSegs
+function _syncEditorTrimSliderA11y() {
+  const sEl = document.getElementById("ed-trim-start");
+  const eEl = document.getElementById("ed-trim-end");
+  if (sEl) sEl.setAttribute("aria-valuetext", `${Number(sEl.value || 0)} points trimmed from start`);
+  if (eEl) eEl.setAttribute("aria-valuetext", `${Number(eEl.value || 0)} points trimmed from end`);
+}
+
+
+function _editorLineFeatures(activeSegs, activeOrigins) {
+  return activeSegs
     .map((s, idx) => ({ s, idx, origin: activeOrigins[idx] || "original" }))
     .filter(({ s }) => s.length >= 2)
     .map(({ s, idx, origin }) => ({
       type: "Feature",
       geometry: { type: "LineString", coordinates: s.map((p) => [p.lon, p.lat]) },
-      properties: { idx, origin },
+      properties: { idx, origin, selected: idx === editorSelectedSegment ? 1 : 0 },
     }));
+}
+
+function renderEditorGeometry(opts) {
+  // opts.markers === false: line-only update during drags; vertex/waypoint
+  // markers are rebuilt by the full render on release.
+  const rebuildMarkers = !opts || opts.markers !== false;
+  if (rebuildMarkers) _invalidateEditorSnapCache();
+  _syncEditorTrimSliderA11y();
+  _validateEditorSelection();
+  _updateEditorUndoButtons();
+  if (editorSelectedSegment >= editorSegments.length) editorSelectedSegment = -1;
+  _updateTrimReadouts();
+  _updateSegmentToolbar();
+  if (!editorMap || !editorMapLoaded) return;
+  const activeSegs = getTrimmedEditorSegments();
+  const activeOrigins = getTrimmedOrigins();
+  const lineFeats = _editorLineFeatures(activeSegs, activeOrigins);
 
   editorMap.getSource("ed-lines").setData({ type: "FeatureCollection", features: lineFeats });
 
@@ -7057,94 +7711,302 @@ function renderEditorGeometry() {
     });
   }
 
-  // Live stats
-  let totalKm = 0;
-  let totalPts = 0;
-  for (const seg of activeSegs) {
-    totalPts += seg.length;
-    for (let i = 1; i < seg.length; i++) {
-      totalKm += haversineKmJs(seg[i - 1].lat, seg[i - 1].lon, seg[i].lat, seg[i].lon);
-    }
+  // Live stats (aria-live=polite in markup): distance, elevation gain/loss
+  // with missing-elevation holes, and distance delta vs the original trail.
+  const stats = computeEditorStats(activeSegs, editorOriginal?.segments);
+  const mi = stats.totalKm * 0.621371;
+  const gainFt = Math.round(stats.gainM * 3.28084);
+  const lossFt = Math.round(stats.lossM * 3.28084);
+  let statsText =
+    `${activeSegs.length} seg(s) • ${stats.totalPts} pts • ${editorWaypoints.length} wpt(s) • ` +
+    `${stats.totalKm.toFixed(2)} km / ${mi.toFixed(2)} mi • ` +
+    `gain ${Math.round(stats.gainM)} m (${gainFt} ft) • loss ${Math.round(stats.lossM)} m (${lossFt} ft)`;
+  if (stats.eleHoles > 0) statsText += ` • ${stats.eleHoles} pt(s) missing elevation`;
+  if (stats.deltaKm !== null) {
+    const sign = stats.deltaKm >= 0 ? "+" : "−";
+    const absKm = Math.abs(stats.deltaKm);
+    statsText += ` • ${sign}${absKm.toFixed(2)} km (${sign}${(absKm * 0.621371).toFixed(2)} mi) vs original`;
   }
-  const mi = totalKm * 0.621371;
-  document.getElementById("editor-live-stats").textContent =
-    `${activeSegs.length} seg(s) • ${totalPts} pts • ${editorWaypoints.length} wpt(s) • ${totalKm.toFixed(2)} km / ${mi.toFixed(2)} mi`;
+  document.getElementById("editor-live-stats").textContent = statsText;
 
-  // Render draggable vertex handles in "move" mode (sample nicely if huge)
+  if (opts && opts.markers === false) return;
+
+  if (!rebuildMarkers) return;
+  // Render a draggable handle for EVERY point in "move" mode.
   clearEditorMarkers();
   if (editorMode === "move") {
     editorSegments.forEach((seg, sIdx) => {
-      const step = Math.max(1, Math.ceil(seg.length / 28));
       for (let pIdx = 0; pIdx < seg.length; pIdx++) {
-        if (pIdx !== 0 && pIdx !== seg.length - 1 && pIdx % step !== 0) continue;
         const pt = seg[pIdx];
         const el = document.createElement("div");
-        el.className = "ed-vertex-marker";
-        el.title = `Drag to move vertex (Seg ${sIdx + 1}, Pt ${pIdx + 1})`;
+        const isSelected = Boolean(editorSelectedVertex) &&
+          editorSelectedVertex.sIdx === sIdx && editorSelectedVertex.pIdx === pIdx;
+        el.className = isSelected ? "ed-vertex-marker selected" : "ed-vertex-marker";
+        el.dataset.sIdx = String(sIdx);
+        el.dataset.pIdx = String(pIdx);
+        el.tabIndex = 0;
+        el.setAttribute("role", "button");
+        el.setAttribute("aria-pressed", isSelected ? "true" : "false");
+        el.setAttribute("aria-label",
+          `Vertex, segment ${sIdx + 1}, point ${pIdx + 1}. Drag to move, ` +
+          "arrow keys nudge (Shift for coarse), Delete removes.");
+        el.title = `Seg ${sIdx + 1}, Pt ${pIdx + 1} — drag to move, click to select, right-click to delete`;
         const marker = new maplibregl.Marker({ element: el, draggable: true })
           .setLngLat([pt.lon, pt.lat])
           .addTo(editorMap);
+        el.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          _editorSuppressMapClickUntil = Date.now() + 350;
+          _selectEditorVertex(sIdx, pIdx);
+          el.focus({ preventScroll: true });
+        });
+        el.addEventListener("focus", () => _selectEditorVertex(sIdx, pIdx));
+        el.addEventListener("contextmenu", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          _editorSuppressMapClickUntil = Date.now() + 350;
+          _selectEditorVertex(sIdx, pIdx);
+          _deleteEditorVertex(sIdx, pIdx);
+        });
+        let touchStart = null;
+        el.addEventListener("touchstart", (ev) => {
+          const t = ev.changedTouches && ev.changedTouches[0];
+          touchStart = t ? { x: t.clientX, y: t.clientY, at: Date.now() } : null;
+        }, { passive: true });
+        el.addEventListener("touchend", (ev) => {
+          const t = ev.changedTouches && ev.changedTouches[0];
+          if (!touchStart || !t) return;
+          const tap = Date.now() - touchStart.at < 500 &&
+            Math.hypot(t.clientX - touchStart.x, t.clientY - touchStart.y) < 10;
+          touchStart = null;
+          if (!tap) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          _editorSuppressMapClickUntil = Date.now() + 500;
+          _selectEditorVertex(sIdx, pIdx);
+        });
+        marker.on("dragstart", () => {
+          _editorPushUndo();
+          _selectEditorVertex(sIdx, pIdx);
+        });
         marker.on("drag", () => {
           const ll = marker.getLngLat();
-          editorSegments[sIdx][pIdx].lat = Number(ll.lat.toFixed(6));
-          editorSegments[sIdx][pIdx].lon = Number(ll.lng.toFixed(6));
+          // Snap onto the nearest point ON a segment (endpoint priority,
+          // own segment's neighbouring edges/points excluded).
+          const snap = _findEditorSnapPoint(ll, 16, { sIdx, pIdx });
+          const lat = snap ? snap.lat : ll.lat;
+          const lon = snap ? snap.lon : ll.lng;
+          if (snap) marker.setLngLat([snap.lon, snap.lat]);
+          _showEditorSnapDot(snap);
+          editorSegments[sIdx][pIdx].lat = Number(lat.toFixed(6));
+          editorSegments[sIdx][pIdx].lon = Number(lon.toFixed(6));
           editorSegments[sIdx][pIdx].ele = null; // Re-enrich on save
           if ((editorSegmentOrigins[sIdx] || "original") === "original") {
             editorSegmentOrigins[sIdx] = "modified";
           }
           // Fast line update without rebuilding markers mid-drag
-          const segs = getTrimmedEditorSegments();
-          const origins = getTrimmedOrigins();
           editorMap.getSource("ed-lines").setData({
             type: "FeatureCollection",
-            features: segs
-              .map((s, idx) => ({ s, idx, origin: origins[idx] || "original" }))
-              .filter(({ s }) => s.length >= 2)
-              .map(({ s, idx, origin }) => ({
-                type: "Feature",
-                geometry: { type: "LineString", coordinates: s.map((p) => [p.lon, p.lat]) },
-                properties: { idx, origin },
-              })),
+            features: _editorLineFeatures(getTrimmedEditorSegments(), getTrimmedOrigins()),
           });
         });
-        marker.on("dragend", () => renderEditorGeometry());
+        marker.on("dragend", () => {
+          _editorSuppressMapClickUntil = Date.now() + 350;
+          _showEditorSnapDot(null);
+          renderEditorGeometry();
+        });
         editorVertexMarkers.push(marker);
       }
     });
   }
 
-  // Render waypoints
+  // Render waypoints: click (or Enter/Space) opens the inline edit popover —
+  // never an instant delete; drag moves the waypoint.
   editorWaypoints.forEach((wp, wIdx) => {
     const el = document.createElement("div");
     el.className = "ed-wpt-marker";
     el.textContent = `📍 ${wp.name}`;
-    el.title = "Click to remove waypoint";
+    el.title = "Click to edit waypoint (drag to move)";
+    el.tabIndex = 0;
+    el.setAttribute("role", "button");
+    el.setAttribute("aria-label", `Edit waypoint ${wp.name}`);
     el.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      editorWaypoints.splice(wIdx, 1);
-      renderEditorGeometry();
+      openEditorWaypointPopover(wIdx);
+    });
+    el.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openEditorWaypointPopover(wIdx);
+      }
     });
     const m = new maplibregl.Marker({ element: el, draggable: true })
       .setLngLat([wp.lon, wp.lat])
       .addTo(editorMap);
+    m.on("dragstart", () => _editorPushUndo());
     m.on("dragend", () => {
       const ll = m.getLngLat();
-      editorWaypoints[wIdx].lat = Number(ll.lat.toFixed(6));
-      editorWaypoints[wIdx].lon = Number(ll.lng.toFixed(6));
+      const lat = Number(ll.lat.toFixed(6));
+      const lon = Number(ll.lng.toFixed(6));
+      if (editorWaypoints[wIdx] && (editorWaypoints[wIdx].lat !== lat || editorWaypoints[wIdx].lon !== lon)) {
+        window._editorPushUndo?.();
+        editorWaypoints[wIdx].lat = lat;
+        editorWaypoints[wIdx].lon = lon;
+      }
+      renderEditorGeometry();
+      if (_editorWptEditIdx === wIdx) _positionEditorWaypointPopover(wIdx);
     });
     editorWptMarkers.push(m);
   });
 }
 
-function syncEditorTrimSliders() {
+function _positionEditorWaypointPopover(wIdx) {
+  const pop = document.getElementById("ed-wpt-popover");
+  const wp = editorWaypoints[wIdx];
+  if (!pop || !wp || !editorMap || !editorMapLoaded) return;
+  const px = editorMap.project([wp.lon, wp.lat]);
+  const wrap = pop.parentElement;
+  const maxLeft = Math.max(8, (wrap?.clientWidth || 320) - 248);
+  const maxTop = Math.max(8, (wrap?.clientHeight || 320) - 220);
+  pop.style.left = `${Math.min(Math.max(8, px.x + 12), maxLeft)}px`;
+  pop.style.top = `${Math.min(Math.max(8, px.y + 12), maxTop)}px`;
+}
+
+function openEditorWaypointPopover(wIdx) {
+  const wp = editorWaypoints[wIdx];
+  const pop = document.getElementById("ed-wpt-popover");
+  if (!wp || !pop) return;
+  _editorWptEditIdx = wIdx;
+  document.getElementById("ed-wpt-name").value = wp.name || "";
+  document.getElementById("ed-wpt-ele").value =
+    wp.ele === null || wp.ele === undefined || !Number.isFinite(Number(wp.ele)) ? "" : String(wp.ele);
+  document.getElementById("ed-wpt-desc").value = wp.desc || "";
+  pop.classList.remove("hidden");
+  _positionEditorWaypointPopover(wIdx);
+  document.getElementById("ed-wpt-name").focus();
+  document.getElementById("ed-wpt-name").select();
+}
+
+function closeEditorWaypointPopover() {
+  _editorWptEditIdx = null;
+  document.getElementById("ed-wpt-popover")?.classList.add("hidden");
+}
+
+function saveEditorWaypointPopover() {
+  const wIdx = _editorWptEditIdx;
+  if (wIdx === null || !editorWaypoints[wIdx]) { closeEditorWaypointPopover(); return; }
+  const name = document.getElementById("ed-wpt-name").value.trim() || "Waypoint";
+  const eleRaw = document.getElementById("ed-wpt-ele").value.trim();
+  const ele = eleRaw === "" ? null : Number(eleRaw);
+  const desc = document.getElementById("ed-wpt-desc").value.trim();
+  window._editorPushUndo?.();
+  editorWaypoints[wIdx].name = name;
+  editorWaypoints[wIdx].ele = ele !== null && Number.isFinite(ele) ? ele : null;
+  editorWaypoints[wIdx].desc = desc;
+  closeEditorWaypointPopover();
+  renderEditorGeometry();
+}
+
+function deleteEditorWaypointPopover() {
+  const wIdx = _editorWptEditIdx;
+  if (wIdx === null || !editorWaypoints[wIdx]) { closeEditorWaypointPopover(); return; }
+  window._editorPushUndo?.();
+  editorWaypoints.splice(wIdx, 1);
+  closeEditorWaypointPopover();
+  renderEditorGeometry();
+}
+
+function syncEditorTrimSliders(arg) {
+  // Default: preserve trim, clamp only. {reset:true} discards trim
+  // (open/Reset/Out&Back). Legacy true from segment ops = preserve.
+  const reset = Boolean(arg && arg.reset);
   const sEl = document.getElementById("ed-trim-start");
   const eEl = document.getElementById("ed-trim-end");
+  if (!sEl || !eEl) return;
   const firstLen = editorSegments[0]?.length || 0;
   const lastLen = editorSegments[editorSegments.length - 1]?.length || 0;
   sEl.max = Math.max(0, firstLen - 2);
   eEl.max = Math.max(0, lastLen - 2);
-  sEl.value = 0;
-  eEl.value = 0;
+  if (reset) {
+    sEl.value = 0;
+    eEl.value = 0;
+  } else {
+    sEl.value = Math.max(0, Math.min(Number(sEl.value || 0), Number(sEl.max)));
+    eEl.value = Math.max(0, Math.min(Number(eEl.value || 0), Number(eEl.max)));
+  }
+  if (typeof _updateTrimReadouts === "function") _updateTrimReadouts();
+  if (typeof _syncEditorTrimSliderA11y === "function") _syncEditorTrimSliderA11y();
+}
+
+function _fmtTrimReadout(seg, count, fromEnd) {
+  const st = _trimRemovedStatsJs(seg, count, fromEnd);
+  if (!st.points) return "nothing removed";
+  let time = "time n/a";
+  if (st.seconds != null) {
+    const sec = Math.round(st.seconds);
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const ss = String(sec % 60).padStart(2, "0");
+    time = h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+  }
+  return `-${st.km.toFixed(2)} km / -${(st.km * 0.621371).toFixed(2)} mi • -${time} • ${st.points} pts`;
+}
+
+function _updateTrimReadouts() {
+  const sOut = document.getElementById("ed-trim-start-readout");
+  const eOut = document.getElementById("ed-trim-end-readout");
+  if (!sOut || !eOut) return;
+  const startSlider = Number(document.getElementById("ed-trim-start")?.value || 0);
+  const endSlider = Number(document.getElementById("ed-trim-end")?.value || 0);
+  sOut.textContent = _fmtTrimReadout(editorSegments[0], startSlider, false);
+  eOut.textContent = _fmtTrimReadout(editorSegments[editorSegments.length - 1], endSlider, true);
+}
+
+function _updateSegmentToolbar() {
+  const label = document.getElementById("ed-selected-seg-label");
+  if (!label) return;
+  _ensureSegmentTrims();
+  const idx = editorSelectedSegment;
+  const has = idx >= 0 && idx < editorSegments.length;
+  label.textContent = has
+    ? `Segment ${idx + 1} of ${editorSegments.length} selected (${editorSegments[idx].length} pts)`
+    : "No segment selected (click one in Move Points)";
+  const setDisabled = (id, disabled) => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = disabled;
+  };
+  setDisabled("btn-ed-seg-delete", !has || editorSegments.length <= 1);
+  setDisabled("btn-ed-seg-reverse", !has);
+  setDisabled("btn-ed-seg-split", !has);
+  setDisabled("btn-ed-seg-merge-next", !has || idx >= editorSegments.length - 1);
+  setDisabled("btn-ed-seg-close-loop", !has);
+  setDisabled("btn-ed-seg-up", !has || idx <= 0);
+  setDisabled("btn-ed-seg-down", !has || idx >= editorSegments.length - 1);
+  const splitBtn = document.getElementById("btn-ed-seg-split");
+  if (splitBtn) splitBtn.classList.toggle("btn-primary", editorSplitArmed);
+  const trimStartBtn = document.getElementById("btn-ed-trim-start-click");
+  if (trimStartBtn) trimStartBtn.classList.toggle("btn-primary", editorTrimClickTarget === "start");
+  const trimEndBtn = document.getElementById("btn-ed-trim-end-click");
+  if (trimEndBtn) trimEndBtn.classList.toggle("btn-primary", editorTrimClickTarget === "end");
+  // Per-segment trim sliders mirror the selected segment's trim.
+  const tStart = document.getElementById("ed-seg-trim-start");
+  const tEnd = document.getElementById("ed-seg-trim-end");
+  const tLabel = document.getElementById("ed-seg-trim-label");
+  if (tStart && tEnd) {
+    const trim = has ? editorSegmentTrims[idx] : { start: 0, end: 0 };
+    const len = has ? editorSegments[idx].length : 0;
+    tStart.disabled = tEnd.disabled = !has;
+    tStart.max = Math.max(0, len - 2 - trim.end);
+    tEnd.max = Math.max(0, len - 2 - trim.start);
+    tStart.value = trim.start;
+    tEnd.value = trim.end;
+    if (tLabel) {
+      tLabel.textContent = has
+        ? `Seg ${idx + 1} trim: -${trim.start} start / -${trim.end} end pts`
+        : "Seg trim:";
+    }
+  }
 }
 
 function validateEditorNewName() {
@@ -7161,36 +8023,184 @@ function validateEditorNewName() {
 let editorFreehandDrawing = false;
 let editorLastDrawPx = null;
 
-function _findEditorSnapPoint(lngLat, maxPx = 18) {
+function _editorTrimOffsets() {
+  // Index of each trimmed segment's first point within editorSegments,
+  // mirroring getTrimmedEditorSegments() so snap/insert indices map back.
+  const startSlider = Number(document.getElementById("ed-trim-start")?.value || 0);
+  _ensureSegmentTrims();
+  return editorSegments.map((seg, idx) => {
+    const t = editorSegmentTrims[idx] || { start: 0, end: 0 };
+    const segStart = Math.min(Math.max(0, t.start || 0), Math.max(0, seg.length - 2));
+    const remaining = seg.length - segStart - Math.min(Math.max(0, t.end || 0),
+      Math.max(0, seg.length - segStart - 2));
+    if (editorSegments.length === 1) {
+      return segStart + Math.min(startSlider, Math.max(0, remaining - 2));
+    }
+    if (idx === 0 && startSlider > 0 && remaining > 2) {
+      return segStart + Math.min(startSlider, remaining - 2);
+    }
+    return segStart;
+  });
+}
+
+function _editorSnapEdgeIndex() {
+  // Spatial grid over segment EDGES (32px cells), built once per
+  // render/zoom and reused per mousemove: hover queries inspect only
+  // nearby cells instead of projecting every point every move.
+  const zoom = typeof editorMap.getZoom === "function" ? editorMap.getZoom() : null;
+  if (_editorSnapCache && _editorSnapCache.zoom === zoom && _editorSnapCache.edges) {
+    return _editorSnapCache;
+  }
+  const activeSegs = getTrimmedEditorSegments();
+  const offsets = _editorTrimOffsets();
+  const cell = 32;
+  const grid = new Map();
+  const edges = [];
+  const endpoints = [];
+  activeSegs.forEach((seg, sIdx) => {
+    const projected = seg.map((pt) => editorMap.project([pt.lon, pt.lat]));
+    for (const endIdx of [0, seg.length - 1]) {
+      if (seg.length) endpoints.push({ sIdx, pIdx: offsets[sIdx] + endIdx,
+        lat: seg[endIdx].lat, lon: seg[endIdx].lon, px: projected[endIdx] });
+    }
+    for (let i = 0; i + 1 < seg.length; i++) {
+      const edge = { sIdx, edgeIdx: offsets[sIdx] + i, a: projected[i], b: projected[i + 1],
+        aLat: seg[i].lat, aLon: seg[i].lon, bLat: seg[i + 1].lat, bLon: seg[i + 1].lon };
+      const id = edges.length; edges.push(edge);
+      const x0 = Math.floor(Math.min(edge.a.x, edge.b.x) / cell);
+      const x1 = Math.floor(Math.max(edge.a.x, edge.b.x) / cell);
+      const y0 = Math.floor(Math.min(edge.a.y, edge.b.y) / cell);
+      const y1 = Math.floor(Math.max(edge.a.y, edge.b.y) / cell);
+      // Cap pathological long edges: they are checked via endpoints/overflow list.
+      if ((x1 - x0 + 1) * (y1 - y0 + 1) > 4096) {
+        if (!grid.has("overflow")) grid.set("overflow", []);
+        grid.get("overflow").push(id); continue;
+      }
+      for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) {
+        const key = cx + "," + cy;
+        if (!grid.has(key)) grid.set(key, []);
+        grid.get(key).push(id);
+      }
+    }
+  });
+  _editorSnapCache = { zoom, cell, grid, edges, endpoints };
+  return _editorSnapCache;
+}
+
+function _findEditorSnapPoint(lngLat, maxPx = 18, exclude = null) {
+  // Nearest point ON a segment (not just existing vertices), via the
+  // edge grid above. Endpoint priority: a segment start/end within
+  // maxPx + 4 wins. `exclude` = dragged vertex; its neighbouring
+  // points/edges are skipped so a drag doesn't snap back onto itself.
   if (!editorMap || !editorMapLoaded) return null;
   const cursorPx = editorMap.project([lngLat.lng, lngLat.lat]);
-  let best = null;
-  let bestDist = maxPx;
-
-  const activeSegs = getTrimmedEditorSegments();
-  for (const seg of activeSegs) {
-    if (!seg.length) continue;
-    // Prioritize exact segment start/end points with slightly larger snap radius
-    for (const endIdx of [0, seg.length - 1]) {
-      const pt = seg[endIdx];
-      const pPx = editorMap.project([pt.lon, pt.lat]);
-      const d = Math.hypot(pPx.x - cursorPx.x, pPx.y - cursorPx.y);
-      if (d <= maxPx + 4 && (!best || !best.isEndpoint || d < bestDist)) {
-        bestDist = d;
-        best = { lat: pt.lat, lon: pt.lon, isEndpoint: true };
-      }
-    }
-    if (best && best.isEndpoint) continue;
-    for (const pt of seg) {
-      const pPx = editorMap.project([pt.lon, pt.lat]);
-      const d = Math.hypot(pPx.x - cursorPx.x, pPx.y - cursorPx.y);
-      if (d < bestDist) {
-        bestDist = d;
-        best = { lat: pt.lat, lon: pt.lon, isEndpoint: false };
-      }
+  const idx = _editorSnapEdgeIndex();
+  const isExcludedPoint = (sIdx, pIdx) =>
+    Boolean(exclude) && exclude.sIdx === sIdx && Math.abs(exclude.pIdx - pIdx) <= 1;
+  let bestEndpoint = null;
+  for (const ep of idx.endpoints) {
+    if (isExcludedPoint(ep.sIdx, ep.pIdx)) continue;
+    const d = Math.hypot(ep.px.x - cursorPx.x, ep.px.y - cursorPx.y);
+    if (d <= maxPx + 4 && (!bestEndpoint || d < bestEndpoint.distancePx)) {
+      bestEndpoint = { lat: ep.lat, lon: ep.lon, isEndpoint: true,
+        sIdx: ep.sIdx, pIdx: ep.pIdx, distancePx: d };
     }
   }
+  if (bestEndpoint) return bestEndpoint;
+  const r = Math.ceil(maxPx / idx.cell);
+  const ccx = Math.floor(cursorPx.x / idx.cell);
+  const ccy = Math.floor(cursorPx.y / idx.cell);
+  const seen = new Set();
+  let best = null;
+  const consider = (id) => {
+    if (seen.has(id)) return; seen.add(id);
+    const e = idx.edges[id];
+    if (exclude && exclude.sIdx === e.sIdx &&
+        (e.edgeIdx === exclude.pIdx - 1 || e.edgeIdx === exclude.pIdx)) return;
+    const near = _nearestPointOnSegmentJs(cursorPx.x, cursorPx.y, e.a.x, e.a.y, e.b.x, e.b.y);
+    if (near.distance <= maxPx && (!best || near.distance < best.distancePx)) {
+      best = { lat: e.aLat + near.t * (e.bLat - e.aLat),
+        lon: e.aLon + near.t * (e.bLon - e.aLon),
+        isEndpoint: false, sIdx: e.sIdx, pIdx: e.edgeIdx + 1, edgeIdx: e.edgeIdx,
+        t: near.t, distancePx: near.distance };
+    }
+  };
+  for (let cx = ccx - r; cx <= ccx + r; cx++)
+    for (let cy = ccy - r; cy <= ccy + r; cy++)
+      for (const id of idx.grid.get(cx + "," + cy) || []) consider(id);
+  for (const id of idx.grid.get("overflow") || []) consider(id);
   return best;
+}
+
+function _showEditorSnapDot(snap) {
+  const snapSrc = editorMap && editorMapLoaded ? editorMap.getSource("ed-snap-dot") : null;
+  if (!snapSrc) return;
+  snapSrc.setData({
+    type: "FeatureCollection",
+    features: snap
+      ? [{ type: "Feature", geometry: { type: "Point", coordinates: [snap.lon, snap.lat] }, properties: { ep: snap.isEndpoint } }]
+      : [],
+  });
+}
+
+function _findEditorInsertPoint(lngLat, maxPx = 16) {
+  // Move-mode click/tap on the line: nearest point on any displayed
+  // segment. Clicks landing on/near an existing vertex select it
+  // instead of inserting a near-duplicate.
+  if (!editorMap || !editorMapLoaded) return null;
+  const cursorPx = editorMap.project([lngLat.lng, lngLat.lat]);
+  const activeSegs = getTrimmedEditorSegments();
+  const offsets = _editorTrimOffsets();
+  let best = null;
+  activeSegs.forEach((seg, sIdx) => {
+    const projected = seg.map((pt) => editorMap.project([pt.lon, pt.lat]));
+    for (let i = 0; i + 1 < seg.length; i++) {
+      const near = _nearestPointOnSegmentJs(
+        cursorPx.x, cursorPx.y,
+        projected[i].x, projected[i].y, projected[i + 1].x, projected[i + 1].y);
+      if (near.distance > maxPx) continue;
+      if (best && near.distance >= best.distancePx) continue;
+      const dA = Math.hypot(projected[i].x - cursorPx.x, projected[i].y - cursorPx.y);
+      const dB = Math.hypot(projected[i + 1].x - cursorPx.x, projected[i + 1].y - cursorPx.y);
+      if (Math.min(dA, dB) < 10) {
+        best = {
+          kind: "select", sIdx,
+          pIdx: offsets[sIdx] + (dA <= dB ? i : i + 1),
+          distancePx: near.distance,
+        };
+      } else {
+        const a = seg[i];
+        const b = seg[i + 1];
+        const ele = (a.ele !== null && a.ele !== undefined &&
+                     b.ele !== null && b.ele !== undefined)
+          ? Number((a.ele + near.t * (b.ele - a.ele)).toFixed(1)) : null;
+        const tA = _editorPointTimeMs(a);
+        const tB = _editorPointTimeMs(b);
+        best = {
+          kind: "insert", sIdx, insertIdx: offsets[sIdx] + i + 1,
+          point: {
+            lat: Number((a.lat + near.t * (b.lat - a.lat)).toFixed(6)),
+            lon: Number((a.lon + near.t * (b.lon - a.lon)).toFixed(6)),
+            ele,
+            time: (tA !== null && tB !== null)
+              ? new Date(Math.round(tA + near.t * (tB - tA))).toISOString() : null,
+          },
+          distancePx: near.distance,
+        };
+      }
+    }
+  });
+  return best;
+}
+
+function _editorMoveModeLineTap(lngLat) {
+  const hit = _findEditorInsertPoint(lngLat);
+  if (!hit) return false;
+  if (hit.kind === "select") {
+    _selectEditorVertex(hit.sIdx, hit.pIdx);
+    return true;
+  }
+  return _insertEditorVertex(hit.sIdx, hit.insertIdx, hit.point);
 }
 
 function _updateEditorSnapAndPreview(lngLat) {
@@ -7234,30 +8244,49 @@ function _updateEditorSnapAndPreview(lngLat) {
   }
 }
 
+function _applyEditorDragPan() {
+  // Hold-space pans in every mode; otherwise shift/add-seg own the left drag.
+  if (!editorMap) return;
+  if (editorSpaceHeld) {
+    editorMap.dragPan.enable();
+    editorMap.getCanvas().style.cursor = "grab";
+  } else if (editorMode === "shift") {
+    editorMap.dragPan.disable();
+    editorMap.getCanvas().style.cursor = "move";
+  } else if (editorMode === "add-seg") {
+    editorMap.dragPan.disable();
+    editorMap.getCanvas().style.cursor = "crosshair";
+  } else {
+    editorMap.dragPan.enable();
+    editorMap.getCanvas().style.cursor = editorMode === "waypoint" ? "crosshair" : "";
+  }
+  if (editorMap.doubleClickZoom) {
+    // Double-click finishes a freehand draft instead of zooming in add-seg.
+    if (editorMode === "add-seg") editorMap.doubleClickZoom.disable();
+    else editorMap.doubleClickZoom.enable();
+  }
+}
+
 function setEditorMode(mode) {
   editorMode = mode;
   editorFreehandDrawing = false;
   editorLastDrawPx = null;
+  editorSplitArmed = false;
+  editorTrimClickTarget = null;
   document.querySelectorAll(".editor-mode-btn").forEach((b) => {
-    b.classList.toggle("btn-primary", b.dataset.mode === mode);
+    const active = b.dataset.mode === mode;
+    b.classList.toggle("btn-primary", active);
+    b.setAttribute("aria-pressed", String(active));
   });
   const isAdd = mode === "add-seg";
   document.getElementById("btn-ed-finish-seg").style.display = isAdd ? "inline-flex" : "none";
   document.getElementById("btn-ed-undo-pt").style.display = isAdd ? "inline-flex" : "none";
-
-  if (editorMap) {
-    if (mode === "shift") {
-      editorMap.dragPan.disable();
-      editorMap.getCanvas().style.cursor = "move";
-    } else if (isAdd) {
-      editorMap.dragPan.disable();
-      editorMap.getCanvas().style.cursor = "crosshair";
-      toast("Add Segment: click or drag to draw (snaps magnetically to existing trail). Click Finish Segment when done.", "ok");
-    } else {
-      editorMap.dragPan.enable();
-      editorMap.getCanvas().style.cursor = mode === "waypoint" ? "crosshair" : "";
-    }
+  const simplifyWrap = document.getElementById("ed-simplify-wrap");
+  if (simplifyWrap) simplifyWrap.style.display = isAdd ? "inline-flex" : "none";
+  if (isAdd && editorMap) {
+    toast("Add Segment: click or drag to draw (snaps magnetically to existing trail). Enter/double-click finishes, Esc cancels.", "ok");
   }
+  _applyEditorDragPan();
   _updateEditorSnapAndPreview(null);
   renderEditorGeometry();
 }
@@ -7281,6 +8310,41 @@ function setEditorView(viewKey) {
     editorMap.easeTo({ pitch: 0, bearing: 0, duration: motionDuration(450) });
   }
   updateSatelliteDateBadge(editorMap, "editor-sat-date-badge", isSat);
+}
+
+function _beginShiftDrag(lngLat) {
+  editorShiftDrag = {
+    originLat: lngLat.lat, originLon: lngLat.lng, dLat: 0, dLon: 0, moved: false,
+    origSegs: editorSegments.map((seg) => seg.map((pt) => ({ ...pt }))),
+    origWpts: editorWaypoints.map((wp) => ({ ...wp })),
+  };
+}
+function _updateShiftDrag(lngLat) {
+  if (!editorShiftDrag) return;
+  const dLat = lngLat.lat - editorShiftDrag.originLat;
+  const dLon = lngLat.lng - editorShiftDrag.originLon;
+  if (!editorShiftDrag.moved && dLat === 0 && dLon === 0) return;
+  if (!editorShiftDrag.moved) _editorPushUndoGuard();
+  editorShiftDrag.moved = true;
+  editorShiftDrag.dLat = dLat;
+  editorShiftDrag.dLon = dLon;
+  const shifted = _shiftedCoordsJs(editorShiftDrag.origSegs, editorShiftDrag.origWpts, dLat, dLon, null);
+  editorSegments = shifted.segments;
+  editorWaypoints = shifted.waypoints;
+  for (let i = 0; i < editorSegments.length; i++) _markSegmentModified(i);
+  renderEditorGeometry({ markers: false }); // line-only mid-drag
+}
+function _endShiftDrag() {
+  if (!editorShiftDrag) return;
+  const drag = editorShiftDrag;
+  editorShiftDrag = null;
+  if (drag.moved) {
+    // Round once, on release, from the original coords + total delta.
+    const shifted = _shiftedCoordsJs(drag.origSegs, drag.origWpts, drag.dLat, drag.dLon, 6);
+    editorSegments = shifted.segments;
+    editorWaypoints = shifted.waypoints;
+  }
+  renderEditorGeometry(); // markers rebuilt on release
 }
 
 function ensureEditorMap() {
@@ -7316,6 +8380,8 @@ function ensureEditorMap() {
     center: [-111.48, 33.46],
     zoom: 12,
   });
+  if (editorMap.dragRotate) editorMap.dragRotate.disable(); // right-drag pans instead
+  editorMap.getCanvas().addEventListener("contextmenu", (e) => e.preventDefault());
   editorMap.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
   tuneMapScrollZoom(editorMap);
 
@@ -7353,25 +8419,38 @@ function ensureEditorMap() {
       type: "line",
       source: "ed-lines",
       layout: { "line-join": "round", "line-cap": "round" },
-      paint: { "line-color": "#0b1116", "line-width": 7, "line-opacity": 0.8 },
+      paint: {
+        "line-color": "#0b1116",
+        "line-width": ["case", ["==", ["get", "selected"], 1], 12, 7],
+        "line-opacity": 0.8,
+      },
     });
+    // One layer per origin so origin is encoded by line pattern as well as
+    // color (matches the legend): original solid, modified dashed, added
+    // dotted. line-dasharray is not data-driven, hence separate layers.
     editorMap.addLayer({
       id: "ed-lines-main",
       type: "line",
       source: "ed-lines",
+      filter: ["==", ["get", "origin"], "original"],
       layout: { "line-join": "round", "line-cap": "round" },
-      paint: {
-        "line-color": [
-          "match",
-          ["get", "origin"],
-          "added",
-          "#22c55e",
-          "modified",
-          "#facc15",
-          "#ff6b2b",
-        ],
-        "line-width": 4,
-      },
+      paint: { "line-color": "#ff6b2b", "line-width": 4 },
+    });
+    editorMap.addLayer({
+      id: "ed-lines-modified",
+      type: "line",
+      source: "ed-lines",
+      filter: ["==", ["get", "origin"], "modified"],
+      layout: { "line-join": "round", "line-cap": "butt" },
+      paint: { "line-color": ["case", ["==", ["get", "selected"], 1], "#38bdf8", "#facc15"], "line-width": ["case", ["==", ["get", "selected"], 1], 7, 4], "line-dasharray": [2, 1.2] },
+    });
+    editorMap.addLayer({
+      id: "ed-lines-added",
+      type: "line",
+      source: "ed-lines",
+      filter: ["==", ["get", "origin"], "added"],
+      layout: { "line-join": "round", "line-cap": "round" },
+      paint: { "line-color": ["case", ["==", ["get", "selected"], 1], "#38bdf8", "#22c55e"], "line-width": ["case", ["==", ["get", "selected"], 1], 7, 4], "line-dasharray": [0.1, 1.8] },
     });
     editorMap.addLayer({
       id: "ed-draft-main",
@@ -7410,45 +8489,94 @@ function ensureEditorMap() {
       },
     });
 
-    const _appendDraftPoint = (lngLat) => {
+    const _appendDraftPoint = (lngLat, pushUndo = false) => {
       const snap = _findEditorSnapPoint(lngLat);
       const lat = Number((snap ? snap.lat : lngLat.lat).toFixed(6));
       const lon = Number((snap ? snap.lon : lngLat.lng).toFixed(6));
       const prev = editorDraftSeg[editorDraftSeg.length - 1];
       if (prev && Math.abs(prev.lat - lat) < 1e-6 && Math.abs(prev.lon - lon) < 1e-6) return;
+      // One undo step per click / freehand stroke start, not per point.
+      if (pushUndo) _editorPushUndo();
       editorDraftSeg.push({ lat, lon, ele: null });
-      renderEditorGeometry();
+      renderEditorGeometry({ markers: false });
     };
 
+    editorMap.on("dblclick", () => {
+      if (editorMode === "add-seg" && editorDraftSeg.length >= 2) _finishEditorDraftSeg();
+    });
+
     editorMap.on("click", (e) => {
+      if (Date.now() < _editorSuppressMapClickUntil) return;
+      editorLastClickLngLat = { lat: e.lngLat.lat, lon: e.lngLat.lng };
+      if (editorSpaceHeld) return; // that click was a pan
+      if (editorTrimClickTarget) {
+        _applyTrimClick(editorTrimClickTarget, e.lngLat);
+        return;
+      }
+      if (editorSplitArmed) {
+        editorSplitArmed = false;
+        _splitSelectedSegmentAt(e.lngLat);
+        return;
+      }
+      if (editorMode === "move") {
+        const box = [[e.point.x - 6, e.point.y - 6], [e.point.x + 6, e.point.y + 6]];
+        const hits = editorMap.queryRenderedFeatures(box, { layers: ["ed-lines-main", "ed-lines-modified", "ed-lines-added"] });
+        editorSelectedSegment = hits.length ? Number(hits[0].properties.idx) : -1;
+        _editorMoveModeLineTap(e.lngLat);
+        return;
+      }
       if (editorMode === "waypoint") {
-        const label = prompt("Waypoint name (e.g. Trailhead, Water, Summit):", "Waypoint");
-        if (label && label.trim()) {
-          editorWaypoints.push({
-            lat: Number(e.lngLat.lat.toFixed(6)),
-            lon: Number(e.lngLat.lng.toFixed(6)),
-            name: label.trim(),
-            sym: "",
-          });
-          renderEditorGeometry();
-        }
+        // Create immediately with a default name and open the inline
+        // popover to rename/annotate — no prompt dialog in the editor.
+        let n = editorWaypoints.length + 1;
+        while (editorWaypoints.some((w) => w.name === `Waypoint ${n}`)) n++;
+        window._editorPushUndo?.();
+        editorWaypoints.push({
+          lat: Number(e.lngLat.lat.toFixed(6)),
+          lon: Number(e.lngLat.lng.toFixed(6)),
+          name: `Waypoint ${n}`,
+          sym: "",
+          ele: null,
+          desc: "",
+        });
+        renderEditorGeometry();
+        openEditorWaypointPopover(editorWaypoints.length - 1);
       }
     });
 
-    // Add-Segment (click or freehand drag with magnetic trail snapping) + Shift Entire GPX
+    // Add-Segment (click or freehand drag with magnetic trail snapping) + Shift Entire GPX.
+    // Right-drag pans in every mode; hold-space + left-drag pans via dragPan.
     editorMap.on("mousedown", (e) => {
-      if (e.originalEvent.button !== 0) return;
+      if (e.originalEvent.button === 2) {
+        e.preventDefault();
+        const c = editorMap.getCenter();
+        editorRightPan = { startX: e.point.x, startY: e.point.y, centerPx: editorMap.project(c) };
+        editorMap.getCanvas().style.cursor = "grabbing";
+        return;
+      }
+      if (e.originalEvent.button !== 0 || editorSpaceHeld) return;
+      if (editorTrimClickTarget || editorSplitArmed) return; // click handler consumes it
       if (editorMode === "add-seg") {
         editorFreehandDrawing = true;
         editorLastDrawPx = e.point;
-        _appendDraftPoint(e.lngLat);
+        _appendDraftPoint(e.lngLat, true);
       } else if (editorMode === "shift") {
-        editorShiftDrag = { lat: e.lngLat.lat, lon: e.lngLat.lng };
+        _beginShiftDrag(e.lngLat);
       }
     });
     editorMap.on("mousemove", (e) => {
+      if (editorRightPan) {
+        const dx = e.point.x - editorRightPan.startX;
+        const dy = e.point.y - editorRightPan.startY;
+        const center = editorMap.unproject([
+          editorRightPan.centerPx.x - dx,
+          editorRightPan.centerPx.y - dy,
+        ]);
+        editorMap.setCenter(center);
+        return;
+      }
       if (editorMode === "add-seg") {
-        if (editorFreehandDrawing) {
+        if (editorFreehandDrawing && !editorSpaceHeld) {
           if (!editorLastDrawPx || Math.hypot(e.point.x - editorLastDrawPx.x, e.point.y - editorLastDrawPx.y) >= 10) {
             editorLastDrawPx = e.point;
             _appendDraftPoint(e.lngLat);
@@ -7457,47 +8585,41 @@ function ensureEditorMap() {
         _updateEditorSnapAndPreview(e.lngLat);
         return;
       }
-      if (editorMode !== "shift" || !editorShiftDrag) return;
-      const dLat = e.lngLat.lat - editorShiftDrag.lat;
-      const dLon = e.lngLat.lng - editorShiftDrag.lon;
-      editorShiftDrag = { lat: e.lngLat.lat, lon: e.lngLat.lng };
-      for (let i = 0; i < editorSegments.length; i++) {
-        if ((editorSegmentOrigins[i] || "original") === "original") {
-          editorSegmentOrigins[i] = "modified";
-        }
-        for (const pt of editorSegments[i]) {
-          pt.lat = Number((pt.lat + dLat).toFixed(6));
-          pt.lon = Number((pt.lon + dLon).toFixed(6));
-          pt.ele = null;
-        }
-      }
-      for (const wp of editorWaypoints) {
-        wp.lat = Number((wp.lat + dLat).toFixed(6));
-        wp.lon = Number((wp.lon + dLon).toFixed(6));
-      }
-      renderEditorGeometry();
+      if (editorMode === "shift") _updateShiftDrag(e.lngLat);
     });
     window.addEventListener("mouseup", () => {
-      editorShiftDrag = null;
+      if (editorRightPan) {
+        editorRightPan = null;
+        _applyEditorDragPan();
+      }
+      _endShiftDrag();
       editorFreehandDrawing = false;
       editorLastDrawPx = null;
     });
 
-    // Single-finger touch support for Add Segment & Shift Entire GPX (2-finger pinch still zooms!)
+    // Single-finger touch: Add Segment & Shift (2-finger pinch still
+    // zooms); a move-mode tap on the line inserts, tap on a vertex
+    // selects (vertex element handles its own tap).
     editorMap.on("touchstart", (e) => {
-      if (!e.points || e.points.length !== 1) return;
+      if (!e.points || e.points.length !== 1) { _editorTouchTap = null; return; }
       if (editorMode === "add-seg") {
         e.preventDefault();
         editorFreehandDrawing = true;
         editorLastDrawPx = e.point;
-        _appendDraftPoint(e.lngLat);
+        _appendDraftPoint(e.lngLat, true);
       } else if (editorMode === "shift") {
         e.preventDefault();
-        editorShiftDrag = { lat: e.lngLat.lat, lon: e.lngLat.lng };
+        _beginShiftDrag(e.lngLat);
+      } else if (editorMode === "move") {
+        _editorTouchTap = { x: e.point.x, y: e.point.y, at: Date.now() };
       }
     });
     editorMap.on("touchmove", (e) => {
       if (!e.points || e.points.length !== 1) return;
+      if (_editorTouchTap &&
+          Math.hypot(e.point.x - _editorTouchTap.x, e.point.y - _editorTouchTap.y) >= 10) {
+        _editorTouchTap = null; // it is a pan, not a tap
+      }
       if (editorMode === "add-seg" && editorFreehandDrawing) {
         e.preventDefault();
         if (!editorLastDrawPx || Math.hypot(e.point.x - editorLastDrawPx.x, e.point.y - editorLastDrawPx.y) >= 10) {
@@ -7507,28 +8629,18 @@ function ensureEditorMap() {
         _updateEditorSnapAndPreview(e.lngLat);
       } else if (editorMode === "shift" && editorShiftDrag) {
         e.preventDefault();
-        const dLat = e.lngLat.lat - editorShiftDrag.lat;
-        const dLon = e.lngLat.lng - editorShiftDrag.lon;
-        editorShiftDrag = { lat: e.lngLat.lat, lon: e.lngLat.lng };
-        for (let i = 0; i < editorSegments.length; i++) {
-          if ((editorSegmentOrigins[i] || "original") === "original") {
-            editorSegmentOrigins[i] = "modified";
-          }
-          for (const pt of editorSegments[i]) {
-            pt.lat = Number((pt.lat + dLat).toFixed(6));
-            pt.lon = Number((pt.lon + dLon).toFixed(6));
-            pt.ele = null;
-          }
-        }
-        for (const wp of editorWaypoints) {
-          wp.lat = Number((wp.lat + dLat).toFixed(6));
-          wp.lon = Number((wp.lon + dLon).toFixed(6));
-        }
-        renderEditorGeometry();
+        _updateShiftDrag(e.lngLat);
       }
     });
-    editorMap.on("touchend", () => {
-      editorShiftDrag = null;
+    editorMap.on("touchend", (e) => {
+      if (editorMode === "move" && _editorTouchTap && e.lngLat &&
+          Date.now() - _editorTouchTap.at < 500 &&
+          Date.now() >= _editorSuppressMapClickUntil) {
+        _editorSuppressMapClickUntil = Date.now() + 500;
+        _editorMoveModeLineTap(e.lngLat);
+      }
+      _editorTouchTap = null;
+      _endShiftDrag();
       editorFreehandDrawing = false;
       editorLastDrawPx = null;
     });
@@ -7541,6 +8653,8 @@ function ensureEditorMap() {
     }
 
     editorMap.on("moveend", () => {
+      _invalidateEditorSnapCache(); // projected screen coords shifted
+      if (_editorWptEditIdx !== null) _positionEditorWaypointPopover(_editorWptEditIdx);
       const view = document.querySelector("#editor-view-switcher .map-btn.active")?.dataset.view || "";
       updateSatelliteDateBadge(editorMap, "editor-sat-date-badge", view.endsWith("sat"));
     });
@@ -7578,12 +8692,24 @@ window.openGpxEditor = async (trailId) => {
       : data.segments.map(() => "original");
     editorWaypoints = (data.waypoints || []).map((w) => ({ ...w }));
     editorDraftSeg = [];
+    editorSelectedVertex = null;
+    editorUndoStack = [];
+    editorRedoStack = [];
+    editorSelectedSegment = -1;
+    editorSegmentTrims = editorSegments.map(() => ({ start: 0, end: 0 }));
+    editorLastClickLngLat = null;
+    editorSplitArmed = false;
+    editorTrimClickTarget = null;
+    closeEditorWaypointPopover();
 
     document.getElementById("editor-subtitle").textContent =
       `Source: ${data.original_filename} (${data.country} / ${data.state})${data.gpx_date ? ` • 📅 ${data.gpx_date}` : ""} — original file is protected` +
-      (data.downsample_notice ? ` • ⚠ ${data.downsample_notice}` : "");
+      (data.downsample_notice ? ` • ⚠ ${data.downsample_notice}` : "") +
+      ((data.dropped_data_warnings || []).length
+        ? ` • ⚠ ${data.dropped_data_warnings.join("; ")}` : "");
     document.getElementById("editor-new-name").value = `${data.name} (Edited)`;
-    syncEditorTrimSliders();
+    syncEditorTrimSliders({ reset: true });
+    _updateEditorUndoButtons();
     validateEditorNewName();
     _editorCleanSnapshot = _editorSnapshot();
 
@@ -7608,6 +8734,7 @@ window.openGpxEditor = async (trailId) => {
 function _editorSnapshot() {
   return JSON.stringify({
     seg: editorSegments, wpt: editorWaypoints, draft: editorDraftSeg,
+    segTrims: editorSegmentTrims,
     trimStart: document.getElementById("ed-trim-start")?.value,
     trimEnd: document.getElementById("ed-trim-end")?.value,
   });
@@ -7621,8 +8748,36 @@ function closeEditorModal() {
     return;
   }
   document.getElementById("editor-modal").classList.add("hidden");
+  closeEditorWaypointPopover();
   clearEditorMarkers();
   editorDraftSeg = [];
+  editorSplitArmed = false;
+  editorTrimClickTarget = null;
+  editorSpaceHeld = false;
+  editorSelectedVertex = null;
+  _updateEditorUndoButtons();
+}
+
+function _nudgeSelectedEditorVertex(dLonSteps, dLatSteps, coarse) {
+  _validateEditorSelection();
+  if (!editorSelectedVertex) return false;
+  const { sIdx, pIdx } = editorSelectedVertex;
+  const pt = editorSegments[sIdx][pIdx];
+  const step = coarse ? 0.0001 : 0.00001; // ~11 m coarse, ~1.1 m fine
+  const now = Date.now();
+  const coalesce = _editorLastNudge && _editorLastNudge.sIdx === sIdx &&
+    _editorLastNudge.pIdx === pIdx && now - _editorLastNudge.at < 700;
+  if (!coalesce) _editorPushUndo();
+  _editorLastNudge = { sIdx, pIdx, at: now };
+  pt.lat = Number((pt.lat + dLatSteps * step).toFixed(6));
+  pt.lon = Number((pt.lon + dLonSteps * step).toFixed(6));
+  pt.ele = null; // Re-enrich on save
+  if ((editorSegmentOrigins[sIdx] || "original") === "original") {
+    editorSegmentOrigins[sIdx] = "modified";
+  }
+  renderEditorGeometry();
+  _focusSelectedEditorVertex();
+  return true;
 }
 
 document.getElementById("btn-close-editor-modal").addEventListener("click", closeEditorModal);
@@ -7630,33 +8785,350 @@ document.querySelectorAll("#editor-view-switcher .map-btn").forEach((btn) => {
   btn.addEventListener("click", () => setEditorView(btn.dataset.view));
 });
 document.querySelectorAll(".editor-mode-btn").forEach((btn) => {
+  btn.setAttribute("aria-pressed", String(btn.dataset.mode === editorMode));
   btn.addEventListener("click", () => setEditorMode(btn.dataset.mode));
 });
-document.getElementById("ed-trim-start").addEventListener("input", renderEditorGeometry);
-document.getElementById("ed-trim-end").addEventListener("input", renderEditorGeometry);
+for (const trimId of ["ed-trim-start", "ed-trim-end"]) {
+  document.getElementById(trimId).addEventListener("input", () => renderEditorGeometry({ markers: false }));
+  document.getElementById(trimId).addEventListener("change", () => renderEditorGeometry());
+}
+document.getElementById("ed-wpt-save").addEventListener("click", saveEditorWaypointPopover);
+document.getElementById("ed-wpt-delete").addEventListener("click", deleteEditorWaypointPopover);
+document.getElementById("ed-wpt-close").addEventListener("click", closeEditorWaypointPopover);
+document.getElementById("ed-wpt-popover").addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") { ev.stopPropagation(); closeEditorWaypointPopover(); }
+  else if (ev.key === "Enter") { ev.preventDefault(); saveEditorWaypointPopover(); }
+});
 document.getElementById("editor-new-name").addEventListener("input", validateEditorNewName);
-
-document.getElementById("btn-ed-finish-seg").addEventListener("click", () => {
-  if (editorDraftSeg.length < 2) {
-    toast("Click at least 2 points on the map to create a segment.", "warn");
-    return;
+document.getElementById("btn-ed-undo").addEventListener("click", () => _editorUndo());
+document.getElementById("btn-ed-redo").addEventListener("click", () => _editorRedo());
+document.getElementById("btn-ed-delete-vertex").addEventListener("click", () => {
+  _validateEditorSelection();
+  if (editorSelectedVertex &&
+      _deleteEditorVertex(editorSelectedVertex.sIdx, editorSelectedVertex.pIdx)) {
+    _focusSelectedEditorVertex();
   }
-  editorSegments.push([...editorDraftSeg]);
-  editorSegmentOrigins.push("added");
-  editorDraftSeg = [];
-  syncEditorTrimSliders();
-  setEditorMode("move");
-  toast("New segment added!");
 });
 
+document.addEventListener("keydown", (e) => {
+  const modal = document.getElementById("editor-modal");
+  if (!modal || modal.classList.contains("hidden")) return;
+  const target = e.target;
+  const tag = target && target.tagName ? target.tagName.toLowerCase() : "";
+  if (tag === "input" || tag === "textarea" || tag === "select" ||
+      (target && target.isContentEditable)) {
+    return; // never steal keys from form fields (incl. trim sliders)
+  }
+  const mod = e.ctrlKey || e.metaKey;
+  const key = e.key.toLowerCase();
+  if (mod && key === "z") {
+    e.preventDefault();
+    if (e.shiftKey) _editorRedo(); else _editorUndo();
+    return;
+  }
+  if (mod && key === "y") {
+    e.preventDefault();
+    _editorRedo();
+    return;
+  }
+  if (mod || e.altKey) return;
+  _validateEditorSelection();
+  if (!editorSelectedVertex) return;
+  if (e.key === "Delete" || e.key === "Backspace") {
+    e.preventDefault();
+    if (_deleteEditorVertex(editorSelectedVertex.sIdx, editorSelectedVertex.pIdx)) {
+      _focusSelectedEditorVertex();
+    }
+    return;
+  }
+  const arrows = {
+    ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1],
+  };
+  const delta = arrows[e.key];
+  if (delta) {
+    e.preventDefault();
+    _nudgeSelectedEditorVertex(delta[0], delta[1], e.shiftKey);
+  }
+});
+
+/* ---- Segment ops (selected segment) + trim-to-click + freehand finish ---- */
+function _selectedSegOrWarn() {
+  if (editorSelectedSegment < 0 || editorSelectedSegment >= editorSegments.length) {
+    toast("Select a segment first (click it in Move Points).", "warn");
+    return -1;
+  }
+  _ensureSegmentTrims();
+  return editorSelectedSegment;
+}
+
+function _afterSegmentStructureChange() {
+  syncEditorTrimSliders(true); // keep global trim, clamped to new first/last
+  renderEditorGeometry();
+}
+
+function _deleteSelectedSegment() {
+  const idx = _selectedSegOrWarn();
+  if (idx < 0) return;
+  if (editorSegments.length <= 1) {
+    toast("Cannot delete the only remaining segment.", "warn");
+    return;
+  }
+  _editorPushUndoGuard();
+  editorSegments.splice(idx, 1);
+  editorSegmentOrigins.splice(idx, 1);
+  editorSegmentTrims.splice(idx, 1);
+  editorSelectedSegment = Math.min(idx, editorSegments.length - 1);
+  _afterSegmentStructureChange();
+  toast(`Deleted segment ${idx + 1}`);
+}
+
+function _reverseSelectedSegment() {
+  const idx = _selectedSegOrWarn();
+  if (idx < 0) return;
+  _editorPushUndoGuard();
+  editorSegments[idx] = [...editorSegments[idx]].reverse();
+  const t = editorSegmentTrims[idx];
+  editorSegmentTrims[idx] = { start: t.end, end: t.start }; // trims follow the ends
+  _markSegmentModified(idx);
+  renderEditorGeometry();
+  toast(`Reversed segment ${idx + 1}`);
+}
+
+function _splitSelectedSegmentAt(lngLat) {
+  const idx = _selectedSegOrWarn();
+  if (idx < 0) return;
+  const seg = editorSegments[idx];
+  const at = _nearestPointIndexJs(seg, lngLat.lat, lngLat.lng);
+  const halves = _splitSegmentAtJs(seg, at);
+  if (!halves) {
+    toast("Too close to a segment end to split there.", "warn");
+    renderEditorGeometry();
+    return;
+  }
+  _editorPushUndoGuard();
+  const trim = editorSegmentTrims[idx];
+  editorSegments.splice(idx, 1, halves[0], halves[1]);
+  editorSegmentOrigins.splice(idx, 1, editorSegmentOrigins[idx] || "original", editorSegmentOrigins[idx] || "original");
+  editorSegmentTrims.splice(idx, 1, { start: trim.start, end: 0 }, { start: 0, end: trim.end });
+  _markSegmentModified(idx);
+  _markSegmentModified(idx + 1);
+  editorSelectedSegment = idx;
+  _afterSegmentStructureChange();
+  toast(`Split segment ${idx + 1} at point ${at + 1} (${halves[0].length} + ${halves[1].length} pts)`);
+}
+
+function _mergeSelectedWithNext() {
+  const idx = _selectedSegOrWarn();
+  if (idx < 0) return;
+  if (idx >= editorSegments.length - 1) {
+    toast("No next segment to merge with.", "warn");
+    return;
+  }
+  _editorPushUndoGuard();
+  const bothAdded = editorSegmentOrigins[idx] === "added" && editorSegmentOrigins[idx + 1] === "added";
+  editorSegments.splice(idx, 2, _mergeSegmentsJs(editorSegments[idx], editorSegments[idx + 1]));
+  editorSegmentOrigins.splice(idx, 2, bothAdded ? "added" : "modified");
+  editorSegmentTrims.splice(idx, 2, {
+    start: editorSegmentTrims[idx].start,
+    end: editorSegmentTrims[idx + 1].end,
+  });
+  editorSelectedSegment = idx;
+  _afterSegmentStructureChange();
+  toast(`Merged segments ${idx + 1} and ${idx + 2}`);
+}
+
+function _closeSelectedLoop() {
+  const idx = _selectedSegOrWarn();
+  if (idx < 0) return;
+  const closed = _closeLoopJs(editorSegments[idx]);
+  if (!closed) {
+    toast(editorSegments[idx].length < 3
+      ? "Segment needs at least 3 points to close a loop."
+      : "Segment already ends at its start point.", "warn");
+    return;
+  }
+  _editorPushUndoGuard();
+  editorSegments[idx] = closed;
+  _markSegmentModified(idx);
+  _afterSegmentStructureChange();
+  toast(`Closed loop on segment ${idx + 1}`);
+}
+
+function _moveSelectedSegment(dir) {
+  const idx = _selectedSegOrWarn();
+  if (idx < 0) return;
+  const j = idx + dir;
+  if (j < 0 || j >= editorSegments.length) {
+    toast(dir < 0 ? "Already the first segment." : "Already the last segment.", "warn");
+    return;
+  }
+  _editorPushUndoGuard();
+  for (const arr of [editorSegments, editorSegmentOrigins, editorSegmentTrims]) {
+    [arr[idx], arr[j]] = [arr[j], arr[idx]];
+  }
+  editorSelectedSegment = j;
+  _afterSegmentStructureChange();
+  toast(`Moved segment to position ${j + 1} of ${editorSegments.length}`);
+}
+
+function _applyTrimClick(target, lngLat) {
+  editorTrimClickTarget = null;
+  if (!editorSegments.length) return;
+  _editorPushUndoGuard();
+  if (target === "start") {
+    const seg = editorSegments[0];
+    const at = _nearestPointIndexJs(seg, lngLat.lat, lngLat.lng);
+    const el = document.getElementById("ed-trim-start");
+    el.value = Math.min(at, Number(el.max || 0));
+    toast(`Trim start set to point ${Number(el.value) + 1} of segment 1`);
+  } else {
+    const seg = editorSegments[editorSegments.length - 1];
+    const at = _nearestPointIndexJs(seg, lngLat.lat, lngLat.lng);
+    const el = document.getElementById("ed-trim-end");
+    el.value = Math.min(seg.length - 1 - at, Number(el.max || 0));
+    toast(`Trim end set to point ${seg.length - Number(el.value)} of last segment`);
+  }
+  renderEditorGeometry();
+}
+
+function _finishEditorDraftSeg() {
+  if (editorDraftSeg.length < 2) {
+    toast("Click at least 2 points on the map to create a segment.", "warn");
+    return false;
+  }
+  const tolEl = document.getElementById("ed-simplify-tolerance");
+  const tol = tolEl ? Number(tolEl.value || 0) : 5;
+  const before = editorDraftSeg.length;
+  editorDraftSeg = _dpSimplifyJs(editorDraftSeg, tol);
+  const joined = _finishEditorDraftSegment(); // pushes undo; auto-joins
+  _ensureSegmentTrims();
+  editorSelectedSegment = editorSegments.length - 1;
+  setEditorMode("move");
+  toast(joined ? "Draft joined onto the existing segment!" :
+    `Segment added: simplified ${before} \u2192 ${editorSegments[editorSegments.length-1].length} pts (${tol} m tolerance)`);
+  return true;
+}
+
+document.getElementById("btn-ed-seg-delete").addEventListener("click", _deleteSelectedSegment);
+document.getElementById("btn-ed-seg-reverse").addEventListener("click", _reverseSelectedSegment);
+document.getElementById("btn-ed-seg-merge-next").addEventListener("click", _mergeSelectedWithNext);
+document.getElementById("btn-ed-seg-close-loop").addEventListener("click", _closeSelectedLoop);
+document.getElementById("btn-ed-seg-up").addEventListener("click", () => _moveSelectedSegment(-1));
+document.getElementById("btn-ed-seg-down").addEventListener("click", () => _moveSelectedSegment(1));
+document.getElementById("btn-ed-seg-split").addEventListener("click", () => {
+  if (_selectedSegOrWarn() < 0) return;
+  if (editorLastClickLngLat) {
+    _splitSelectedSegmentAt(editorLastClickLngLat); // nearest point to last click
+  } else {
+    editorSplitArmed = true;
+    _updateSegmentToolbar();
+    toast("Click on the selected segment where it should split.", "ok");
+  }
+});
+for (const [btnId, target] of [["btn-ed-trim-start-click", "start"], ["btn-ed-trim-end-click", "end"]]) {
+  document.getElementById(btnId).addEventListener("click", () => {
+    editorTrimClickTarget = editorTrimClickTarget === target ? null : target;
+    editorSplitArmed = false;
+    _updateSegmentToolbar();
+    if (editorTrimClickTarget) {
+      toast(target === "start"
+        ? "Click a point on the first segment to trim everything before it."
+        : "Click a point on the last segment to trim everything after it.", "ok");
+    }
+  });
+}
+for (const [sliderId, key] of [["ed-seg-trim-start", "start"], ["ed-seg-trim-end", "end"]]) {
+  const el = document.getElementById(sliderId);
+  el.addEventListener("input", () => {
+    const idx = editorSelectedSegment;
+    if (idx < 0 || idx >= editorSegments.length) return;
+    _ensureSegmentTrims();
+    editorSegmentTrims[idx][key] = Number(el.value || 0);
+    renderEditorGeometry({ markers: false }); // line-only while sliding
+  });
+  el.addEventListener("change", () => renderEditorGeometry());
+}
+const _simplifyTolEl = document.getElementById("ed-simplify-tolerance");
+if (_simplifyTolEl) {
+  _simplifyTolEl.addEventListener("input", () => {
+    const out = document.getElementById("ed-simplify-value");
+    if (out) out.textContent = `${_simplifyTolEl.value} m`;
+  });
+}
+
+// Hold-space pan in all modes; Esc cancels a freehand draft (capture phase
+// so it wins over the modal Escape-to-close), Enter finishes it.
+document.addEventListener("keydown", (e) => {
+  const modal = document.getElementById("editor-modal");
+  if (!modal || modal.classList.contains("hidden")) return;
+  const tag = (e.target && e.target.tagName) || "";
+  const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target.isContentEditable;
+  if (e.code === "Space" && !typing && tag !== "BUTTON") {
+    e.preventDefault();
+    if (!e.repeat && !editorSpaceHeld) {
+      editorSpaceHeld = true;
+      _applyEditorDragPan();
+    }
+    return;
+  }
+  if (typing) return;
+  if (e.key === "Escape" && editorMode === "add-seg" && editorDraftSeg.length) {
+    e.preventDefault();
+    e.stopPropagation();
+    editorDraftSeg = [];
+    _updateEditorSnapAndPreview(null);
+    renderEditorGeometry();
+    toast("Draft segment cancelled");
+  } else if (e.key === "Enter" && editorMode === "add-seg" && editorDraftSeg.length >= 2 && tag !== "BUTTON") {
+    e.preventDefault();
+    _finishEditorDraftSeg();
+  }
+}, true);
+document.addEventListener("keyup", (e) => {
+  if (e.code === "Space" && editorSpaceHeld) {
+    editorSpaceHeld = false;
+    _applyEditorDragPan();
+  }
+});
+window.addEventListener("blur", () => {
+  if (editorSpaceHeld) {
+    editorSpaceHeld = false;
+    _applyEditorDragPan();
+  }
+});
+document.getElementById("editor-new-name").addEventListener("input", validateEditorNewName);
+
+document.getElementById("btn-ed-finish-seg").addEventListener("click", _finishEditorDraftSeg);
+
 document.getElementById("btn-ed-undo-pt").addEventListener("click", () => {
+  if (!editorDraftSeg.length) return;
+  _editorPushUndo();
   editorDraftSeg.pop();
   renderEditorGeometry();
 });
 
 document.getElementById("btn-ed-reverse").addEventListener("click", () => {
+  if (!editorSegments.length) return;
+  _editorPushUndo();
+  const trimStart = document.getElementById("ed-trim-start").value;
+  const trimEnd = document.getElementById("ed-trim-end").value;
+  if (editorSelectedVertex) {
+    const segLen = editorSegments[editorSelectedVertex.sIdx]?.length || 0;
+    editorSelectedVertex = {
+      sIdx: editorSegments.length - 1 - editorSelectedVertex.sIdx,
+      pIdx: Math.max(0, segLen - 1 - editorSelectedVertex.pIdx),
+    };
+  }
   editorSegments = editorSegments.reverse().map((seg) => seg.reverse());
   editorSegmentOrigins = editorSegmentOrigins.reverse().map((o) => (o === "original" ? "modified" : o));
+  _restampReversedTimesJs(editorSegments);
+  // Trimmed-off start is now at the end (and vice versa): swap, then clamp.
+  document.getElementById("ed-trim-start").value = trimEnd;
+  document.getElementById("ed-trim-end").value = trimStart;
+  syncEditorTrimSliders();
+  _ensureSegmentTrims();
+  editorSegmentTrims = editorSegmentTrims.reverse().map((t) => ({ start: t.end, end: t.start }));
+  if (editorSelectedSegment >= 0) editorSelectedSegment = editorSegments.length - 1 - editorSelectedSegment;
   renderEditorGeometry();
   toast("Reversed trail direction");
 });
@@ -7664,11 +9136,13 @@ document.getElementById("btn-ed-reverse").addEventListener("click", () => {
 document.getElementById("btn-ed-outback").addEventListener("click", () => {
   const active = getTrimmedEditorSegments();
   if (!active.length) return;
-  const flat = active.flat();
-  const back = [...flat].reverse().slice(1).map((p) => ({ ...p }));
-  editorSegments = [[...flat.map((p) => ({ ...p })), ...back]];
+  _editorPushUndo();
+  editorSegments = [_buildOutAndBackSegmentJs(active.flat())];
   editorSegmentOrigins = ["modified"];
-  syncEditorTrimSliders();
+  editorSelectedVertex = null;
+  syncEditorTrimSliders({ reset: true }); // trim was baked into `active`
+  editorSegmentTrims = [{ start: 0, end: 0 }];
+  editorSelectedSegment = 0;
   renderEditorGeometry();
   toast("Converted to Out & Back!");
 });
@@ -7678,8 +9152,13 @@ document.getElementById("btn-ed-del-seg").addEventListener("click", () => {
     toast("Cannot delete the only remaining segment.", "warn");
     return;
   }
+  _editorPushUndo();
   editorSegments.pop();
   editorSegmentOrigins.pop();
+  _validateEditorSelection();
+  _ensureSegmentTrims();
+  editorSegmentTrims.pop();
+  if (editorSelectedSegment >= editorSegments.length) editorSelectedSegment = editorSegments.length - 1;
   syncEditorTrimSliders();
   renderEditorGeometry();
   toast("Removed last segment");
@@ -7688,13 +9167,18 @@ document.getElementById("btn-ed-del-seg").addEventListener("click", () => {
 document.getElementById("btn-ed-reset").addEventListener("click", () => {
   if (!editorOriginal) return;
   if (_editorIsDirty() && !confirm("Reset all edits back to the original trail?")) return;
+  _editorPushUndo();
   editorSegments = editorOriginal.segments.map((seg) => seg.map((p) => ({ ...p })));
   editorSegmentOrigins = (editorOriginal.segment_origins && editorOriginal.segment_origins.length === editorOriginal.segments.length)
     ? [...editorOriginal.segment_origins]
     : editorOriginal.segments.map(() => "original");
   editorWaypoints = (editorOriginal.waypoints || []).map((w) => ({ ...w }));
   editorDraftSeg = [];
-  syncEditorTrimSliders();
+  editorSelectedVertex = null;
+  editorSelectedSegment = -1;
+  editorSegmentTrims = editorSegments.map(() => ({ start: 0, end: 0 }));
+  syncEditorTrimSliders({ reset: true });
+  closeEditorWaypointPopover();
   _editorCleanSnapshot = _editorSnapshot();
   renderEditorGeometry();
   toast("Reset edits to original");
@@ -7702,15 +9186,32 @@ document.getElementById("btn-ed-reset").addEventListener("click", () => {
 
 document.getElementById("btn-ed-save").addEventListener("click", async () => {
   if (!editorOriginal) return;
-  if (editorDraftSeg.length >= 2) {
-    editorSegments.push([...editorDraftSeg]);
-    editorSegmentOrigins.push("added");
-    editorDraftSeg = [];
-  }
   const newName = document.getElementById("editor-new-name").value.trim();
+  if (editorDraftSeg.length === 1) {
+    if (!confirm("The unfinished draft segment has only 1 point and cannot " +
+        "be saved as a segment. Save without it?")) {
+      return; // cancel save, draft kept
+    }
+    _editorPushUndo();
+    editorDraftSeg = [];
+    renderEditorGeometry();
+  } else if (editorDraftSeg.length >= 2) {
+    if (confirm("You have an unfinished draft segment. Include it in the saved trail?")) {
+      const tolEl = document.getElementById("ed-simplify-tolerance");
+      editorDraftSeg = _dpSimplifyJs(editorDraftSeg, tolEl ? Number(tolEl.value || 0) : 5);
+      _finishEditorDraftSegment(); // pushes undo; auto-joins on endpoint
+    } else if (confirm("Save without the unfinished draft segment? (Cancel keeps editing.)")) {
+      _editorPushUndo();
+      editorDraftSeg = [];
+      renderEditorGeometry();
+    } else {
+      return; // cancel: nothing mutated
+    }
+  }
   const btn = document.getElementById("btn-ed-save");
   btn.disabled = true;
-  btn.textContent = "Saving & Enriching...";
+  btn.textContent = document.getElementById("ed-enrich-elevation")?.checked
+    ? "Saving & Enriching..." : "Saving...";
   try {
     const res = await api(`/api/trails/${editorOriginal.trail_id}/save-edit`, {
       method: "POST",
@@ -7720,10 +9221,23 @@ document.getElementById("btn-ed-save").addEventListener("click", async () => {
         segments: getTrimmedEditorSegments(),
         segment_origins: getTrimmedOrigins(),
         waypoints: editorWaypoints,
-        enrich_elevation: true,
+        tracks: editorOriginal.tracks || undefined,
+        segment_track_indexes:
+          editorOriginal.segment_track_indexes &&
+          editorOriginal.segment_track_indexes.length === getTrimmedEditorSegments().length
+            ? editorOriginal.segment_track_indexes
+            : undefined,
+        enrich_elevation: document.getElementById("ed-enrich-elevation")?.checked ?? true,
       }),
     });
-    toast(`Saved new GPX: ${res.message}`);
+    const eleMissing = Number(res.elevation_missing || 0);
+    if (eleMissing > 0 || res.warning) {
+      const detail = res.warning ||
+        `${eleMissing} point(s) still missing elevation after enrichment.`;
+      toast(`Saved new GPX: ${res.message} — Warning: ${detail}`, "warn");
+    } else {
+      toast(`Saved new GPX: ${res.message}`);
+    }
     _editorCleanSnapshot = _editorSnapshot();
     closeEditorModal();
     refreshLibrary();

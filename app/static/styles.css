@@ -427,8 +427,8 @@ input:focus, select:focus {
   max-width: 98vw;
   height: 92vh;
   max-height: 98vh;
-  min-width: 680px;
-  min-height: 520px;
+  min-width: min(680px, 94vw);
+  min-height: min(520px, calc(100dvh - 32px));
   resize: both;
   overflow: hidden;
   gap: 8px;
@@ -485,19 +485,58 @@ input:focus, select:focus {
   border-top: 1px solid var(--border);
 }
 
+/* 24px transparent hit area; the visible dot is the centered ::after. */
 .ed-vertex-marker {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  border-radius: 50%;
+  background: transparent;
+  border: none;
+  cursor: grab;
+  /* No position:relative here: MapLibre positions markers absolutely;
+     overriding it stacks handles in flow, offset from their points. */
+  box-sizing: border-box;
+  touch-action: none;
+}
+
+.ed-vertex-marker::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
   width: 11px;
   height: 11px;
+  transform: translate(-50%, -50%);
   border-radius: 50%;
   background: #ffffff;
   border: 2.5px solid #38bdf8;
-  cursor: grab;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+  box-sizing: border-box;
 }
 
-.ed-vertex-marker:hover {
-  transform: scale(1.25);
+.ed-vertex-marker:hover::after {
+  width: 14px;
+  height: 14px;
   border-color: #facc15;
+}
+
+.ed-vertex-marker.selected::after {
+  width: 16px;
+  height: 16px;
+  background: #facc15;
+  border-color: #ffffff;
+  box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.55), 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+
+.ed-vertex-marker:focus-visible {
+  outline: 2px solid #facc15;
+  outline-offset: 1px;
+}
+
+.ed-vertex-marker:active {
+  cursor: grabbing;
 }
 
 .ed-wpt-marker {
@@ -510,6 +549,89 @@ input:focus, select:focus {
   border: 1.5px solid #fff;
   white-space: nowrap;
   cursor: pointer;
+}
+
+/* Editor origin legend: line pattern + text, never color alone. Patterns
+   match the map layers (original solid, modified dashed, added dotted). */
+.editor-origin-legend {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.editor-legend-item {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+}
+.editor-legend-line {
+  display: inline-block;
+  width: 22px;
+  height: 0;
+  border-top: 4px solid #ff6b2b;
+  border-radius: 2px;
+}
+.editor-legend-modified { border-top: 4px dashed #facc15; }
+.editor-legend-added { border-top: 4px dotted #22c55e; }
+
+/* Waypoint inline edit popover (over the editor map). */
+.ed-wpt-popover {
+  position: absolute;
+  z-index: 20;
+  width: 232px;
+  max-width: calc(100% - 16px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+.ed-wpt-popover.hidden { display: none; }
+.ed-wpt-popover input { width: 100%; box-sizing: border-box; }
+.ed-wpt-popover-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+.editor-enrich-label {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  cursor: pointer;
+  padding-bottom: 8px;
+}
+
+/* Editor focus visibility (mode buttons, trim sliders, waypoint markers,
+   popover controls) beyond the global :focus-visible outline. */
+.editor-mode-btn:focus-visible,
+.editor-trim-row input[type="range"]:focus-visible,
+.ed-wpt-marker:focus-visible,
+.ed-wpt-popover button:focus-visible,
+.ed-wpt-popover input:focus-visible,
+.editor-enrich-label input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.ed-wpt-marker:focus-visible { outline-color: #f59e0b; }
+
+/* Editor modal on narrow/short screens: no fixed 680px floor. */
+@media (max-width: 720px) {
+  .modal-card-editor {
+    width: calc(100vw - 16px);
+    min-width: 0;
+    height: calc(100dvh - 16px);
+    min-height: 0;
+    resize: none;
+  }
+  .editor-map { min-height: 220px; }
+  .editor-trim-row { gap: 8px; }
+  .editor-trim-row input[type="range"] { width: 90px; }
+  #editor-live-stats { margin-left: 0 !important; flex-basis: 100%; }
+  .ed-wpt-popover { width: min(232px, calc(100% - 16px)); }
 }
 
 /* PURPLE THEME FOR DEVICE TRAILS */

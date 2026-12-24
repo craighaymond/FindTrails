@@ -863,8 +863,16 @@
           <button class="btn btn-sm editor-mode-btn" data-mode="waypoint" type="button" title="Click map to drop a named GPX waypoint">📍 Add Waypoint</button>
         </div>
         <div class="editor-tool-group">
+          <button class="btn btn-sm" id="btn-ed-undo" type="button" disabled title="Undo last edit (Ctrl+Z)">↶ Undo</button>
+          <button class="btn btn-sm" id="btn-ed-redo" type="button" disabled title="Redo edit (Ctrl+Shift+Z / Ctrl+Y)">↷ Redo</button>
+          <button class="btn btn-sm" id="btn-ed-delete-vertex" type="button" disabled title="Delete selected vertex (Delete / Backspace)">🗑 Delete Vertex</button>
           <button class="btn btn-sm" id="btn-ed-finish-seg" type="button" style="display:none;">✓ Finish Seg</button>
           <button class="btn btn-sm" id="btn-ed-undo-pt" type="button" style="display:none;">↶ Undo Pt</button>
+          <span id="ed-simplify-wrap" class="small muted" style="display:none;align-items:center;gap:6px;" title="Douglas-Peucker tolerance applied to the drawn segment on Finish (0 = keep every point)">
+            <label for="ed-simplify-tolerance">Simplify</label>
+            <input type="range" id="ed-simplify-tolerance" min="0" max="50" step="1" value="5" />
+            <span id="ed-simplify-value">5 m</span>
+          </span>
           <button class="btn btn-sm" id="btn-ed-reverse" type="button" title="Flip trail direction">⇄ Reverse</button>
           <button class="btn btn-sm" id="btn-ed-outback" type="button" title="Mirror route back to trailhead">↺ Out &amp; Back</button>
           <button class="btn btn-sm" id="btn-ed-del-seg" type="button" title="Remove last segment">🗑 Del Last Seg</button>
@@ -872,19 +880,55 @@
         </div>
       </div>
 
+      <div class="editor-toolbar" id="editor-segment-ops">
+        <span class="small muted" id="ed-selected-seg-label">No segment selected (click one in Move Points)</span>
+        <div class="editor-tool-group">
+          <button class="btn btn-sm" id="btn-ed-seg-delete" type="button" disabled title="Delete the selected segment">🗑 Delete Seg</button>
+          <button class="btn btn-sm" id="btn-ed-seg-reverse" type="button" disabled title="Reverse only the selected segment">⇄ Reverse Seg</button>
+          <button class="btn btn-sm" id="btn-ed-seg-split" type="button" disabled title="Split the selected segment at the nearest point to your last map click (click the segment first, or click Split then click the split point)">✂ Split Seg</button>
+          <button class="btn btn-sm" id="btn-ed-seg-merge-next" type="button" disabled title="Merge the selected segment with the next one">⛓ Merge w/ Next</button>
+          <button class="btn btn-sm" id="btn-ed-seg-close-loop" type="button" disabled title="Append the segment start point to its end, closing the loop">◯ Close Loop</button>
+          <button class="btn btn-sm" id="btn-ed-seg-up" type="button" disabled title="Move the selected segment earlier in the order">↑ Seg Up</button>
+          <button class="btn btn-sm" id="btn-ed-seg-down" type="button" disabled title="Move the selected segment later in the order">↓ Seg Down</button>
+        </div>
+        <div class="editor-tool-group">
+          <label class="small muted"><span id="ed-seg-trim-label">Seg trim:</span>
+            start <input type="range" id="ed-seg-trim-start" min="0" max="0" value="0" disabled title="Points trimmed from the start of the selected segment" />
+            end <input type="range" id="ed-seg-trim-end" min="0" max="0" value="0" disabled title="Points trimmed from the end of the selected segment" />
+          </label>
+        </div>
+      </div>
+
       <div class="editor-trim-row">
-        <label class="small muted">Trim Start: <input type="range" id="ed-trim-start" min="0" max="0" value="0" /></label>
-        <label class="small muted">Trim End: <input type="range" id="ed-trim-end" min="0" max="0" value="0" /></label>
-        <span class="small muted" style="display:inline-flex;gap:10px;align-items:center;">
-          <span><i class="legend-dot" style="background:#ff6b2b;"></i>Original</span>
-          <span><i class="legend-dot" style="background:#facc15;"></i>Modified</span>
-          <span><i class="legend-dot" style="background:#22c55e;"></i>Added</span>
+        <label class="small muted">Trim Start: <input type="range" id="ed-trim-start" min="0" max="0" value="0" aria-label="Trim start, points removed from the start of the trail" aria-valuetext="0 points trimmed from start" />
+          <span id="ed-trim-start-readout">nothing removed</span></label>
+        <button class="btn btn-sm" id="btn-ed-trim-start-click" type="button" title="Then click a point on the first segment: everything before it is trimmed">⌖ Trim start to click</button>
+        <label class="small muted">Trim End: <input type="range" id="ed-trim-end" min="0" max="0" value="0" aria-label="Trim end, points removed from the end of the trail" aria-valuetext="0 points trimmed from end" />
+          <span id="ed-trim-end-readout">nothing removed</span></label>
+        <button class="btn btn-sm" id="btn-ed-trim-end-click" type="button" title="Then click a point on the last segment: everything after it is trimmed">⌖ Trim end to click</button>
+        <span class="small muted editor-origin-legend" aria-label="Segment origin legend">
+          <span class="editor-legend-item"><i class="editor-legend-line editor-legend-original" aria-hidden="true"></i>Original (solid line)</span>
+          <span class="editor-legend-item"><i class="editor-legend-line editor-legend-modified" aria-hidden="true"></i>Modified (dashed line)</span>
+          <span class="editor-legend-item"><i class="editor-legend-line editor-legend-added" aria-hidden="true"></i>Added (dotted line)</span>
         </span>
-        <span class="small muted" id="editor-live-stats" style="margin-left:auto;">0 segs • 0 pts • 0 km / 0 mi</span>
+        <span class="small muted" id="editor-live-stats" style="margin-left:auto;" aria-live="polite" aria-atomic="true">0 segs • 0 pts • 0 km / 0 mi</span>
       </div>
 
       <div style="position:relative;flex:1;display:flex;min-height:360px;">
         <div id="editor-map" class="editor-map"></div>
+        <div id="ed-wpt-popover" class="ed-wpt-popover hidden" role="group" aria-label="Edit waypoint">
+          <label class="small muted" for="ed-wpt-name">Waypoint name</label>
+          <input type="text" id="ed-wpt-name" placeholder="e.g. Trailhead, Water, Summit" />
+          <label class="small muted" for="ed-wpt-ele">Elevation (m, optional)</label>
+          <input type="number" id="ed-wpt-ele" step="0.1" placeholder="—" />
+          <label class="small muted" for="ed-wpt-desc">Description (optional)</label>
+          <input type="text" id="ed-wpt-desc" placeholder="Notes about this waypoint" />
+          <div class="ed-wpt-popover-actions">
+            <button class="btn btn-sm btn-primary" id="ed-wpt-save" type="button">Save</button>
+            <button class="btn btn-sm" id="ed-wpt-delete" type="button">Delete</button>
+            <button class="btn btn-sm btn-ghost" id="ed-wpt-close" type="button">Close</button>
+          </div>
+        </div>
         <div class="sat-date-badge hidden" id="editor-sat-date-badge"></div>
       </div>
 
@@ -896,6 +940,9 @@
             Cannot use the same filename as the original downloaded trail.
           </div>
         </div>
+        <label class="small muted editor-enrich-label" for="ed-enrich-elevation">
+          <input type="checkbox" id="ed-enrich-elevation" checked /> Enrich elevation on save
+        </label>
         <button class="btn btn-primary" id="btn-ed-save" type="button">💾 Save as New GPX</button>
       </div>
     </div>
