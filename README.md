@@ -13,7 +13,7 @@
 - **Search Open Trail Sources:** Search OpenStreetMap, USGS, USFS, NPS, BLM, RideWithGPS, and Waymarked Trails from one search bar.
 - **Explore:** Zoom into any region on a 3D globe or Topo/Satellite map to discover public trails, filter by trail type and difficulty (● Green/Easy, ■ Blue/Moderate, ◆ Black/Hard, ◆◆ Double Black, plus Unknown for untagged trails — also in Trail Search), and cache areas locally. A 🌐 button on trail rows, popups, previews, and elevation drawers opens a Google search for that trail in a new tab.
 - **Interactive 2D/3D Maps & Overlays:** Switch between Topo and Satellite terrain, toggle live weather radar, U.S. Public Lands boundaries, campsites & water sources, view elevation profiles, get driving directions, and take map snapshots.
-- **Auto-Organized Library:** Trails are automatically filed into `trails/<Country>/<State>/`, deduplicated, and enriched with elevation data.
+- **Auto-Organized Library:** Trails are automatically filed into `trails/<Country>/<State>/`, deduplicated, and enriched with elevation data. Difficulty and activity type from Explore/Trail Search are kept when a trail is saved and shown in My Trails (rows, map popup, elevation drawer); trails imported from files or a device have no difficulty source and stay blank.
 - **Non-Destructive GPX Editor:** Edit routes, draw segments, trim, reverse, or add waypoints—always saved as a new copy so your original file stays untouched.
 - **Multi-Format & Garmin Sync:** Import/export `.gpx`, `.kml`, `.kmz`, `.geojson`, `.fit`, and `.tcx`, send routes straight to a USB Garmin watch, or auto-import GPX downloads from your browser.
 
