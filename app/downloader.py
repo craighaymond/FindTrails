@@ -231,6 +231,16 @@ class PoliteDownloadManager:
                         next_item.status = "cancelled"
                         next_item.message = "Cancelled by user"
                         continue
+                    # Difficulty/activities live on the discovered-cache
+                    # row; pass them through so My Trails keeps them.
+                    from app.database import get_discovered_trail_by_key
+
+                    try:
+                        cached_meta = get_discovered_trail_by_key(
+                            f"{next_item.source}::{next_item.source_id}"
+                        ) or {}
+                    except Exception:
+                        cached_meta = {}  # metadata is a bonus, never block the save
                     result = await asyncio.to_thread(
                         ingest_gpx_bytes,
                         gpx_bytes,
@@ -241,6 +251,8 @@ class PoliteDownloadManager:
                         next_item.name,
                         False,
                         settings,
+                        cached_meta.get("difficulty") or "",
+                        cached_meta.get("activities") or [],
                     )
                     next_item.status = result.status
                     next_item.message = result.message
