@@ -249,3 +249,15 @@ def test_globe_absent_from_no_list_surfaces():
         chunk = HTML[start : nxt if nxt != -1 else start + 4000]
         assert "globe" not in chunk, modal
     assert "onclick=" not in JS and "onclick=" not in HTML
+
+
+def test_progressive_import_refresh():
+    # Bulk imports show trails in My Trails as they land: list-only
+    # refresh coalesced to <=1 per 800 ms, wired into every bulk loop,
+    # with the final full refresh (geometry) unchanged.
+    assert "function refreshLibraryProgressive()" in JS
+    assert "800 - (now - _progressiveRefreshLast)" in JS
+    assert JS.count("refreshLibrary({ listOnly: true })") == 2
+    assert "if (!opts.listOnly && _libraryGeoNeedsFetch(fingerprint))" in JS
+    # file import, device full-sync, device import, Strava import
+    assert JS.count("refreshLibraryProgressive(); }") == 4
