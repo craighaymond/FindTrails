@@ -1387,6 +1387,35 @@ function reviewsUrlFor(name, stateVal) {
   return `https://www.google.com/search?q=${q}`;
 }
 
+/* Globe button: plain Google search for a trail, new tab. Query is
+   "<name>" <state/region> trail (name+state disambiguates same-named
+   trails); without a region it falls back to "<name>" trail. */
+function googleSearchUrlFor(name, regionVal) {
+  const cleanName = String(name || "").trim().replace(/"/g, "");
+  const region = String(regionVal || "").trim();
+  const query = region ? `"${cleanName}" ${region} trail` : `"${cleanName}" trail`;
+  return `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+}
+
+function globeButtonHtml(name, regionVal, extraClass = "") {
+  const label = `Search Google for ${String(name || "this trail")}`;
+  return `<a class="btn btn-sm btn-ghost icon-btn globe-btn ${extraClass}" href="${escapeHtml(googleSearchUrlFor(name, regionVal))}" target="_blank" rel="noopener" title="Search Google for this trail" aria-label="${escapeHtml(label)}" style="text-decoration:none;" data-action="stop">🌐</a>`;
+}
+
+/* For static placeholders beside modal/drawer titles. */
+function setGlobeLink(el, name, regionVal) {
+  if (!el) return;
+  if (!String(name || "").trim()) {
+    el.classList.add("hidden");
+    el.removeAttribute("href");
+    return;
+  }
+  el.href = googleSearchUrlFor(name, regionVal);
+  el.title = "Search Google for this trail";
+  el.setAttribute("aria-label", `Search Google for ${String(name)}`);
+  el.classList.remove("hidden");
+}
+
 const STEERING_WHEEL_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.2"/><path d="M12 14.2V21"/><path d="M9.9 11.2L3.5 9.2"/><path d="M14.1 11.2L20.5 9.2"/></svg>`;
 
 const DOWNLOAD_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
@@ -1430,6 +1459,7 @@ function showTrailPopup(props, lngLat) {
       <button class="btn btn-sm" data-action="open-editor" data-id="${Number(props.id)}">✏ Edit GPX</button>
       <a class="btn btn-sm" href="${drivingDirectionsUrl(dirLat, dirLon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
       <a class="btn btn-sm" href="${reviewsUrlFor(props.name, props.state)}" target="_blank" rel="noopener" style="text-decoration:none;">Reviews ↗</a>
+      ${globeButtonHtml(props.name, props.state)}
       <button class="btn btn-sm" data-action="reveal" data-id="${Number(props.id)}">Folder</button>
       <button class="btn btn-sm btn-danger" data-action="delete-trail" data-id="${Number(props.id)}">Delete</button>
     </div>
@@ -1929,13 +1959,97 @@ function _matchesTrailTypeBlob(chip, blob) {
 const TRI_STATE_ACTIVITY_CHIPS = new Set(["hiking", "bike", "horse", "ohv", "ski", "dogs"]);
 
 function _createChipFilterState() {
-  return { include: new Set(), exclude: new Set(), mode: "all" };
+  return {
+    include: new Set(),
+    exclude: new Set(),
+    mode: "all",
+    diffTiers: new Set(), // subset of green/blue/black/double; empty = any tagged tier
+    diffUnknown: true, // untagged trails stay visible unless explicitly turned off
+  };
+}
+
+/* ---- Difficulty tiers -------------------------------------------------
+   Source labels normalized to 4 tiers: green / blue / black / double.
+   Federal NPS/USFS "Class 1-5" is development level, NOT difficulty, so
+   it maps to "unknown" (label still displayed, neutral badge). */
+const DIFFICULTY_TIERS = ["green", "blue", "black", "double"];
+
+function difficultyTier(diff) {
+  const d = String(diff || "").trim().toLowerCase();
+  if (!d) return "unknown";
+  if (/^(class|tc)\s*[1-5]\b/.test(d)) return "unknown"; // federal development class
+  if (/primitive|minimally developed|moderately developed|fully developed/.test(d)) return "unknown";
+  if (/double black|expert|freeride|extreme|very hard|difficult alpine|\bs[456]\b|s4\+/.test(d)) return "double";
+  if (/blue[-\s]black|\bs2\b/.test(d)) return "blue"; // MTB S2 before generic "black"
+  if (/black|hard|demanding|alpine|advanced|difficult|\bs3\b/.test(d)) return "black";
+  if (/blue|intermediate|moderate|mountain|\bs1\b/.test(d)) return "blue";
+  if (/green|easy|novice|beginner|\bs0\b|hiking/.test(d)) return "green";
+  return "unknown";
+}
+
+/* Semantics: no tier selected = all tagged tiers pass; untagged pass iff
+   diffUnknown is on. So tiers+Unknown = tiers plus untagged, tiers only =
+   tagged matching, Unknown off + no tiers = tagged of any tier. */
+function _matchesDifficulty(filterState, diff) {
+  const tier = difficultyTier(diff);
+  if (tier === "unknown") return filterState.diffUnknown !== false;
+  const tiers = filterState.diffTiers;
+  return !tiers || tiers.size === 0 || tiers.has(tier);
+}
+
+function _difficultyCounts(difficulties) {
+  const counts = { green: 0, blue: 0, black: 0, double: 0, unknown: 0 };
+  for (const diff of difficulties) counts[difficultyTier(diff)] += 1;
+  return counts;
+}
+
+function _updateDifficultyCounts(containerSelector, difficulties) {
+  const counts = _difficultyCounts(difficulties);
+  document.querySelectorAll(`${containerSelector} [data-diff-count]`).forEach((el) => {
+    el.textContent = `(${counts[el.dataset.diffCount] || 0})`;
+  });
+  return counts;
+}
+
+function _wireDifficultyChipBar(containerSelector, filterState, onChange) {
+  const buttons = document.querySelectorAll(`${containerSelector} .filter-chip`);
+  const syncVisuals = () => {
+    buttons.forEach((b) => {
+      const tier = b.dataset.diffTier;
+      const on = tier === "unknown" ? filterState.diffUnknown !== false : filterState.diffTiers.has(tier);
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+  };
+  buttons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tier = btn.dataset.diffTier;
+      if (tier === "unknown") {
+        filterState.diffUnknown = filterState.diffUnknown === false;
+      } else if (filterState.diffTiers.has(tier)) {
+        filterState.diffTiers.delete(tier);
+      } else {
+        filterState.diffTiers.add(tier);
+      }
+      syncVisuals();
+      if (typeof filterState._syncVisuals === "function") filterState._syncVisuals();
+      onChange();
+      scheduleSaveUiState();
+    });
+  });
+  filterState._syncDiffVisuals = syncVisuals;
+  syncVisuals();
 }
 
 function _wireTriStateChipBar(containerSelector, filterState, onChange) {
   const buttons = document.querySelectorAll(`${containerSelector} .filter-chip`);
   const syncVisuals = () => {
-    const anyFilter = filterState.include.size > 0 || filterState.exclude.size > 0 || filterState.mode !== "all";
+    const anyFilter =
+      filterState.include.size > 0 ||
+      filterState.exclude.size > 0 ||
+      filterState.mode !== "all" ||
+      (filterState.diffTiers && filterState.diffTiers.size > 0) ||
+      filterState.diffUnknown === false;
     buttons.forEach((b) => {
       const c = b.dataset.chip;
       b.classList.remove("active", "excluded");
@@ -1965,6 +2079,9 @@ function _wireTriStateChipBar(containerSelector, filterState, onChange) {
         filterState.include.clear();
         filterState.exclude.clear();
         filterState.mode = "all";
+        if (filterState.diffTiers) filterState.diffTiers.clear();
+        filterState.diffUnknown = true;
+        if (typeof filterState._syncDiffVisuals === "function") filterState._syncDiffVisuals();
       } else if (TRI_STATE_ACTIVITY_CHIPS.has(c)) {
         if (filterState.include.has(c)) {
           filterState.include.delete(c);
@@ -2087,6 +2204,7 @@ function renderTrailList() {
           <button class="btn btn-sm ${isDevice ? "btn-purple" : ""}" type="button" title="Edit GPX copy (2D/3D Topo & Satellite)" data-action="open-editor" data-id="${Number(t.id)}">✏ Edit</button>
           <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>
           <a class="btn btn-sm btn-ghost" href="${reviewsUrlFor(t.name, t.state)}" target="_blank" rel="noopener" style="text-decoration:none;" data-action="stop">Reviews ↗</a>
+          ${globeButtonHtml(t.name, t.state)}
           <button class="btn btn-sm btn-ghost" type="button" data-action="reveal" data-id="${Number(t.id)}">Folder</button>
           <button class="btn btn-sm btn-ghost btn-danger-ghost" type="button" title="Delete trail from library" data-action="open-delete" data-id="${Number(t.id)}">🗑 Delete</button>
         </div>
@@ -2591,6 +2709,7 @@ function _renderMainElevationContent(trail, prof) {
 async function openMainElevationDrawer(trail) {
   const drawer = document.getElementById("elev-drawer");
   document.getElementById("elev-trail-name").textContent = trail.name;
+  setGlobeLink(document.getElementById("elev-globe"), trail.name, trail.state);
   document.getElementById("elev-stats").textContent = "Loading elevation profile...";
   document.getElementById("elev-chart-container").innerHTML = "";
   drawer.classList.remove("hidden");
@@ -2848,7 +2967,6 @@ function getVisiblePrefetchResults() {
     if (hideDownloaded && item.already_downloaded) return false;
 
     const mi = item.distance_km != null ? Number(item.distance_km) * 0.621371 : null;
-    const diffStr = (item.difficulty || "").toLowerCase();
     const acts = (item.activities || []).map((a) => a.toLowerCase());
     const typeBlob = `${acts.join(" ")} ${item.source || ""} ${item.category || ""} ${item.name || ""}`.toLowerCase();
     const hasKind = (k) =>
@@ -2864,8 +2982,7 @@ function getVisiblePrefetchResults() {
     if (mode === "short" && (mi == null || mi >= 5)) return false;
     if (mode === "medium" && (mi == null || mi < 5 || mi > 10)) return false;
     if (mode === "long" && (mi == null || mi <= 10)) return false;
-    if (mode === "easy" && !(diffStr.includes("easy") || diffStr.includes("mod") || diffStr.includes("class 2") || diffStr.includes("class 3"))) return false;
-    if (mode === "hard" && !(diffStr.includes("hard") || diffStr.includes("alpine") || diffStr.includes("expert") || diffStr.includes("class 1"))) return false;
+    if (!_matchesDifficulty(discoverFilterState, item.difficulty)) return false;
 
     if (!q) return true;
     const hay = [
@@ -2955,6 +3072,7 @@ function renderResultRowHtml(item) {
               ? `<a class="btn btn-sm btn-ghost icon-btn" href="${drivingDirectionsUrl(item.lat, item.lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>`
               : ""
           }
+          ${globeButtonHtml(item.name, item.state || item.region)}
           <button
             type="button"
             class="btn btn-sm btn-primary icon-btn"
@@ -3095,6 +3213,7 @@ function updateSortIndicators() {
 }
 
 function renderPrefetchResults() {
+  _updateDifficultyCounts("#discover-diff-chips", state.prefetchResults.map((i) => i.difficulty));
   const _focusKey = _captureFocusKey(document.getElementById("results-tbody"));
   updateSortIndicators();
   renderSourceChips();
@@ -3119,6 +3238,8 @@ function renderPrefetchResults() {
     tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">${
       total ? "No pre-fetched trails match your current filter." : "No trails found for that search."
     }</td></tr>`;
+    syncDiscoverMap(visible);
+    _restoreFocusKey(tbody, _focusKey);
     return;
   }
 
@@ -3222,6 +3343,7 @@ function renderPrefetchResults() {
 }
 
 _wireTriStateChipBar("#discover-chips", discoverFilterState, renderPrefetchResults);
+_wireDifficultyChipBar("#discover-diff-chips", discoverFilterState, renderPrefetchResults);
 
 /* ==================== DISCOVER SPLIT-SCREEN RESULTS MAP ==================== */
 let discoverMap = null;
@@ -4128,6 +4250,7 @@ function getVisibleExploreFeatures() {
     if (mode === "loop" && String(p.route_type || "").toLowerCase() !== "loop") return false;
     if (mode === "short" && mi >= 5) return false;
     if (mode === "long" && mi < 5) return false;
+    if (!_matchesDifficulty(exploreFilterState, p.difficulty)) return false;
     return true;
   });
 }
@@ -4346,6 +4469,7 @@ function scheduleRenderExploreLayer() {
 
 function renderExploreLayer() {
   _exploreRenderCount++;
+  _updateDifficultyCounts("#explore-diff-chips", exploreFeatures.map((f) => f.properties.difficulty));
   if (!exploreMap || !exploreMapLoaded) return;
   const visible = getVisibleExploreFeatures();
   const hasFocus = !!exploreFocusedKey && visible.some((f) => f.properties.cache_key === exploreFocusedKey);
@@ -4404,27 +4528,29 @@ window.toggleExploreCheck = (key) => {
 function difficultyBadgeHtml(diff) {
   const raw = String(diff || "").trim();
   if (!raw) return "";
-  const d = raw.toLowerCase();
+  // Federal Class 1-5 (development level) and unrecognized labels render
+  // neutral with no difficulty symbol; known tiers get symbol + color.
+  const tier = difficultyTier(raw);
   let sym = "";
   let bg = "rgba(148,163,184,0.16)";
   let fg = "#cbd5e1";
   let bd = "rgba(148,163,184,0.35)";
-  if (d.includes("double black") || d.includes("expert") || d.includes("alpine") || d.includes("class 1")) {
+  if (tier === "double") {
     sym = "◆◆ ";
     bg = "rgba(15,23,42,0.9)";
     fg = "#f8fafc";
     bd = "#94a3b8";
-  } else if (d.includes("black") || d.includes("hard") || d.includes("demanding") || d.includes("class 2")) {
+  } else if (tier === "black") {
     sym = "◆ ";
     bg = "rgba(15,23,42,0.85)";
     fg = "#e2e8f0";
     bd = "#64748b";
-  } else if (d.includes("blue") || d.includes("intermediate") || d.includes("moderate") || d.includes("class 3")) {
+  } else if (tier === "blue") {
     sym = "■ ";
     bg = "rgba(59,130,246,0.18)";
     fg = "#60a5fa";
     bd = "rgba(59,130,246,0.5)";
-  } else if (d.includes("green") || d.includes("easy") || d.includes("novice") || d.includes("class 4") || d.includes("class 5")) {
+  } else if (tier === "green") {
     sym = "● ";
     bg = "rgba(34,197,94,0.16)";
     fg = "#4ade80";
@@ -4467,6 +4593,7 @@ function renderExploreSidebarList(decorated) {
           <div class="explore-row-bottom">
             <span>${fmtDist(p.distance_km)} • ${escapeHtml(p.route_type || "")}${tag}${difficultyBadgeHtml(p.difficulty)}</span>
             <span class="explore-row-btns" data-action="stop">
+              ${globeButtonHtml(p.name, p.state)}
               <button class="btn btn-sm btn-ghost" type="button" title="Preview elevation" data-action="preview-explore" data-key="${safeKey}">🗺</button>
               ${
                 p.already_downloaded
@@ -4548,6 +4675,7 @@ async function openExploreElevationDrawer(feature) {
   if (!drawer || !nameEl || !statsEl || !chartEl) return;
 
   nameEl.textContent = p.name || "Trail Elevation Profile";
+  setGlobeLink(document.getElementById("explore-elev-globe"), p.name, p.state);
   drawer.classList.remove("hidden");
 
   const cached = exploreProfileCache.get(key);
@@ -5711,6 +5839,7 @@ function ensureExploreMap() {
             }
             <button class="btn btn-sm" data-action="preview-explore" data-key="${escapeHtml(key)}">🗺 Elev</button>
             <a class="btn btn-sm" href="${drivingDirectionsUrl(p.start_lat, p.start_lon)}" target="_blank" rel="noopener" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
+            ${globeButtonHtml(p.name, p.state)}
           </div>
         `
         )
@@ -5928,6 +6057,7 @@ document.getElementById("explore-hide-saved").addEventListener("change", () => {
 })();
 
 _wireTriStateChipBar("#explore-chips", exploreFilterState, renderExploreLayer);
+_wireDifficultyChipBar("#explore-diff-chips", exploreFilterState, renderExploreLayer);
 
 document.querySelectorAll("#explore-basemap-switcher .map-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -6405,6 +6535,7 @@ window.previewSearchResult = async (key) => {
   pendingPreviewData = null;
 
   document.getElementById("preview-title").textContent = item.name;
+  setGlobeLink(document.getElementById("preview-globe"), item.name, item.state || item.region);
   document.getElementById("preview-meta").textContent = "Loading route geometry & elevation profile...";
   document.getElementById("btn-preview-download").disabled = true;
   document.getElementById("btn-preview-explore").disabled = true;
@@ -6521,7 +6652,7 @@ let ideasExpandedGroups = new Set();
 function renderIdeaCardHtml(it) {
   const cands = (it.candidates || []).map(
     (c) =>
-      `<button type="button" class="idea-gpx-btn" data-action="find-gpx-idea" data-name="${escapeHtml(c)}">🔍 Find GPX: ${escapeHtml(c)}</button>`
+      `<span class="idea-candidate">${globeButtonHtml(c, "")}<button type="button" class="idea-gpx-btn" data-action="find-gpx-idea" data-name="${escapeHtml(c)}">🔍 Find GPX: ${escapeHtml(c)}</button></span>`
   );
   return `
     <div class="idea-card">
@@ -9191,6 +9322,8 @@ function _serializeChipState(fs) {
     include: [...(fs?.include || [])],
     exclude: [...(fs?.exclude || [])],
     mode: fs?.mode || "all",
+    diffTiers: [...(fs?.diffTiers || [])],
+    diffUnknown: fs?.diffUnknown !== false,
   };
 }
 
@@ -9201,7 +9334,20 @@ function _restoreChipState(fs, saved) {
   for (const c of saved.include || []) fs.include.add(c);
   for (const c of saved.exclude || []) fs.exclude.add(c);
   fs.mode = typeof saved.mode === "string" ? saved.mode : "all";
+  if (!fs.diffTiers) fs.diffTiers = new Set();
+  fs.diffTiers.clear();
+  for (const t of saved.diffTiers || []) {
+    if (DIFFICULTY_TIERS.includes(t)) fs.diffTiers.add(t);
+  }
+  fs.diffUnknown = saved.diffUnknown !== false;
+  // Legacy Trail Search easy/hard mode chips became difficulty tiers.
+  if (fs.mode === "easy" || fs.mode === "hard") {
+    for (const t of fs.mode === "easy" ? ["green", "blue"] : ["black", "double"]) fs.diffTiers.add(t);
+    fs.diffUnknown = false;
+    fs.mode = "all";
+  }
   if (typeof fs._syncVisuals === "function") fs._syncVisuals();
+  if (typeof fs._syncDiffVisuals === "function") fs._syncDiffVisuals();
 }
 
 function collectUiState() {

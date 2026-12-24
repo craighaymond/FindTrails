@@ -1,0 +1,232 @@
+"""Difficulty filters (Explore + Trail Search) and globe search buttons.
+
+Pure JS helpers exercised via Node extraction; surfaces via source checks.
+All offline.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).parent.parent
+JS = (ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
+HTML = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
+CSS = (ROOT / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+
+
+def _extract(name: str) -> str:
+    start = JS.index(f"function {name}(")
+    depth = 0
+    for i in range(JS.index("{", start), len(JS)):
+        if JS[i] == "{":
+            depth += 1
+        elif JS[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return JS[start : i + 1]
+    raise AssertionError(name)
+
+
+def _node(body: str) -> dict:
+    snippet = "\n".join(
+        _extract(n)
+        for n in (
+            "escapeHtml",
+            "googleSearchUrlFor",
+            "globeButtonHtml",
+            "difficultyTier",
+            "_matchesDifficulty",
+            "_difficultyCounts",
+            "difficultyBadgeHtml",
+            "_serializeChipState",
+            "_restoreChipState",
+        )
+    )
+    probe = "const DIFFICULTY_TIERS = ['green','blue','black','double'];\n" + snippet + body
+    proc = subprocess.run(["node", "-e", probe], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+def test_difficulty_tier_table():
+    out = _node(
+        """
+const labels = [
+  "Green (Easy)", "Blue (Intermediate)", "Black Diamond", "Double Black",
+  "Green (MTB S0)", "Blue (MTB S1)", "Blue-Black (MTB S2)",
+  "Black (MTB S3)", "Double Black (MTB S4+)",
+  "Easy (Hiking)", "Moderate (Mountain)", "Hard (Demanding)",
+  "Hard (Alpine)", "Very Hard (Alpine)", "Expert (Alpine)",
+  "Easy", "Moderate", "Hard", "Advanced", "Intermediate", "Beginner",
+  "Class 1 (Primitive / Minimally Developed)",
+  "Class 3 (Developed)", "Class 5 (Fully Developed)", "TC2 (Moderate)",
+  "", null, "Something Else",
+];
+console.log(JSON.stringify({ tiers: labels.map(difficultyTier) }));
+"""
+    )
+    assert out["tiers"] == [
+        "green", "blue", "black", "double",
+        "green", "blue", "blue", "black", "double",
+        "green", "blue", "black", "black", "double", "double",
+        "green", "blue", "black", "black", "blue", "green",
+        "unknown", "unknown", "unknown", "unknown",
+        "unknown", "unknown", "unknown",
+    ]
+
+
+def test_difficulty_semantics_matrix():
+    out = _node(
+        """
+const mk = (tiers, unknown) => ({ diffTiers: new Set(tiers), diffUnknown: unknown });
+const cases = {
+  none_unknown_on: ["Green (Easy)", "Double Black", ""].map(d => _matchesDifficulty(mk([], true), d)),
+  blue_unknown_on: ["Blue (Intermediate)", "Green (Easy)", ""].map(d => _matchesDifficulty(mk(["blue"], true), d)),
+  blue_only: ["Blue (Intermediate)", "Green (Easy)", ""].map(d => _matchesDifficulty(mk(["blue"], false), d)),
+  tagged_any: ["Green (Easy)", "Double Black", ""].map(d => _matchesDifficulty(mk([], false), d)),
+  federal_is_unknown: [
+    _matchesDifficulty(mk(["green"], true), "Class 5 (Fully Developed)"),
+    _matchesDifficulty(mk(["green"], false), "Class 5 (Fully Developed)"),
+  ],
+};
+console.log(JSON.stringify(cases));
+"""
+    )
+    assert out["none_unknown_on"] == [True, True, True]
+    assert out["blue_unknown_on"] == [True, False, True]
+    assert out["blue_only"] == [True, False, False]
+    assert out["tagged_any"] == [True, True, False]
+    assert out["federal_is_unknown"] == [True, False]
+
+
+def test_difficulty_counts_and_badge():
+    out = _node(
+        """
+console.log(JSON.stringify({
+  counts: _difficultyCounts(["Green (Easy)", "Blue (MTB S1)", "Blue-Black (MTB S2)",
+    "Black Diamond", "", "Class 2 (Moderately Developed)"]),
+  federalBadge: difficultyBadgeHtml("Class 1 (Primitive / Minimally Developed)"),
+  blueBadge: difficultyBadgeHtml("Blue (Intermediate)"),
+  emptyBadge: difficultyBadgeHtml(""),
+}));
+"""
+    )
+    assert out["counts"] == {"green": 1, "blue": 2, "black": 1, "double": 0, "unknown": 2}
+    assert "◆" not in out["federalBadge"] and "●" not in out["federalBadge"]
+    assert "■" in out["blueBadge"]
+    assert out["emptyBadge"] == ""
+
+
+def test_chip_state_persistence_and_legacy_modes():
+    out = _node(
+        """
+const fs = { include: new Set(["ski"]), exclude: new Set(), mode: "all",
+             diffTiers: new Set(["blue"]), diffUnknown: false };
+const saved = _serializeChipState(fs);
+const fs2 = { include: new Set(), exclude: new Set(), mode: "all",
+              diffTiers: new Set(), diffUnknown: true };
+_restoreChipState(fs2, saved);
+const legacy = { include: new Set(), exclude: new Set(), mode: "all",
+                 diffTiers: new Set(), diffUnknown: true };
+_restoreChipState(legacy, { include: [], exclude: [], mode: "hard" });
+const junk = { include: new Set(), exclude: new Set(), mode: "all",
+               diffTiers: new Set(), diffUnknown: true };
+_restoreChipState(junk, { diffTiers: ["blue", "bogus"], diffUnknown: true });
+console.log(JSON.stringify({
+  saved, restored: [...fs2.diffTiers], restoredUnknown: fs2.diffUnknown,
+  legacyTiers: [...legacy.diffTiers].sort(), legacyMode: legacy.mode,
+  legacyUnknown: legacy.diffUnknown, junkTiers: [...junk.diffTiers],
+}));
+"""
+    )
+    assert out["saved"]["diffTiers"] == ["blue"] and out["saved"]["diffUnknown"] is False
+    assert out["restored"] == ["blue"] and out["restoredUnknown"] is False
+    assert out["legacyTiers"] == ["black", "double"]
+    assert out["legacyMode"] == "all" and out["legacyUnknown"] is False
+    assert out["junkTiers"] == ["blue"]
+
+
+def test_globe_query_and_escaping():
+    out = _node(
+        """
+console.log(JSON.stringify({
+  withState: googleSearchUrlFor("Sunset Trail", "Arizona"),
+  noState: googleSearchUrlFor("Sunset Trail", ""),
+  quoted: googleSearchUrlFor('O"Brien <Trail>', "Utah"),
+  btn: globeButtonHtml("O'Brien Trail", "Arizona"),
+}));
+"""
+    )
+    assert out["withState"] == (
+        "https://www.google.com/search?q=%22Sunset%20Trail%22%20Arizona%20trail"
+    )
+    assert out["noState"] == "https://www.google.com/search?q=%22Sunset%20Trail%22%20trail"
+    assert "%3CTrail%3E" in out["quoted"] and '"' not in out["quoted"].split("q=")[1]
+    btn = out["btn"]
+    assert 'target="_blank"' in btn and 'rel="noopener"' in btn
+    assert 'title="Search Google for this trail"' in btn
+    assert 'data-action="stop"' in btn and "🌐" in btn
+    assert "O&#39;Brien" in btn  # apostrophe escaped in aria-label
+
+
+def test_difficulty_chip_rows_both_views():
+    for prefix in ("explore", "discover"):
+        assert f'id="{prefix}-diff-chips"' in HTML
+    for tier in ("green", "blue", "black", "double", "unknown"):
+        assert HTML.count(f'data-diff-tier="{tier}"') == 2
+        assert HTML.count(f'data-diff-count="{tier}"') == 2
+    # Unknown on by default, tiers off, in both rows.
+    assert HTML.count('class="filter-chip active" aria-pressed="true" data-diff-tier="unknown"') == 2
+    # Legacy single-mode easy/hard chips replaced by the tier row.
+    assert 'data-chip="easy"' not in HTML and 'data-chip="hard"' not in HTML
+    assert '_wireDifficultyChipBar("#explore-diff-chips"' in JS
+    assert '_wireDifficultyChipBar("#discover-diff-chips"' in JS
+    assert "_matchesDifficulty(exploreFilterState, p.difficulty)" in JS
+    assert "_matchesDifficulty(discoverFilterState, item.difficulty)" in JS
+    # Selected difficulty chips share the exact trail-type active treatment:
+    # same .filter-chip.active class, no separate selected style.
+    assert ".filter-chip.active {" in CSS
+    assert not re.search(r"diff[^\n]*\.active\s*\{", CSS)
+    assert 'b.classList.toggle("active", on)' in JS
+
+
+def test_globe_surfaces_present():
+    # 1 library row, 2 library popup, 3 explore row, 4 explore popup,
+    # 5 discover row, 8 ideas candidate: globeButtonHtml call sites.
+    for call in (
+        "globeButtonHtml(t.name, t.state)",          # library row
+        "globeButtonHtml(props.name, props.state)",  # library popup
+        "globeButtonHtml(p.name, p.state)",          # explore row + popup
+        "globeButtonHtml(item.name, item.state || item.region)",  # discover row
+        'globeButtonHtml(c, "")',                    # ideas candidate
+    ):
+        assert call in JS, call
+    assert JS.count("globeButtonHtml(p.name, p.state)") == 2
+    # 6 preview modal, 7 elevation drawers: static placeholders + setters.
+    for el in ("preview-globe", "elev-globe", "explore-elev-globe"):
+        assert f'id="{el}"' in HTML
+        assert f'getElementById("{el}")' in JS
+    # Reviews link kept alongside the globe.
+    assert "Reviews ↗" in JS
+
+
+def test_globe_absent_from_no_list_surfaces():
+    # Device/Strava rows, attention, queue, editor/send/delete/snapshot
+    # modals, web-links panel: no globe markup in those renderers/sections.
+    def section(start: str, end: str) -> str:
+        return JS[JS.index(start) : JS.index(end, JS.index(start))]
+
+    assert "globe" not in section("function renderDeviceTrailsList", "function renderStravaKindFilters")
+    assert "globe" not in section("function renderStravaList", "function renderAttentionModal")
+    assert "globe" not in section("function renderAttentionModal", "function renderQueueStatus") \
+        if "function renderQueueStatus" in JS[JS.index("function renderAttentionModal"):] else True
+    assert "globe" not in section("function renderWebLinksPanel", "window.importDirectWebUrl")
+    for modal in ("send-modal", "editor-modal", "delete-trail-modal", "snapshot-modal"):
+        start = HTML.index(f'id="{modal}"')
+        nxt = HTML.find('class="modal-backdrop', start + 10)
+        chunk = HTML[start : nxt if nxt != -1 else start + 4000]
+        assert "globe" not in chunk, modal
+    assert "onclick=" not in JS and "onclick=" not in HTML
