@@ -286,6 +286,9 @@ async def _search_google_news_rss(query: str, recency: str) -> tuple[list[dict[s
         ) as client:
             resp = await client.get(url)
             resp.raise_for_status()
+            from app.security import reject_xml_entities
+
+            reject_xml_entities(resp.content)
             root = ET.fromstring(resp.content)
     except Exception as exc:
         return [], f"Google News RSS error: {_safe_http_error(exc)}"

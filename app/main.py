@@ -80,6 +80,8 @@ STATIC_DIR = (BUNDLE_ROOT / "app" / "static") if IS_FROZEN else (Path(__file__).
 async def lifespan(_app: FastAPI):
     init_db()
     settings = load_settings()
+    _set_gzip_enabled(settings.gzip_enabled)
+    _set_tile_cache_settings(settings.tile_cache_enabled, settings.tile_cache_max_mb)
     downloads_watcher.sync_with_settings(settings)
     # Warm up the offline reverse-geocoder KD-Tree in background so first user search is instant
     get_worker_pool().submit(warm_up_geocoder)
@@ -88,17 +90,30 @@ async def lifespan(_app: FastAPI):
     yield
     gpx_health_checker.stop()
     downloads_watcher.stop()
+    await tile_cache.aclose()
     await close_http_clients()
     shutdown_worker_pool()
 
 
 app = FastAPI(title="FindTrails", version="1.0.0", lifespan=lifespan)
 
-# Gzip is OFF by default (localhost bytes are free; compression is CPU).
-# The flag is cached in memory and refreshed on settings save — never a
-# settings-file read per request. LAN users (--host 0.0.0.0) can opt in
-# via Settings; level 1, images/PBFs/streams excluded (app.http_gzip).
+# Gzip & tile-cache settings are cached in memory and refreshed on settings
+# save — never a settings-file read per request.
 _gzip_enabled_cache: bool | None = None
+_tile_cache_settings: tuple[bool, int] | None = None
+
+
+def _get_tile_cache_settings() -> tuple[bool, int]:
+    global _tile_cache_settings
+    if _tile_cache_settings is None:
+        s = load_settings()
+        _tile_cache_settings = (bool(s.tile_cache_enabled), int(s.tile_cache_max_mb))
+    return _tile_cache_settings
+
+
+def _set_tile_cache_settings(enabled: bool, max_mb: int) -> None:
+    global _tile_cache_settings
+    _tile_cache_settings = (bool(enabled), int(max_mb))
 
 
 def _gzip_is_enabled() -> bool:
@@ -747,8 +762,12 @@ def api_trails_geojson(
     if south is not None and north is not None and west is not None and east is not None:
         bbox = (south, north, west, east)
     effective_zoom = zoom
-    if bbox is None and zoom is not None:
-        effective_zoom = min(float(zoom), LIBRARY_GEO_UNSCOPED_MAX_ZOOM)
+    if bbox is None:
+        effective_zoom = (
+            min(float(zoom), LIBRARY_GEO_UNSCOPED_MAX_ZOOM)
+            if zoom is not None
+            else LIBRARY_GEO_UNSCOPED_MAX_ZOOM
+        )
     fingerprint = get_library_summary().get("library_fingerprint", "")
     cache_key = (
         fingerprint, q, country, state, source,
@@ -1516,9 +1535,21 @@ def api_download_trail(
     stem = Path(trail["filename"]).stem
 
     if chosen in ("kml", "geojson"):
+        from urllib.parse import quote
+
         raw = path.read_bytes()
         warnings = export_warnings(raw, chosen)
-        headers = {"Content-Disposition": f'attachment; filename="{stem}.{chosen}"'}
+        out_name = f"{stem}.{chosen}"
+        ascii_fallback = "".join(
+            c if 32 <= ord(c) < 127 and c not in ('"', "\\", "\r", "\n") else "_"
+            for c in out_name
+        ) or f"trail.{chosen}"
+        encoded_utf8 = quote(out_name, safe="")
+        headers = {
+            "Content-Disposition": (
+                f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded_utf8}'
+            )
+        }
         if warnings:
             headers["X-FindTrails-Export-Warnings"] = "; ".join(warnings)
         if chosen == "kml":
@@ -1814,7 +1845,8 @@ def api_device_sync_plan(
     to_push: list[dict[str, Any]] = []
     for lt in local_trails:
         src = str(lt.get("source") or "").lower()
-        if src == "strava_activity":
+        src_id = str(lt.get("source_id") or "").lower()
+        if src == "strava_activity" or (src == "strava" and src_id.startswith("activit")):
             continue
         fp = Path(lt.get("file_path") or "")
         if not fp.exists():
@@ -2460,11 +2492,11 @@ async def api_tile(source: str, z: int, x: int, y: int) -> Response:
     src = TILE_SOURCES.get(source)
     if src is None or not validate_tile_coords(src, z, x, y):
         raise HTTPException(status_code=400, detail="Unknown tile source or coordinates")
-    settings = load_settings()
+    tc_enabled, tc_max_mb = _get_tile_cache_settings()
     status, body, ctype, state = await tile_cache.get_tile(
         source, z, x, y,
-        enabled=settings.tile_cache_enabled,
-        cap_bytes=settings.tile_cache_max_mb * 1024 * 1024,
+        enabled=tc_enabled,
+        cap_bytes=tc_max_mb * 1024 * 1024,
     )
     if status != 200:
         raise HTTPException(status_code=status, detail="Tile unavailable")
@@ -2705,6 +2737,7 @@ def api_put_settings(new_settings: AppSettings) -> dict[str, Any]:
     merged = merge_settings_update(cur, new_settings)
     saved = save_settings(merged)
     _set_gzip_enabled(saved.gzip_enabled)
+    _set_tile_cache_settings(saved.tile_cache_enabled, saved.tile_cache_max_mb)
     downloads_watcher.sync_with_settings(saved)
     return {
         "settings": public_settings(saved),
@@ -2713,6 +2746,7 @@ def api_put_settings(new_settings: AppSettings) -> dict[str, Any]:
 
 
 UI_STATE_FILE = DATA_DIR / "ui_state.json"
+_UI_STATE_LOCK = threading.Lock()
 _GEOCODE_CACHE: BoundedTTLCache = BoundedTTLCache(maxsize=256, ttl_seconds=None)
 
 
@@ -2786,6 +2820,8 @@ def api_get_ui_state() -> dict[str, Any]:
 
 @app.post("/api/ui-state")
 async def api_save_ui_state(request: Request) -> dict[str, Any]:
+    import tempfile
+
     try:
         raw = await request.body()
         if len(raw) > 5 * 1024 * 1024:
@@ -2793,10 +2829,20 @@ async def api_save_ui_state(request: Request) -> dict[str, Any]:
         data = json.loads(raw.decode("utf-8")) if raw else {}
         if not isinstance(data, dict):
             raise HTTPException(status_code=400, detail="Expected JSON object")
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = UI_STATE_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
-        tmp.replace(UI_STATE_FILE)
+        payload = json.dumps(data, separators=(",", ":")).encode("utf-8")
+        with _UI_STATE_LOCK:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(dir=str(DATA_DIR), prefix="ui_state.", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(payload)
+                os.replace(tmp_name, UI_STATE_FILE)
+            except BaseException:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
         return {"ok": True}
     except HTTPException:
         raise

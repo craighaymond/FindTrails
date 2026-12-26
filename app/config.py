@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import sys
+import tempfile
+import threading
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
+
+_SETTINGS_LOCK = threading.Lock()
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 BUNDLE_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
@@ -77,23 +83,56 @@ def ensure_directories(settings: AppSettings | None = None) -> None:
 
 def load_settings() -> AppSettings:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if SETTINGS_FILE.exists():
-        try:
-            raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-            settings = AppSettings(**raw)
-        except Exception:
+    with _SETTINGS_LOCK:
+        if SETTINGS_FILE.exists():
+            try:
+                raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+                settings = AppSettings(**raw)
+            except Exception:
+                try:
+                    corrupt_bak = SETTINGS_FILE.with_suffix(".json.corrupt")
+                    if not corrupt_bak.exists():
+                        shutil.copy2(SETTINGS_FILE, corrupt_bak)
+                except OSError:
+                    pass
+                settings = AppSettings()
+        else:
             settings = AppSettings()
-    else:
-        settings = AppSettings()
-        save_settings(settings)
+            _write_settings_atomic(settings)
     ensure_directories(settings)
     return settings
 
 
-def save_settings(settings: AppSettings) -> AppSettings:
+def _write_settings_atomic(settings: AppSettings) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    payload = settings.model_dump_json(indent=2).encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(dir=str(DATA_DIR), prefix="settings.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            os.chmod(tmp_name, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp_name, SETTINGS_FILE)
+        try:
+            os.chmod(SETTINGS_FILE, 0o600)
+        except OSError:
+            pass
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def save_settings(settings: AppSettings) -> AppSettings:
     if settings.polite_max_delay < settings.polite_min_delay:
         settings.polite_max_delay = settings.polite_min_delay + 1.0
-    SETTINGS_FILE.write_text(settings.model_dump_json(indent=2), encoding="utf-8")
+    with _SETTINGS_LOCK:
+        _write_settings_atomic(settings)
     ensure_directories(settings)
     return settings

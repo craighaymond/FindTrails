@@ -534,11 +534,13 @@ def test_updater_no_digest_fails_closed(monkeypatch):
 
 def test_updater_checksum_match_downloads(monkeypatch, tmp_path):
     import asyncio
+    import sys
     import tempfile
 
     payload = b"installer-bytes"
     digest = "sha256:" + hashlib.sha256(payload).hexdigest()
     updater = _mock_update(monkeypatch, payload, digest)
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
     result = asyncio.run(updater.apply_update())
     # Non-Windows/macOS test host: verified download, no execution.

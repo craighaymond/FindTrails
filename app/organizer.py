@@ -21,10 +21,11 @@ from app.database import (
     get_trail_by_sha256,
     insert_trail,
     list_trails,
+    update_trail_from_scan,
     update_trail_stats,
 )
 from app.elevation import enrich_gpx_elevation
-from app.file_safety import atomic_replace_with_backup
+from app.file_safety import atomic_replace_with_backup, restore_from_backup
 from app.geocoder import reverse_geocode_offline, sanitize_fs_name
 from app.gpx_utils import haversine_m, parse_gpx_bytes
 from app.threading_pool import get_worker_pool
@@ -436,7 +437,12 @@ def scan_library_folder(settings: AppSettings | None = None) -> dict[str, int]:
             "geojson": parsed.geojson_str,
         }
         try:
-            insert_trail(record)
+            with _INGEST_DB_LOCK:
+                existing_row = file_index.get(str(gpx_file))
+                if existing_row is not None:
+                    update_trail_from_scan(int(existing_row["id"]), record)
+                else:
+                    insert_trail(record)
             known_shas.add(parsed.sha256)
             counts["imported"] += 1
         except Exception:
@@ -549,14 +555,22 @@ def enrich_trail_by_id(trail_id: int) -> dict[str, Any] | None:
             "route_type": t["route_type"],
         }
     _, parsed, did_ele = res
-    update_trail_stats(
-        trail_id,
-        parsed.elevation_gain_m,
-        parsed.elevation_loss_m,
-        parsed.route_type,
-        parsed.sha256,
-        parsed.gpx_date,
-    )
+    try:
+        update_trail_stats(
+            trail_id,
+            parsed.elevation_gain_m,
+            parsed.elevation_loss_m,
+            parsed.route_type,
+            parsed.sha256,
+            parsed.gpx_date,
+        )
+    except Exception:
+        if did_ele:
+            try:
+                restore_from_backup(Path(t["file_path"]))
+            except Exception:
+                pass
+        raise
     return {
         "enriched": did_ele,
         "elevation_gain_m": parsed.elevation_gain_m,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import re
 import secrets
 import threading
@@ -11,7 +12,7 @@ from urllib.parse import urlencode
 
 import gpxpy.gpx
 
-from app.config import AppSettings, save_settings
+from app.config import AppSettings, load_settings, save_settings
 from app.http_client import get_async_client
 
 _STRAVA_AUTH_URL = "https://www.strava.com/oauth/authorize"
@@ -91,6 +92,21 @@ async def exchange_strava_code(code: str, settings: AppSettings) -> AppSettings:
     return save_settings(settings)
 
 
+_STRAVA_REFRESH_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+def _get_strava_refresh_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    key = id(loop)
+    lock = _STRAVA_REFRESH_LOCKS.get(key)
+    if lock is None:
+        if len(_STRAVA_REFRESH_LOCKS) > 16:
+            _STRAVA_REFRESH_LOCKS.clear()
+        lock = asyncio.Lock()
+        _STRAVA_REFRESH_LOCKS[key] = lock
+    return lock
+
+
 async def ensure_valid_strava_token(settings: AppSettings) -> str:
     if not is_strava_connected(settings):
         raise ValueError("Strava is not connected. Connect your Strava account in Settings first.")
@@ -98,25 +114,39 @@ async def ensure_valid_strava_token(settings: AppSettings) -> str:
     if settings.strava_access_token and settings.strava_token_expires_at > now + 120:
         return settings.strava_access_token
 
-    client = get_async_client()
-    resp = await client.post(
-        _STRAVA_TOKEN_URL,
-        data={
-            "client_id": settings.strava_client_id.strip(),
-            "client_secret": settings.strava_client_secret.strip(),
-            "grant_type": "refresh_token",
-            "refresh_token": settings.strava_refresh_token,
-        },
-        timeout=20.0,
-    )
-    resp.raise_for_status()
-    data = resp.json()
-    settings.strava_access_token = str(data.get("access_token") or "")
-    if data.get("refresh_token"):
-        settings.strava_refresh_token = str(data["refresh_token"])
-    settings.strava_token_expires_at = int(data.get("expires_at") or 0)
-    save_settings(settings)
-    return settings.strava_access_token
+    async with _get_strava_refresh_lock():
+        # Re-check after acquiring lock in case a concurrent caller already refreshed.
+        now = int(time.time())
+        if settings.strava_access_token and settings.strava_token_expires_at > now + 120:
+            return settings.strava_access_token
+        fresh = load_settings()
+        if fresh.strava_access_token and fresh.strava_token_expires_at > now + 120:
+            settings.strava_access_token = fresh.strava_access_token
+            settings.strava_refresh_token = fresh.strava_refresh_token
+            settings.strava_token_expires_at = fresh.strava_token_expires_at
+            return settings.strava_access_token
+        if fresh.strava_refresh_token:
+            settings.strava_refresh_token = fresh.strava_refresh_token
+
+        client = get_async_client()
+        resp = await client.post(
+            _STRAVA_TOKEN_URL,
+            data={
+                "client_id": settings.strava_client_id.strip(),
+                "client_secret": settings.strava_client_secret.strip(),
+                "grant_type": "refresh_token",
+                "refresh_token": settings.strava_refresh_token,
+            },
+            timeout=20.0,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        settings.strava_access_token = str(data.get("access_token") or "")
+        if data.get("refresh_token"):
+            settings.strava_refresh_token = str(data["refresh_token"])
+        settings.strava_token_expires_at = int(data.get("expires_at") or 0)
+        save_settings(settings)
+        return settings.strava_access_token
 
 
 async def list_strava_items(settings: AppSettings, per_page: int = 60) -> list[dict[str, Any]]:

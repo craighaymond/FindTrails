@@ -33,6 +33,7 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import os
+import re
 import secrets
 import threading
 from typing import Any
@@ -190,3 +191,13 @@ def origin_is_same_site(origin: str | None, referer: str | None, host_header: st
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return False
     return parsed.netloc.lower() == (host_header or "").strip().lower()
+
+
+_XML_ENTITY_RE = re.compile(rb"<!\s*(?:ENTITY|DOCTYPE)\b", re.IGNORECASE)
+
+
+def reject_xml_entities(payload: bytes | str) -> None:
+    """Reject XML DTD/ENTITY declarations to prevent XML bomb / XXE expansion."""
+    raw = payload.encode("utf-8", errors="ignore") if isinstance(payload, str) else payload
+    if _XML_ENTITY_RE.search(raw):
+        raise ValueError("XML DOCTYPE/ENTITY declarations are not allowed.")

@@ -11761,8 +11761,14 @@ function applyRestoredUiState(saved) {
   }
 }
 
-window.addEventListener("pagehide", () => saveUiStateNow(true));
-window.addEventListener("beforeunload", () => saveUiStateNow(true));
+let _uiStateFlushedOnUnload = false;
+function _flushUiStateOnUnload() {
+  if (_uiStateFlushedOnUnload) return;
+  _uiStateFlushedOnUnload = true;
+  saveUiStateNow(true);
+}
+window.addEventListener("pagehide", _flushUiStateOnUnload);
+window.addEventListener("beforeunload", _flushUiStateOnUnload);
 
 (async function boot() {
   applyPlatformLabels();

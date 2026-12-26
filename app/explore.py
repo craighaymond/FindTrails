@@ -168,6 +168,9 @@ def _build_cache_record(
 
     lats = [p[0] for p in all_pts]
     lons = [p[1] for p in all_pts]
+    from app.gpx_utils import _longitude_bounds
+
+    min_lon, max_lon, _center_lon = _longitude_bounds(lons)
     start_lat, start_lon = all_pts[0][0], all_pts[0][1]
     end_lat, end_lon = all_pts[-1][0], all_pts[-1][1]
 
@@ -205,8 +208,8 @@ def _build_cache_record(
         "url": url,
         "min_lat": min(lats),
         "max_lat": max(lats),
-        "min_lon": min(lons),
-        "max_lon": max(lons),
+        "min_lon": min_lon,
+        "max_lon": max_lon,
         "start_lat": round(start_lat, 5),
         "start_lon": round(start_lon, 5),
         "geojson": json.dumps(geom, separators=(",", ":")),
@@ -903,7 +906,8 @@ def get_cached_explore_bbox(
     west, east = round(west, 2), round(east, 2)
     if north <= south:
         north = south + 0.01
-    if east <= west:
+    # Preserve west > east viewports that cross the antimeridian; only pad zero-width boxes.
+    if east == west:
         east = west + 0.01
     try:
         fingerprint = explore_data_fingerprint()
@@ -953,6 +957,16 @@ def plan_explore_tiles(
 
     mid_lat = (south + north) / 2.0
     mid_lon = (west + east) / 2.0
+
+    # Cap tile-grid iteration radius around center so huge/world viewports
+    # cannot allocate millions of tile dicts before slicing to MAX_PLAN_TILES.
+    max_radius = int(math.ceil(math.sqrt(MAX_PLAN_TILES))) + 2
+    center_ty = math.floor(mid_lat / step)
+    center_tx = math.floor(mid_lon / step)
+    min_ty = max(min_ty, center_ty - max_radius)
+    max_ty = min(max_ty, center_ty + max_radius)
+    min_tx = max(min_tx, center_tx - max_radius)
+    max_tx = min(max_tx, center_tx + max_radius)
 
     raw_tiles: list[dict[str, Any]] = []
     for ty in range(min_ty, max_ty + 1):
@@ -1346,7 +1360,9 @@ def _parse_swisstopo_features(feats, country, state):
 
 def _parse_norway_xml(xml_text, country, state):
     import xml.etree.ElementTree as ET
+    from app.security import reject_xml_entities
 
+    reject_xml_entities(xml_text)
     root = ET.fromstring(xml_text)
     ns = {
         "gml": "http://www.opengis.net/gml/3.2",

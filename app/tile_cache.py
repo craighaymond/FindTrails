@@ -20,6 +20,7 @@ never scan the tree. Writes are atomic (temp file + rename).
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 import os
 import re
 import sqlite3
@@ -28,6 +29,7 @@ import time
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from typing import Iterator
 
 import httpx
 
@@ -149,20 +151,34 @@ class TileCache:
         # In-memory last-access overlay: hits update this (no SQLite write);
         # DB writes are throttled, eviction consults both so LRU stays exact.
         self._recent: dict[tuple, float] = {}
+        self._db_initialized: bool = False
 
     # -- index ------------------------------------------------------------
-    def _db(self) -> sqlite3.Connection:
+    @contextmanager
+    def _db(self) -> Iterator[sqlite3.Connection]:
         self.root.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.root / "index.db", timeout=5.0)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS tiles(
-                 source TEXT, z INT, x INT, y INT, ext TEXT, size INT,
-                 content_type TEXT, etag TEXT, last_modified TEXT,
-                 fetched_at REAL, expires_at REAL, last_access REAL,
-                 PRIMARY KEY(source, z, x, y))"""
-        )
-        return conn
+        db_path = self.root / "index.db"
+        existed = db_path.exists()
+        conn = sqlite3.connect(db_path, timeout=5.0)
+        try:
+            conn.execute("PRAGMA busy_timeout=5000")
+            if not self._db_initialized or not existed:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS tiles(
+                         source TEXT, z INT, x INT, y INT, ext TEXT, size INT,
+                         content_type TEXT, etag TEXT, last_modified TEXT,
+                         fetched_at REAL, expires_at REAL, last_access REAL,
+                         PRIMARY KEY(source, z, x, y))"""
+                )
+                self._db_initialized = True
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _path(self, source: str, z: int, x: int, y: int, ext: str) -> Path:
         return self.root / source / str(z) / str(x) / f"{y}.{ext}"
@@ -189,15 +205,19 @@ class TileCache:
     def _touch(self, source: str, z: int, x: int, y: int,
                last_access: float | None = None) -> None:
         now = time.time()
-        self._recent[(source, z, x, y)] = now
-        if last_access is not None \
-                and now - last_access < TOUCH_THROTTLE_SECONDS:
-            return  # recent enough in DB; in-memory overlay has it
-        with self._lock, self._db() as conn:
-            conn.execute(
-                "UPDATE tiles SET last_access=? WHERE source=? AND z=? AND x=? AND y=?",
-                (now, source, z, x, y),
-            )
+        with self._lock:
+            self._recent[(source, z, x, y)] = now
+            if len(self._recent) > 20000:
+                # Bound overlay size by keeping the most recent half
+                keep = sorted(self._recent.items(), key=lambda kv: kv[1], reverse=True)[:10000]
+                self._recent = dict(keep)
+            if last_access is not None and now - last_access < TOUCH_THROTTLE_SECONDS:
+                return  # recent enough in DB; in-memory overlay has it
+            with self._db() as conn:
+                conn.execute(
+                    "UPDATE tiles SET last_access=? WHERE source=? AND z=? AND x=? AND y=?",
+                    (now, source, z, x, y),
+                )
 
     def _store(self, source: TileSource, z: int, x: int, y: int, data: bytes,
                ctype: str, ext: str, headers: httpx.Headers, now: float) -> Path:
@@ -251,17 +271,44 @@ class TileCache:
         return {"tiles": int(count), "bytes": int(total)}
 
     def clear(self) -> dict:
-        before = self.stats()
-        if self.root.exists():
-            for src in TILE_SOURCES:
-                d = self.root / src
-                if d.exists():
-                    for p in sorted(d.rglob("*"), reverse=True):
-                        p.unlink() if p.is_file() else p.rmdir()
-                    d.rmdir()
-            with self._lock, self._db() as conn:
-                conn.execute("DELETE FROM tiles")
+        with self._lock:
+            if not (self.root / "index.db").exists():
+                before = {"tiles": 0, "bytes": 0}
+            else:
+                with self._db() as conn:
+                    count, total = conn.execute(
+                        "SELECT COUNT(*), COALESCE(SUM(size),0) FROM tiles"
+                    ).fetchone()
+                before = {"tiles": int(count), "bytes": int(total)}
+            self._recent.clear()
+            if self.root.exists():
+                for src in TILE_SOURCES:
+                    d = self.root / src
+                    if d.exists():
+                        for p in sorted(d.rglob("*"), reverse=True):
+                            try:
+                                p.unlink() if p.is_file() else p.rmdir()
+                            except OSError:
+                                pass
+                        try:
+                            d.rmdir()
+                        except OSError:
+                            pass
+                if (self.root / "index.db").exists():
+                    with self._db() as conn:
+                        conn.execute("DELETE FROM tiles")
         return before
+
+    async def aclose(self) -> None:
+        """Close all pooled upstream HTTP clients on app shutdown."""
+        clients = list(self._clients.values())
+        self._clients.clear()
+        for _loop, client in clients:
+            try:
+                if not client.is_closed:
+                    await client.aclose()
+            except Exception:
+                pass
 
     def evict_to_cap(self, cap_bytes: int) -> int:
         """LRU eviction by last_access until under cap. Returns bytes freed."""

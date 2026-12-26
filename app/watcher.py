@@ -125,8 +125,13 @@ class DownloadsWatcher:
                 return
             self._in_flight.add(key)
 
-        t = threading.Thread(target=self._process_file, args=(path, key), daemon=True)
-        t.start()
+        from app.threading_pool import get_worker_pool
+
+        try:
+            get_worker_pool().submit(self._process_file, path, key)
+        except Exception:
+            with self._lock:
+                self._in_flight.discard(key)
 
     def _process_file(self, path: Path, key: str) -> None:
         try:
@@ -153,6 +158,19 @@ class DownloadsWatcher:
             except ValueError:
                 pass
 
+            from app.url_safety import MAX_UPLOAD_FILE_BYTES
+
+            if path.stat().st_size > MAX_UPLOAD_FILE_BYTES:
+                self._recent_events.appendleft(
+                    {
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "filename": path.name,
+                        "status": "error",
+                        "message": f"File exceeds {MAX_UPLOAD_FILE_BYTES // (1024 * 1024)} MB import limit; left in place.",
+                    }
+                )
+                return
+
             data = path.read_bytes()
             if not data:
                 return
@@ -174,8 +192,9 @@ class DownloadsWatcher:
             message = res.message
             if settings.watch_action == "move":
                 if res.status == "imported":
-                    saved_path = Path(str((res.trail or {}).get("file_path") or ""))
-                    if saved_path.exists():
+                    raw_fp = str((res.trail or {}).get("file_path") or "").strip()
+                    saved_path = Path(raw_fp) if raw_fp else None
+                    if saved_path is not None and saved_path.is_file():
                         try:
                             path.unlink()
                             message = f"{res.message} (source removed: move mode)"

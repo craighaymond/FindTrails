@@ -522,6 +522,11 @@ Write-Output 'OK'
             if not cands:
                 raise FileNotFoundError(f"Could not read '{filename}' from {dev_name}")
             out_fp = cands[0]
+        size = out_fp.stat().st_size
+        if size > MAX_DEVICE_FILE_BYTES:
+            raise ValueError(
+                f"Device file '{filename}' is too large ({size // (1024 * 1024)} MB; max {MAX_DEVICE_FILE_BYTES // (1024 * 1024)} MB)"
+            )
         return out_fp.read_bytes(), filename
 
 
@@ -530,8 +535,13 @@ def _read_garmin_device_name(garmin_dir: Path) -> str:
     if not xml_path.exists():
         return "Garmin Device"
     try:
-        tree = ET.parse(str(xml_path))
-        root = tree.getroot()
+        from app.security import reject_xml_entities
+
+        raw = xml_path.read_bytes()
+        if len(raw) > 2 * 1024 * 1024:
+            return "Garmin Device"
+        reject_xml_entities(raw)
+        root = ET.fromstring(raw)
         for elem in root.iter():
             tag = elem.tag.split("}")[-1]
             if tag == "Description" and elem.text and elem.text.strip():
@@ -607,10 +617,24 @@ def _detect_usb_gps_devices_uncached() -> list[dict[str, Any]]:
         for base in (Path("/media"), Path("/run/media"), Path("/mnt")):
             if base.exists():
                 try:
-                    for child in base.rglob("*"):
+                    # Limit scan depth to 1-2 levels (/mnt/<dev> or /media/<user>/<dev>)
+                    # so we never recursively crawl external drives, NAS mounts, or WSL /mnt/c/.
+                    for child in base.iterdir():
                         try:
-                            if child.is_dir() and (child / "GARMIN").exists():
+                            if not child.is_dir():
+                                continue
+                            if (child / "GARMIN").exists() or (child / "Garmin").exists():
                                 candidate_roots.append(child)
+                                continue
+                            for grandchild in child.iterdir():
+                                try:
+                                    if grandchild.is_dir() and (
+                                        (grandchild / "GARMIN").exists()
+                                        or (grandchild / "Garmin").exists()
+                                    ):
+                                        candidate_roots.append(grandchild)
+                                except OSError:
+                                    continue
                         except OSError:
                             continue
                 except OSError:
@@ -738,6 +762,9 @@ def _gpx_identity_from_bytes(data: bytes) -> tuple | None:
     in the key. Invalid coordinates raise, as the full parse does.
     """
     from app.gpx_utils import validate_coordinate
+    from app.security import reject_xml_entities
+
+    reject_xml_entities(data)
 
     def local(tag: str) -> str:
         return tag.rsplit("}", 1)[-1]

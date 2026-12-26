@@ -11,14 +11,13 @@ from app.config import DB_PATH, DATA_DIR
 
 def _connect() -> sqlite3.Connection:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+    conn = sqlite3.connect(str(DB_PATH), timeout=5.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=5000;")
     conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute("PRAGMA temp_store=MEMORY;")
     conn.execute("PRAGMA cache_size=-16000;")
     conn.execute("PRAGMA foreign_keys=ON;")
-    conn.execute("PRAGMA busy_timeout=5000;")
     return conn
 
 
@@ -37,6 +36,7 @@ def get_db() -> Iterator[sqlite3.Connection]:
 
 def init_db() -> None:
     with get_db() as conn:
+        conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS trails (
@@ -364,12 +364,18 @@ def _center_order_clause(
 
     clat, clon = center
     cos_lat = max(0.01, math.cos(math.radians(clat)))
-    dlon = f"(({lon_col} - ? + 540.0) % 360.0 - 180.0)"
+    # Floating-point longitude wrap into [-180, 180] (SQLite's % operator
+    # truncates floats to integers, which would collapse <1 deg deltas to 0).
+    dlon = (
+        f"(CASE WHEN ({lon_col} - ?) > 180.0 THEN ({lon_col} - ?) - 360.0 "
+        f"WHEN ({lon_col} - ?) < -180.0 THEN ({lon_col} - ?) + 360.0 "
+        f"ELSE ({lon_col} - ?) END)"
+    )
     expr = (
         f"(({lat_col} - ?) * ({lat_col} - ?) + "
         f"({dlon} * {cos_lat:.6f}) * ({dlon} * {cos_lat:.6f}))"
     )
-    return expr, [clat, clat, clon, clon]
+    return expr, [clat, clat, clon, clon, clon, clon, clon, clon, clon, clon, clon, clon]
 
 
 def _trail_where(q, country, state, source, bbox):
@@ -548,6 +554,33 @@ def update_trail_stats(
         )
 
 
+def update_trail_from_scan(trail_id: int, record: dict[str, Any]) -> None:
+    """Update an existing library row when its .gpx file was modified on disk."""
+    with get_db() as conn:
+        conn.execute(
+            """
+            UPDATE trails
+            SET name = ?, filename = ?, country = ?, state = ?, sha256 = ?,
+                distance_km = ?, elevation_gain_m = ?, elevation_loss_m = ?,
+                route_type = ?, gpx_date = ?,
+                min_lat = ?, max_lat = ?, min_lon = ?, max_lon = ?,
+                center_lat = ?, center_lon = ?,
+                start_lat = ?, start_lon = ?, end_lat = ?, end_lon = ?,
+                point_count = ?, geojson = ?
+            WHERE id = ?
+            """,
+            (
+                record["name"], record["filename"], record["country"], record["state"],
+                record["sha256"], record["distance_km"], record["elevation_gain_m"],
+                record["elevation_loss_m"], record["route_type"], record.get("gpx_date") or "",
+                record["min_lat"], record["max_lat"], record["min_lon"], record["max_lon"],
+                record["center_lat"], record["center_lon"],
+                record["start_lat"], record["start_lon"], record["end_lat"], record["end_lon"],
+                record["point_count"], record["geojson"], trail_id,
+            ),
+        )
+
+
 def get_library_summary() -> dict[str, Any]:
     with get_db() as conn:
         totals = conn.execute(
@@ -559,7 +592,9 @@ def get_library_summary() -> dict[str, Any]:
                 COALESCE(SUM(distance_km), 0) AS total_distance_km,
                 COALESCE(MAX(id), 0) AS max_id,
                 COALESCE(SUM(point_count), 0) AS total_points,
-                COALESCE(SUM(difficulty <> ''), 0) AS with_difficulty
+                COALESCE(SUM(difficulty <> ''), 0) AS with_difficulty,
+                COALESCE(SUM(elevation_gain_m), 0) AS total_elev_gain,
+                COALESCE(SUM(COALESCE(user_rating, 0)), 0) AS total_rating
             FROM trails
             """
         ).fetchone()
@@ -578,11 +613,12 @@ def get_library_summary() -> dict[str, Any]:
             "total_states": totals["total_states"],
             "total_distance_km": round(float(totals["total_distance_km"]), 2),
             "cached_discovered": cache_row["cnt"] if cache_row else 0,
-            # Cheap change fingerprint so the frontend can skip refetching
-            # whole-library map geometry when nothing structural changed.
+            # Cheap change fingerprint so the frontend and GeoJSON response
+            # cache invalidate on structural, elevation, or rating changes.
             "library_fingerprint": (
                 f"{totals['total_trails']}:{totals['max_id']}:"
-                f"{totals['total_points']}:{float(totals['total_distance_km']):.3f}:{totals['with_difficulty']}"
+                f"{totals['total_points']}:{float(totals['total_distance_km']):.3f}:"
+                f"{totals['with_difficulty']}:{float(totals['total_elev_gain']):.1f}:{totals['total_rating']}"
             ),
             "locations": [dict(r) for r in locations],
         }

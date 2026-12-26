@@ -117,6 +117,9 @@ def _kml_coordinates(text: str) -> list[_Point]:
 
 
 def _kml_bytes_to_gpx(data: bytes, fallback_name: str) -> tuple[bytes, str]:
+    from app.security import reject_xml_entities
+
+    reject_xml_entities(data)
     root = ET.fromstring(data)
     name = ""
     segments: list[list[_Point]] = []
@@ -343,6 +346,9 @@ def _geojson_bytes_to_gpx(data: bytes, fallback_name: str) -> tuple[bytes, str]:
 
 
 def _tcx_bytes_to_gpx(data: bytes, fallback_name: str) -> tuple[bytes, str]:
+    from app.security import reject_xml_entities
+
+    reject_xml_entities(data)
     root = ET.fromstring(data)
     name = ""
     pts: list[_Point] = []

@@ -216,6 +216,9 @@ def parse_gpx_bytes(
     fallback_name: str = "Untitled Trail",
     override_name: str | None = None,
 ) -> ParsedGPX:
+    from app.security import reject_xml_entities
+
+    reject_xml_entities(data)
     sha256 = hashlib.sha256(data).hexdigest()
 
     try:
