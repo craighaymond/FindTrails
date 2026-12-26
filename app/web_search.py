@@ -22,6 +22,17 @@ def _is_direct_importable(url: str) -> bool:
     return False
 
 
+def _safe_http_error(exc: Exception) -> str:
+    """Format an outbound HTTP error without leaking URL query secrets (e.g. API keys)."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    if isinstance(exc, httpx.TimeoutException):
+        return "Request timed out"
+    if isinstance(exc, httpx.RequestError):
+        return f"Network error ({type(exc).__name__})"
+    return re.sub(r"([?&](?:key|api_key|token)=)[^&\s'\"]+", r"\1REDACTED", str(exc), flags=re.I)
+
+
 def _domain_of(url: str) -> str:
     try:
         host = urlparse(url).netloc.lower()
@@ -72,7 +83,7 @@ async def search_web_trails(query: str, settings: AppSettings) -> dict[str, Any]
             ]
             return {"provider": "Brave Search", "configured": True, "results": results, "error": None}
         except Exception as exc:
-            return {"provider": "Brave Search", "configured": True, "results": [], "error": str(exc)}
+            return {"provider": "Brave Search", "configured": True, "results": [], "error": _safe_http_error(exc)}
 
     if google_key and google_cx:
         try:
@@ -99,6 +110,6 @@ async def search_web_trails(query: str, settings: AppSettings) -> dict[str, Any]
             ]
             return {"provider": "Google Search", "configured": True, "results": results, "error": None}
         except Exception as exc:
-            return {"provider": "Google Search", "configured": True, "results": [], "error": str(exc)}
+            return {"provider": "Google Search", "configured": True, "results": [], "error": _safe_http_error(exc)}
 
     return {"provider": None, "configured": False, "results": [], "error": None}

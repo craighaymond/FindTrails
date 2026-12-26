@@ -46,6 +46,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="FindTrails",
+    icon="findtrails.icns",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -65,5 +66,6 @@ coll = COLLECT(
 app = BUNDLE(
     coll,
     name="FindTrails.app",
+    icon="findtrails.icns",
     bundle_identifier="org.findtrails.app",
 )

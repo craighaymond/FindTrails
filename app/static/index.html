@@ -13,7 +13,7 @@
   <div id="reconnecting-banner" class="reconnecting-banner hidden" role="status" aria-live="polite">⚠ Connection to the local server hiccuped — reconnecting…</div>
   <header class="topbar">
     <div class="brand">
-      <span class="brand-icon">⛰</span>
+      <img class="brand-icon" src="/static/favicon.svg?v=2" alt="" aria-hidden="true" width="28" height="28" />
       <div>
         <h1>FindTrails</h1>
         <span class="subtitle" id="header-stats">Loading library...</span>
@@ -62,11 +62,12 @@
       <aside class="sidebar">
         <div class="import-subwindow" id="import-subwindow">
           <div class="import-subwindow-header">
-            <span class="import-subwindow-title">IMPORT</span>
+            <span class="import-subwindow-title">SYNC</span>
             <div class="import-subwindow-actions">
-              <button class="btn btn-sm btn-purple" id="btn-open-device-sync" type="button" title="Scan & import trails from a connected Garmin watch">⌚ Watch</button>
+              <button class="btn btn-sm btn-send-top" id="btn-open-bulk-send" type="button" title="Send or export trails to Garmin Connect, Garmin Explore, USB watch, Phone, or Strava">↗ Send</button>
+              <button class="btn btn-sm btn-purple" id="btn-open-device-sync" type="button" title="Sync with your Garmin watch via USB cable or Garmin Connect (wireless)">⌚ Watch</button>
               <button class="btn btn-sm" id="btn-open-strava-sync" type="button" style="border-color:rgba(252,76,2,0.55);color:#fb923c;" title="Import saved Routes & recorded Activities from Strava">Strava</button>
-              <button class="btn btn-sm btn-ghost" id="btn-toggle-import-box" aria-label="Collapse or expand import options" type="button" title="Collapse or expand import options" style="padding:2px 6px;">▾</button>
+              <button class="btn btn-sm btn-ghost" id="btn-toggle-import-box" aria-label="Collapse or expand sync and import options" type="button" title="Collapse or expand sync and import options" style="padding:2px 6px;">▾</button>
             </div>
           </div>
           <div class="import-subwindow-body" id="import-subwindow-body">
@@ -125,6 +126,7 @@
         <div class="list-header">
           <span id="lib-count">0 trails</span>
           <div class="queue-actions">
+            <button class="btn btn-sm btn-ghost" id="btn-open-library-folder" type="button" title="Open trails library folder on disk">📁 Folder</button>
             <button class="btn btn-sm btn-ghost" id="btn-fit-all" type="button">Fit All</button>
           </div>
         </div>
@@ -764,31 +766,54 @@
           <h3 id="send-modal-title">Send Trail to Device</h3>
           <div class="muted small" id="send-modal-trail-name"></div>
         </div>
-        <button class="btn btn-sm btn-ghost" id="btn-close-send-modal" type="button" aria-label="Close dialog" title="Close (Esc)">✕</button>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button class="btn btn-sm btn-ghost hidden" id="btn-send-toggle-bulk" type="button" title="Choose additional trails for bulk send or export">Select Multiple…</button>
+          <button class="btn btn-sm btn-ghost" id="btn-close-send-modal" type="button" aria-label="Close dialog" title="Close (Esc)">✕</button>
+        </div>
+      </div>
+
+      <div class="modal-section hidden" id="send-bulk-picker">
+        <div class="modal-section-title">
+          <span id="send-selection-count">Select Trails (0 selected)</span>
+          <div class="send-picker-actions">
+            <button class="btn btn-sm btn-ghost" id="btn-send-select-filtered" type="button" title="Select trails matching your current sidebar filters">Filtered</button>
+            <button class="btn btn-sm btn-ghost" id="btn-send-select-all" type="button">Select All</button>
+            <button class="btn btn-sm btn-ghost" id="btn-send-clear" type="button">Clear</button>
+          </div>
+        </div>
+        <input type="search" id="send-trail-filter" class="send-trail-filter" aria-label="Filter trails to send" placeholder="Filter trails by name or place..." />
+        <div id="send-trails-list" class="send-trails-list"></div>
       </div>
 
       <div class="modal-section">
         <div class="modal-section-title">
           <span>Garmin Fenix / Watch via USB</span>
-          <button class="btn btn-sm btn-ghost" id="btn-refresh-usb" type="button">Refresh USB</button>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button class="btn btn-sm btn-purple" id="btn-send-open-device-sync" type="button" title="Open full two-way USB/folder watch sync">🔄 Watch Sync</button>
+            <button class="btn btn-sm btn-ghost" id="btn-refresh-usb" type="button">Refresh USB</button>
+          </div>
         </div>
         <div id="usb-devices-list" class="device-list"></div>
       </div>
 
       <div class="modal-section">
-        <div class="modal-section-title"><span>Wireless Sync &amp; Popular Platforms</span></div>
+        <div class="modal-section-title"><span>Wireless Sync, Platforms &amp; Bulk Export</span></div>
         <div class="device-grid">
           <button class="device-btn device-btn-primary" id="btn-send-garmin-connect" type="button">
             <strong>Garmin Connect Web</strong>
-            <span class="muted small">Downloads GPX &amp; opens Courses import → syncs wirelessly to Fenix</span>
+            <span class="muted small">Downloads GPX (or ZIP) &amp; opens Courses import → syncs wirelessly to Fenix</span>
           </button>
           <button class="device-btn" id="btn-send-garmin-explore" type="button">
             <strong>Garmin Explore</strong>
-            <span class="muted small">Downloads GPX &amp; opens Explore Map → wireless Fenix sync</span>
+            <span class="muted small">Downloads GPX (or ZIP) &amp; opens Explore Map → wireless Fenix sync</span>
           </button>
           <button class="device-btn" id="btn-send-apple-phone" type="button">
             <strong>Phone / Apple Watch</strong>
-            <span class="muted small">Downloads GPX for WorkOutDoors, Gaia GPS, or Garmin Connect app</span>
+            <span class="muted small">Downloads GPX (or ZIP) for WorkOutDoors, Gaia GPS, or Garmin Connect app</span>
+          </button>
+          <button class="device-btn" id="btn-send-export-files" type="button">
+            <strong>Export Files (GPX / ZIP)</strong>
+            <span class="muted small">Downloads selected trail(s) in your preferred format for CalTopo, Gaia, or backup</span>
           </button>
           <button class="device-btn" id="btn-send-strava-upload" type="button" style="border-color:rgba(252,76,2,0.45);">
             <strong style="color:#fb923c;">Upload Activity to Strava</strong>
@@ -796,11 +821,7 @@
           </button>
           <button class="device-btn" id="btn-send-strava-route" type="button">
             <strong style="color:#fb923c;">Strava Route Builder ↗</strong>
-            <span class="muted small">Downloads GPX &amp; opens Strava Route import (for planned routes without timestamps)</span>
-          </button>
-          <button class="device-btn" id="btn-send-strava" type="button">
-            <strong>Strava / CalTopo</strong>
-            <span class="muted small">Downloads GPX &amp; opens Strava Route import</span>
+            <span class="muted small">Downloads GPX (or ZIP) &amp; opens Strava Route import (for planned routes)</span>
           </button>
         </div>
       </div>
@@ -953,12 +974,66 @@
     <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="device-sync-title" tabindex="-1">
       <div class="modal-header">
         <div>
-          <h3 style="color:#d8b4fe;" id="device-sync-title">⌚ Trails on Connected Device</h3>
-          <div class="muted small" id="device-sync-subtitle">Scan a plugged-in Garmin USB device (or custom Garmin/GPX folder) to import courses &amp; tracks (.gpx / .fit)</div>
+          <h3 style="color:#d8b4fe;" id="device-sync-title">⌚ Garmin Watch Sync</h3>
+          <div class="muted small" id="device-sync-subtitle">Choose <b>USB Cable</b> for direct two-way sync, or <b>Garmin Connect (Wireless)</b> to sync without a cable on Windows or macOS</div>
         </div>
         <button class="btn btn-sm btn-ghost" id="btn-close-device-sync" type="button" aria-label="Close dialog" title="Close (Esc)">✕</button>
       </div>
 
+      <div class="watch-method-grid" id="watch-sync-methods" role="group" aria-label="Watch sync connection method">
+        <button class="watch-method-card watch-method-usb active" id="btn-watch-mode-usb" type="button" aria-pressed="true">
+          <div class="watch-method-head">
+            <strong>🔌 USB Cable (Direct Two-Way)</strong>
+            <span class="watch-method-badge badge-usb">USB / MTP</span>
+          </div>
+          <span class="muted small">Plug in your watch (or pick a folder) to scan, import tracks, and push My Trails directly.</span>
+        </button>
+        <button class="watch-method-card watch-method-wireless" id="btn-watch-mode-wireless" type="button" aria-pressed="false">
+          <div class="watch-method-head">
+            <strong>☁️ Garmin Connect / Wireless</strong>
+            <span class="watch-method-badge badge-wireless">No Cable • Win &amp; Mac</span>
+          </div>
+          <span class="muted small">Send single or bulk trails via Garmin Connect Web or Garmin Explore → syncs wirelessly to your watch.</span>
+        </button>
+      </div>
+
+      <div id="watch-panel-wireless" class="watch-wireless-panel hidden">
+        <div class="watch-wireless-header">
+          <div>
+            <div style="font-weight:700;color:#86efac;font-size:13.5px;">☁️ Wireless Sync via Garmin Connect &amp; Explore</div>
+            <div class="muted small" id="watch-wireless-summary">Export GPX (or a bulk ZIP) and upload in Garmin Connect Courses or Garmin Explore — Garmin syncs automatically over Wi-Fi / Bluetooth.</div>
+          </div>
+          <button class="btn btn-sm btn-primary" id="btn-watch-choose-trails" type="button">↗ Choose Specific Trails…</button>
+        </div>
+
+        <div class="watch-wireless-scope" role="group" aria-label="Trails to send wirelessly">
+          <span class="muted small" style="font-weight:600;">Trails to send:</span>
+          <button class="filter-chip active" id="btn-watch-scope-filtered" type="button" aria-pressed="true" data-watch-scope="filtered">Filtered (0)</button>
+          <button class="filter-chip" id="btn-watch-scope-all" type="button" aria-pressed="false" data-watch-scope="all">All My Trails (0)</button>
+          <button class="filter-chip" id="btn-watch-scope-selected" type="button" aria-pressed="false" data-watch-scope="selected">Selected Trail</button>
+        </div>
+
+        <div class="device-grid">
+          <button class="device-btn device-btn-primary" id="btn-watch-garmin-connect" type="button">
+            <strong>☁️ Garmin Connect Web (Courses) ↗</strong>
+            <span class="muted small">Downloads GPX (or ZIP) &amp; opens Garmin Connect Courses import → syncs wirelessly to Fenix / Epix / Forerunner</span>
+          </button>
+          <button class="device-btn device-btn-primary" id="btn-watch-garmin-explore" type="button">
+            <strong>🗺 Garmin Explore (Wireless) ↗</strong>
+            <span class="muted small">Downloads GPX (or ZIP) &amp; opens Garmin Explore Map → wireless watch &amp; inReach sync</span>
+          </button>
+          <button class="device-btn" id="btn-watch-phone-app" type="button">
+            <strong>📱 Phone / Garmin Connect App</strong>
+            <span class="muted small">Downloads GPX (or ZIP) to AirDrop / share to the Garmin Connect mobile app or Apple Watch</span>
+          </button>
+          <button class="device-btn" id="btn-watch-all-send-opts" type="button">
+            <strong>↗ Pick Specific Trails &amp; All Export Options</strong>
+            <span class="muted small">Open the full trail checklist to hand-pick trails for Garmin Connect, USB, Strava, or ZIP backup</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="watch-panel-usb">
       <div class="search-form" style="gap:8px;">
         <div class="field field-grow">
           <label for="device-custom-dir">Optional Custom Folder (leave blank to auto-scan Garmin USB drives)</label>
@@ -1011,6 +1086,7 @@
 
       <div id="device-trails-list" class="device-trails-list">
         <div class="empty-state small">Plug in your Garmin watch via USB (or enter a folder path) and click <b>Scan Device</b>.</div>
+      </div>
       </div>
     </div>
   </div>

@@ -422,8 +422,8 @@ class SwissMobilTrailsAdapter(SourceAdapter):
             name = cached.get("name") or fallback_name
             return _paths_to_gpx(cached["paths"], name, "FindTrails (SwitzerlandMobility)"), f"{name}.gpx"
 
-        m = re.match(r"^ch_(wanderland|mountainbikeland)_(.+)$", str(item_id))
-        if not m:
+        m = re.match(r"^ch_(wanderland|mountainbikeland)_([A-Za-z0-9._-]+)$", str(item_id or "").strip())
+        if not m or ".." in m.group(2):
             raise ValueError(f"Unknown SwitzerlandMobility route ID: {item_id}")
         layer_id = f"ch.astra.{m.group(1)}"
         fid = m.group(2)

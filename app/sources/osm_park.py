@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import gpxpy.gpx
@@ -282,7 +283,9 @@ class OSMParkTrailsAdapter(SourceAdapter):
         entry = self._cache.get(item_id)
 
         if entry is None:
-            way_id = item_id.replace("osm_", "").strip()
+            way_id = re.sub(r"^osm_", "", str(item_id or "").strip())
+            if not re.fullmatch(r"\d+", way_id):
+                raise ValueError(f"Invalid OSM trail ID: {item_id!r}")
             client = get_async_client()  # shared keep-alive client
             resp = await client.get(
                 f"https://api.openstreetmap.org/api/0.6/way/{way_id}/full.json"

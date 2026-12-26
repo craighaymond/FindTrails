@@ -447,6 +447,8 @@ def _validate_mtp_file_ref(
     if len(parts) < 5:
         raise ValueError("Invalid MTP file reference.")
     dev_name, storage_name, garmin_name, folder_name, filename = parts[:5]
+    if garmin_name.lower() != "garmin":
+        raise ValueError("MTP imports are limited to the GARMIN folder.")
     if folder_name.lower() not in _MTP_FOLDERS:
         raise ValueError("MTP imports are limited to Garmin Activity/Courses/GPX/NewFiles folders.")
     if Path(filename).suffix.lower() not in _DEVICE_FILE_EXTS or Path(filename).name != filename:
@@ -456,7 +458,7 @@ def _validate_mtp_file_ref(
         for d in (detect_usb_gps_devices() if devices is None else devices)
         if str(d.get("drive", "")).startswith(_MTP_PREFIX)
     }
-    if detected and (dev_name, storage_name) not in detected:
+    if (dev_name, storage_name) not in detected:
         raise PermissionError("That MTP device is not currently detected.")
     return dev_name, storage_name, garmin_name, folder_name, filename
 

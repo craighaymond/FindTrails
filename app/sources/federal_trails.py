@@ -286,7 +286,9 @@ class NPSTrailsAdapter(SourceAdapter):
             name = entry["name"] or fallback_name
             return _paths_to_gpx(name, entry["paths"], "FindTrails (NPS Official Trails)"), f"{name}.gpx"
 
-        oid = item_id.replace("nps_", "").strip()
+        oid = re.sub(r"^nps_", "", str(item_id or "").strip())
+        if not oid.isdigit():
+            raise ValueError(f"Invalid NPS trail ID: {item_id!r}")
         params = {
             "objectIds": oid,
             "outFields": "TRLNAME,UNITNAME",
@@ -495,7 +497,9 @@ class USFSTrailsAdapter(SourceAdapter):
             name = entry["name"] or fallback_name
             return _paths_to_gpx(name, entry["paths"], "FindTrails (USFS Official Trails)"), f"{name}.gpx"
 
-        oid = item_id.replace("usfs_", "").strip()
+        oid = re.sub(r"^usfs_", "", str(item_id or "").strip())
+        if not oid.isdigit():
+            raise ValueError(f"Invalid USFS trail ID: {item_id!r}")
         params = {
             "objectIds": oid,
             "outFields": "trail_name,trail_no",
@@ -675,7 +679,9 @@ class USGSTrailsAdapter(SourceAdapter):
             name = entry["name"] or fallback_name
             return _paths_to_gpx(name, entry["paths"], "FindTrails (USGS National Digital Trails)"), f"{name}.gpx"
 
-        oid = item_id.replace("usgs_", "").strip()
+        oid = re.sub(r"^usgs_", "", str(item_id or "").strip())
+        if not oid.isdigit():
+            raise ValueError(f"Invalid USGS trail ID: {item_id!r}")
         params = {
             "objectIds": oid,
             "outFields": "name",
@@ -831,7 +837,9 @@ class BLMTrailsAdapter(SourceAdapter):
             name = entry["name"] or fallback_name
             return _paths_to_gpx(name, entry["paths"], "FindTrails (BLM Public Lands)"), f"{name}.gpx"
 
-        oid = item_id.replace("blm_", "").strip()
+        oid = re.sub(r"^blm_", "", str(item_id or "").strip())
+        if not oid.isdigit():
+            raise ValueError(f"Invalid BLM route ID: {item_id!r}")
         params = {
             "objectIds": oid,
             "outFields": "ROUTE_PRMRY_NM",

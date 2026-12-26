@@ -1540,6 +1540,90 @@ def api_download_trail(
     )
 
 
+class ExportZipRequest(BaseModel):
+    trail_ids: list[int] = Field(..., min_length=1, max_length=500)
+    fmt: str | None = Field(default=None)
+
+
+@app.post("/api/trails/export-zip")
+def api_export_trails_zip(req: ExportZipRequest) -> Response:
+    import io
+    import zipfile
+
+    from app.formats import export_gpx_as_geojson, export_gpx_as_kml
+
+    chosen = (req.fmt or load_settings().preferred_export_format or "gpx").lower().strip()
+    if chosen not in ("gpx", "kml", "geojson"):
+        raise HTTPException(status_code=400, detail="Format must be gpx, kml, or geojson")
+
+    seen_ids: set[int] = set()
+    ordered_ids: list[int] = []
+    for tid in req.trail_ids:
+        if tid not in seen_ids:
+            seen_ids.add(tid)
+            ordered_ids.append(tid)
+
+    buf = io.BytesIO()
+    used_names: set[str] = set()
+    exported_count = 0
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for tid in ordered_ids:
+            trail = get_trail_by_id(tid, include_geojson=False)
+            if not trail:
+                continue
+            path = Path(trail["file_path"])
+            if not path.exists():
+                continue
+
+            stem = Path(trail["filename"]).stem or f"trail_{tid}"
+            safe_stem = "".join(c if c.isalnum() or c in " ._-()" else "_" for c in stem).strip() or f"trail_{tid}"
+            ext = chosen
+            arc_name = f"{safe_stem}.{ext}"
+            n = 2
+            while arc_name.lower() in used_names:
+                arc_name = f"{safe_stem} ({n}).{ext}"
+                n += 1
+            used_names.add(arc_name.lower())
+
+            raw = path.read_bytes()
+            if chosen == "kml":
+                payload = export_gpx_as_kml(raw, trail["name"])
+            elif chosen == "geojson":
+                payload = export_gpx_as_geojson(raw, trail["name"])
+            else:
+                payload = raw
+            if isinstance(payload, str):
+                payload = payload.encode("utf-8")
+            zf.writestr(arc_name, payload)
+            exported_count += 1
+
+    if exported_count == 0:
+        raise HTTPException(status_code=404, detail="No matching trail files found on disk")
+
+    archive_name = f"findtrails-export-{exported_count}-trails.zip"
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{archive_name}"',
+            "X-FindTrails-Export-Count": str(exported_count),
+        },
+    )
+
+
+@app.post("/api/library/reveal")
+def api_reveal_library_folder() -> dict[str, str]:
+    trails_dir = Path(load_settings().trails_dir).expanduser().resolve()
+    trails_dir.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        subprocess.Popen(["explorer", os.path.normpath(str(trails_dir))])
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(trails_dir)])
+    else:
+        subprocess.Popen(["xdg-open", str(trails_dir)])
+    return {"status": "ok", "path": str(trails_dir)}
+
+
 @app.post("/api/trails/{trail_id}/reveal")
 def api_reveal_trail(trail_id: int) -> dict[str, str]:
     trail = get_trail_by_id(trail_id, include_geojson=False)
@@ -2047,6 +2131,7 @@ async def api_import_files(
 @app.post("/api/import-url")
 async def api_import_url(req: ImportUrlRequest) -> dict[str, Any]:
     import re
+    from urllib.parse import urlparse
     from app.sources.base import USER_AGENT
 
     raw_url = req.url.strip()
@@ -2056,9 +2141,15 @@ async def api_import_url(req: ImportUrlRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
 
     settings = load_settings()
+    parsed_url = urlparse(raw_url)
+    host_l = (parsed_url.hostname or "").lower()
 
     # Handle RideWithGPS route URLs directly via our adapter
-    rw_match = re.search(r"ridewithgps\.com/routes/(\d+)", raw_url)
+    rw_match = (
+        re.match(r"^/routes/(\d+)(?:/|$)", parsed_url.path or "")
+        if host_l in ("ridewithgps.com", "www.ridewithgps.com")
+        else None
+    )
     if rw_match:
         rid = rw_match.group(1)
         adapter = get_source("ridewithgps")
@@ -2087,7 +2178,11 @@ async def api_import_url(req: ImportUrlRequest) -> dict[str, Any]:
     fetch_url = raw_url
     source_tag = "url_import"
     source_id = None
-    ct_match = re.search(r"caltopo\.com/m/([A-Za-z0-9]+)", raw_url)
+    ct_match = (
+        re.match(r"^/m/([A-Za-z0-9]+)(?:/|$)", parsed_url.path or "")
+        if host_l in ("caltopo.com", "www.caltopo.com")
+        else None
+    )
     if ct_match:
         map_id = ct_match.group(1)
         fetch_url = f"https://caltopo.com/m/{map_id}.gpx"

@@ -2262,7 +2262,6 @@ function renderTrailList() {
           <button class="btn btn-sm ${isDevice ? "btn-purple" : ""}" type="button" title="Edit GPX copy (2D/3D Topo & Satellite)" data-action="open-editor" data-id="${Number(t.id)}">✏ Edit</button>
           <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>
           ${globeButtonHtml(t.name, t.state, t.activities)}
-          <button class="btn btn-sm btn-ghost" type="button" data-action="reveal" data-id="${Number(t.id)}">Folder</button>
           <button class="btn btn-sm btn-ghost btn-danger-ghost" type="button" title="Delete trail from library" data-action="open-delete" data-id="${Number(t.id)}">🗑 Delete</button>
         </div>
       </div>
@@ -2845,6 +2844,17 @@ window.revealTrail = async (id) => {
     toast(err.message, "err");
   }
 };
+
+const _btnOpenLibraryFolder = document.getElementById("btn-open-library-folder");
+if (_btnOpenLibraryFolder) {
+  _btnOpenLibraryFolder.addEventListener("click", async () => {
+    try {
+      await api("/api/library/reveal", { method: "POST" });
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+}
 
 window.deleteTrail = (id) => {
   // Same modal as the library Delete button: names the trail, offers
@@ -3747,13 +3757,18 @@ function renderQueueStatus(q) {
   const pct = c.total ? Math.round((done / c.total) * 100) : 0;
   const bgActiveDl = (c.pending || 0) + (c.downloading || 0);
   if (bgActiveDl > 0 && !q.paused) {
-    bgTaskStart("downloads", `Downloading trails (${done}/${c.total} done)...`, async () => {
-      try {
-        const res = await api("/api/downloads/cancel", { method: "POST" });
-        renderQueueStatus(res.status);
-        toast("Stopped trail downloads");
-      } catch {}
-    });
+    const dlLabel = `Downloading trails (${done}/${c.total} done)...`;
+    if (bgTasks.has("downloads")) {
+      bgTaskUpdate("downloads", dlLabel);
+    } else {
+      bgTaskStart("downloads", dlLabel, async () => {
+        try {
+          const res = await api("/api/downloads/cancel", { method: "POST" });
+          renderQueueStatus(res);
+          toast("Stopped trail downloads");
+        } catch {}
+      });
+    }
   } else {
     bgTaskEnd("downloads");
   }
@@ -5127,6 +5142,9 @@ async function runExploreScan(refresh = false) {
   refBtn.disabled = true;
   scanBtn.textContent = "⏳ Checking cache...";
   badge.textContent = "⏳ Checking local tile cache...";
+  // Singleton task: clear any superseded scan's entry so refs never leaks
+  // when an earlier scan skips bgTaskEnd() because myToken !== exploreScanToken.
+  bgTasks.delete("explore");
   bgTaskStart("explore", "Explore: checking cached tiles...", () => {
     cancelActiveExploreScan();
     if (badge) badge.textContent = "Scan stopped — pan/zoom or click Scan to search again";
@@ -6275,14 +6293,237 @@ document.getElementById("btn-explore-camp-water").addEventListener("click", (e) 
 
 /* ==================== SEND TO DEVICE MODAL ==================== */
 let sendModalTrail = null;
+const sendSelectedIds = new Set();
+let sendBulkMode = false;
 
-function triggerDownload(trailId) {
+function getSelectedSendTrails() {
+  return (state.trails || []).filter((t) => sendSelectedIds.has(t.id));
+}
+
+function triggerDownload(trailId, fmt = null) {
   const a = document.createElement("a");
-  a.href = `/api/trails/${trailId}/download`;
+  a.href = `/api/trails/${trailId}/download${fmt ? `?fmt=${encodeURIComponent(fmt)}` : ""}`;
   a.download = "";
   document.body.appendChild(a);
   a.click();
   a.remove();
+}
+
+async function exportSelectedTrails(trails, { forceGpx = false } = {}) {
+  if (!trails.length) return { ok: false, count: 0, isZip: false };
+  if (trails.length === 1) {
+    triggerDownload(trails[0].id, forceGpx ? "gpx" : null);
+    return { ok: true, count: 1, isZip: false };
+  }
+  await authReady;
+  const res = await fetch("/api/trails/export-zip", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      trail_ids: trails.map((t) => t.id),
+      fmt: forceGpx ? "gpx" : null,
+    }),
+  });
+  if (!res.ok) {
+    let errMsg = `Export failed (${res.status})`;
+    try {
+      const data = await res.json();
+      errMsg = formatApiError(data.detail ?? data.message, res.status);
+    } catch {}
+    throw new Error(errMsg);
+  }
+  const blob = await res.blob();
+  const count = Number(res.headers.get("X-FindTrails-Export-Count") || trails.length);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `findtrails-export-${count}-trails.zip`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  return { ok: true, count, isZip: true };
+}
+
+function updateSendModalState() {
+  const allTrails = state.trails || [];
+  const chosen = getSelectedSendTrails();
+  const n = chosen.length;
+  sendModalTrail = n === 1 ? chosen[0] : null;
+
+  const titleEl = document.getElementById("send-modal-title");
+  if (titleEl) {
+    titleEl.textContent = sendBulkMode ? "Send & Export Trails" : "Send Trail to Device";
+  }
+
+  const subEl = document.getElementById("send-modal-trail-name");
+  if (subEl) {
+    if (!sendBulkMode && n === 1) {
+      subEl.textContent = `${chosen[0].name} (${chosen[0].country} / ${chosen[0].state})`;
+    } else if (!allTrails.length) {
+      subEl.textContent = "Your library is empty — import or download trails first.";
+    } else if (n === 0) {
+      subEl.textContent = "Select one or more trails below to send or export.";
+    } else if (n === 1) {
+      subEl.textContent = `1 trail selected: ${chosen[0].name}`;
+    } else {
+      subEl.textContent = `${n} trails selected for bulk send / export`;
+    }
+  }
+
+  const countEl = document.getElementById("send-selection-count");
+  if (countEl) {
+    countEl.textContent = `Select Trails (${n} of ${allTrails.length} selected)`;
+  }
+
+  const filtBtn = document.getElementById("btn-send-select-filtered");
+  if (filtBtn) {
+    const fn = getFilteredLibraryTrails().length;
+    filtBtn.textContent = `Filtered (${fn})`;
+    filtBtn.disabled = fn === 0;
+  }
+  const allBtn = document.getElementById("btn-send-select-all");
+  if (allBtn) {
+    allBtn.textContent = `Select All (${allTrails.length})`;
+    allBtn.disabled = allTrails.length === 0;
+  }
+  const clrBtn = document.getElementById("btn-send-clear");
+  if (clrBtn) clrBtn.disabled = n === 0;
+
+  const toggleBtn = document.getElementById("btn-send-toggle-bulk");
+  if (toggleBtn) {
+    toggleBtn.classList.toggle("hidden", sendBulkMode || allTrails.length <= 1);
+  }
+
+  const disabled = n === 0;
+  for (const id of [
+    "btn-send-garmin-connect",
+    "btn-send-garmin-explore",
+    "btn-send-apple-phone",
+    "btn-send-export-files",
+    "btn-send-strava-upload",
+    "btn-send-strava-route",
+  ]) {
+    const el = document.getElementById(id);
+    if (el) el.disabled = disabled;
+  }
+  document.querySelectorAll("#usb-devices-list button[data-target]").forEach((btn) => {
+    btn.disabled = disabled;
+    const sub = btn.querySelector("[data-usb-sub]");
+    if (sub && btn.dataset.destLabel) {
+      sub.textContent = n > 1
+        ? `Copy ${n} GPX files directly to ${btn.dataset.destLabel}`
+        : `Copy GPX directly to ${btn.dataset.destLabel}`;
+    }
+  });
+}
+
+function renderSendTrailsList() {
+  const listEl = document.getElementById("send-trails-list");
+  if (!listEl) return;
+  const allTrails = state.trails || [];
+  if (!allTrails.length) {
+    listEl.innerHTML = `<div class="muted small" style="padding:8px;">No trails in My Trails yet.</div>`;
+    updateSendModalState();
+    return;
+  }
+  const q = (document.getElementById("send-trail-filter")?.value || "").trim().toLowerCase();
+  const shown = q
+    ? allTrails.filter((t) =>
+        `${t.name || ""} ${t.state || ""} ${t.country || ""}`.toLowerCase().includes(q)
+      )
+    : allTrails;
+  if (!shown.length) {
+    listEl.innerHTML = `<div class="muted small" style="padding:8px;">No trails match "${escapeHtml(q)}".</div>`;
+    updateSendModalState();
+    return;
+  }
+  listEl.innerHTML = shown
+    .map((t) => {
+      const checked = sendSelectedIds.has(t.id) ? "checked" : "";
+      const loc = [t.state, t.country].filter(Boolean).join(", ");
+      const dist = t.distance_km ? fmtDist(t.distance_km) : "";
+      const meta = [loc, dist].filter(Boolean).join(" • ");
+      return `
+        <label class="send-trail-row">
+          <input type="checkbox" class="send-trail-check" data-id="${Number(t.id)}" ${checked} />
+          <span class="send-trail-row-main">
+            <span class="send-trail-row-name">${escapeHtml(t.name)}</span>
+            <span class="send-trail-row-meta">${escapeHtml(meta)}</span>
+          </span>
+        </label>
+      `;
+    })
+    .join("");
+  listEl.querySelectorAll(".send-trail-check").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      const tid = Number(cb.dataset.id);
+      if (cb.checked) sendSelectedIds.add(tid);
+      else sendSelectedIds.delete(tid);
+      updateSendModalState();
+    });
+  });
+  updateSendModalState();
+}
+
+async function sendTrailsToUsb(trails, targetDir, devName) {
+  if (!trails.length) return;
+  if (trails.length === 1) {
+    try {
+      const out = await api(`/api/trails/${trails[0].id}/send-to-usb`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target_dir: targetDir }),
+      });
+      toast(`Sent to ${devName || "Garmin"}! Copied to ${out.destination}`);
+      closeSendModal();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+    return;
+  }
+
+  closeSendModal();
+  let cancelled = false;
+  const ctrl = new AbortController();
+  bgTaskStart("bulk-send-usb", `Sending 1/${trails.length} to ${devName || "Garmin"}...`, () => {
+    cancelled = true;
+    ctrl.abort();
+    toast("Stopped sending to Garmin");
+  });
+
+  let sent = 0;
+  let errs = 0;
+  try {
+    for (let i = 0; i < trails.length; i++) {
+      if (cancelled) break;
+      const t = trails[i];
+      bgTaskUpdate("bulk-send-usb", `Sending ${i + 1}/${trails.length} to ${devName || "Garmin"}: ${t.name}`);
+      try {
+        await api(`/api/trails/${t.id}/send-to-usb`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target_dir: targetDir }),
+          signal: ctrl.signal,
+        });
+        sent++;
+      } catch (err) {
+        if (cancelled || err?.name === "AbortError") break;
+        errs++;
+      }
+    }
+    const label = devName || "Garmin";
+    if (cancelled) {
+      toast(`Stopped USB send (${sent} sent to ${label}${errs ? `, ${errs} failed` : ""})`, "warn");
+    } else if (errs > 0) {
+      toast(`Sent ${sent}/${trails.length} trail(s) to ${label} (${errs} failed)`, "warn");
+    } else {
+      toast(`✓ Sent ${sent} trail(s) to ${label}!`);
+    }
+  } finally {
+    bgTaskEnd("bulk-send-usb");
+  }
 }
 
 async function refreshUsbDevices() {
@@ -6303,6 +6544,7 @@ async function refreshUsbDevices() {
       `;
       return;
     }
+    const selCount = getSelectedSendTrails().length;
     container.innerHTML = devs
       .map((d) => {
         const isMtp = String(d.target_dir || "").startsWith("mtp::");
@@ -6310,29 +6552,23 @@ async function refreshUsbDevices() {
         const destLabel = isMtp
           ? String(d.target_dir).replace(/^mtp::/, "").split("|").slice(1).join("/")
           : d.target_dir;
+        const copyText = selCount > 1
+          ? `Copy ${selCount} GPX files directly to ${destLabel}`
+          : `Copy GPX directly to ${destLabel}`;
         return `
-        <button class="device-btn device-btn-primary" type="button" data-target="${escapeHtml(d.target_dir)}">
+        <button class="device-btn device-btn-primary" type="button" data-target="${escapeHtml(d.target_dir)}" data-dev-name="${escapeHtml(d.name)}" data-dest-label="${escapeHtml(destLabel)}" ${selCount === 0 ? "disabled" : ""}>
           <strong>⌚ ${escapeHtml(d.name)} (${escapeHtml(driveLabel)})</strong>
-          <span class="muted small">Copy GPX directly to ${escapeHtml(destLabel)}</span>
+          <span class="muted small" data-usb-sub="1">${escapeHtml(copyText)}</span>
         </button>
       `;
       })
       .join("");
 
     container.querySelectorAll("button[data-target]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        if (!sendModalTrail) return;
-        try {
-          const out = await api(`/api/trails/${sendModalTrail.id}/send-to-usb`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ target_dir: btn.dataset.target }),
-          });
-          toast(`Sent to Garmin! Copied to ${out.destination}`);
-          closeSendModal();
-        } catch (err) {
-          toast(err.message, "err");
-        }
+      btn.addEventListener("click", () => {
+        const chosen = getSelectedSendTrails();
+        if (!chosen.length) return;
+        sendTrailsToUsb(chosen, btn.dataset.target, btn.dataset.devName || "Garmin");
       });
     });
   } catch (err) {
@@ -6340,11 +6576,35 @@ async function refreshUsbDevices() {
   }
 }
 
-window.openSendModal = (trailId) => {
-  const t = state.trails.find((x) => x.id === trailId);
-  if (!t) return;
-  sendModalTrail = t;
-  document.getElementById("send-modal-trail-name").textContent = `${t.name} (${t.country} / ${t.state})`;
+window.openSendModal = (trailId = null) => {
+  sendSelectedIds.clear();
+  const filterInput = document.getElementById("send-trail-filter");
+  if (filterInput) filterInput.value = "";
+
+  const picker = document.getElementById("send-bulk-picker");
+  const allTrails = state.trails || [];
+
+  if (trailId != null) {
+    const t = allTrails.find((x) => x.id === trailId);
+    if (!t) return;
+    sendBulkMode = false;
+    sendSelectedIds.add(t.id);
+    if (picker) picker.classList.add("hidden");
+  } else {
+    sendBulkMode = true;
+    if (picker) picker.classList.remove("hidden");
+    const filtered = getFilteredLibraryTrails();
+    if (state.selectedTrailId && allTrails.some((x) => x.id === state.selectedTrailId)) {
+      sendSelectedIds.add(state.selectedTrailId);
+    } else if (filtered.length > 0 && filtered.length < allTrails.length) {
+      for (const t of filtered) sendSelectedIds.add(t.id);
+    } else if (allTrails.length === 1) {
+      sendSelectedIds.add(allTrails[0].id);
+    }
+    renderSendTrailsList();
+  }
+
+  updateSendModalState();
   document.getElementById("send-modal").classList.remove("hidden");
   refreshUsbDevices();
 };
@@ -6352,6 +6612,8 @@ window.openSendModal = (trailId) => {
 function closeSendModal() {
   document.getElementById("send-modal").classList.add("hidden");
   sendModalTrail = null;
+  sendSelectedIds.clear();
+  sendBulkMode = false;
 }
 
 document.getElementById("btn-close-send-modal").addEventListener("click", closeSendModal);
@@ -6360,36 +6622,127 @@ document.getElementById("send-modal").addEventListener("click", (e) => {
 });
 document.getElementById("btn-refresh-usb").addEventListener("click", refreshUsbDevices);
 
-document.getElementById("btn-send-garmin-connect").addEventListener("click", () => {
-  if (!sendModalTrail) return;
-  triggerDownload(sendModalTrail.id);
+const _btnOpenBulkSend = document.getElementById("btn-open-bulk-send");
+if (_btnOpenBulkSend) {
+  _btnOpenBulkSend.addEventListener("click", () => window.openSendModal(null));
+}
+
+const _btnSendToggleBulk = document.getElementById("btn-send-toggle-bulk");
+if (_btnSendToggleBulk) {
+  _btnSendToggleBulk.addEventListener("click", () => {
+    sendBulkMode = true;
+    const picker = document.getElementById("send-bulk-picker");
+    if (picker) picker.classList.remove("hidden");
+    renderSendTrailsList();
+  });
+}
+
+const _sendTrailFilter = document.getElementById("send-trail-filter");
+if (_sendTrailFilter) {
+  _sendTrailFilter.addEventListener("input", renderSendTrailsList);
+}
+
+const _btnSendSelectFiltered = document.getElementById("btn-send-select-filtered");
+if (_btnSendSelectFiltered) {
+  _btnSendSelectFiltered.addEventListener("click", () => {
+    sendSelectedIds.clear();
+    for (const t of getFilteredLibraryTrails()) sendSelectedIds.add(t.id);
+    renderSendTrailsList();
+  });
+}
+
+const _btnSendSelectAll = document.getElementById("btn-send-select-all");
+if (_btnSendSelectAll) {
+  _btnSendSelectAll.addEventListener("click", () => {
+    for (const t of state.trails || []) sendSelectedIds.add(t.id);
+    renderSendTrailsList();
+  });
+}
+
+const _btnSendClear = document.getElementById("btn-send-clear");
+if (_btnSendClear) {
+  _btnSendClear.addEventListener("click", () => {
+    sendSelectedIds.clear();
+    renderSendTrailsList();
+  });
+}
+
+const _btnSendOpenDeviceSync = document.getElementById("btn-send-open-device-sync");
+if (_btnSendOpenDeviceSync) {
+  _btnSendOpenDeviceSync.addEventListener("click", () => {
+    closeSendModal();
+    openDeviceSyncModal("usb");
+  });
+}
+
+document.getElementById("btn-send-garmin-connect").addEventListener("click", async () => {
+  const chosen = getSelectedSendTrails();
+  if (!chosen.length) return;
   window.open("https://connect.garmin.com/modern/courses", "_blank", "noopener");
-  toast("GPX downloaded! Click 'Import' in Garmin Connect Courses to sync wirelessly to your Fenix.");
-  closeSendModal();
+  try {
+    const out = await exportSelectedTrails(chosen, { forceGpx: true });
+    toast(
+      out.isZip
+        ? `Downloaded ${out.count} GPX files as a ZIP! Unzip them, then click 'Import' in Garmin Connect Courses to sync wirelessly.`
+        : "GPX downloaded! Click 'Import' in Garmin Connect Courses to sync wirelessly to your Fenix."
+    );
+    closeSendModal();
+  } catch (err) {
+    toast(err.message, "err");
+  }
 });
 
-document.getElementById("btn-send-garmin-explore").addEventListener("click", () => {
-  if (!sendModalTrail) return;
-  triggerDownload(sendModalTrail.id);
+document.getElementById("btn-send-garmin-explore").addEventListener("click", async () => {
+  const chosen = getSelectedSendTrails();
+  if (!chosen.length) return;
   window.open("https://explore.garmin.com/Map", "_blank", "noopener");
-  toast("GPX downloaded! Import it into Garmin Explore to sync to your Fenix.");
-  closeSendModal();
+  try {
+    const out = await exportSelectedTrails(chosen, { forceGpx: true });
+    toast(
+      out.isZip
+        ? `Downloaded ${out.count} GPX files as a ZIP! Unzip and import them into Garmin Explore to sync to your Fenix.`
+        : "GPX downloaded! Import it into Garmin Explore to sync to your Fenix."
+    );
+    closeSendModal();
+  } catch (err) {
+    toast(err.message, "err");
+  }
 });
 
-document.getElementById("btn-send-apple-phone").addEventListener("click", () => {
-  if (!sendModalTrail) return;
-  triggerDownload(sendModalTrail.id);
-  toast("GPX downloaded! Transfer to your phone (AirDrop, iCloud/Drive, or email) to open in WorkOutDoors, Gaia GPS, or Garmin Connect.");
-  closeSendModal();
+document.getElementById("btn-send-apple-phone").addEventListener("click", async () => {
+  const chosen = getSelectedSendTrails();
+  if (!chosen.length) return;
+  try {
+    const out = await exportSelectedTrails(chosen, { forceGpx: true });
+    toast(
+      out.isZip
+        ? `Downloaded ${out.count} GPX files as a ZIP! Transfer to your phone (AirDrop, iCloud/Drive, or email) to open in WorkOutDoors, Gaia GPS, or Garmin Connect.`
+        : "GPX downloaded! Transfer to your phone (AirDrop, iCloud/Drive, or email) to open in WorkOutDoors, Gaia GPS, or Garmin Connect."
+    );
+    closeSendModal();
+  } catch (err) {
+    toast(err.message, "err");
+  }
 });
 
-document.getElementById("btn-send-strava").addEventListener("click", () => {
-  if (!sendModalTrail) return;
-  triggerDownload(sendModalTrail.id);
-  window.open("https://www.strava.com/routes/new", "_blank", "noopener");
-  toast("GPX downloaded! Upload it in Strava Routes.");
-  closeSendModal();
-});
+const _btnSendExportFiles = document.getElementById("btn-send-export-files");
+if (_btnSendExportFiles) {
+  _btnSendExportFiles.addEventListener("click", async () => {
+    const chosen = getSelectedSendTrails();
+    if (!chosen.length) return;
+    try {
+      const out = await exportSelectedTrails(chosen, { forceGpx: false });
+      toast(
+        out.isZip
+          ? `Exported ${out.count} trail files as a ZIP archive!`
+          : `Downloaded "${chosen[0].name}"!`
+      );
+      closeSendModal();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+}
 
 /* ==================== TRAIL PREVIEW MODAL ==================== */
 let previewMap = null;
@@ -6627,7 +6980,6 @@ window.exploreSearchResult = async (key) => {
     const data = await api(
       `/api/discover/preview?source=${encodeURIComponent(item.source)}&source_id=${encodeURIComponent(item.source_id)}&name=${encodeURIComponent(item.name)}`
     );
-    if (!_previewGuard.isCurrent(token)) return; // superseded by a newer preview
     const lat = data.start?.lat ?? ((data.min_lat + data.max_lat) / 2);
     const lon = data.start?.lon ?? ((data.min_lon + data.max_lon) / 2);
     window.jumpToExploreAt(lat, lon, 13.0);
@@ -6659,6 +7011,7 @@ window.previewSearchResult = async (key) => {
     const data = await api(
       `/api/discover/preview?source=${encodeURIComponent(item.source)}&source_id=${encodeURIComponent(item.source_id)}&name=${encodeURIComponent(item.name)}`
     );
+    if (!_previewGuard.isCurrent(token)) return; // superseded by a newer preview
     const metaParts = [
       `${data.state}, ${data.country}`,
       data.route_type || "One-Way",
@@ -9433,10 +9786,192 @@ if (_devSortBy) {
   _devSortBy.addEventListener("change", () => renderDeviceTrailsList());
 }
 
-document.getElementById("btn-open-device-sync").addEventListener("click", () => {
+let watchSyncMode = "usb";
+let watchWirelessScope = "filtered";
+
+function getWatchWirelessTrails() {
+  const all = state.trails || [];
+  if (watchWirelessScope === "selected") {
+    const sel = all.find((t) => t.id === state.selectedTrailId);
+    return sel ? [sel] : [];
+  }
+  if (watchWirelessScope === "all") return all;
+  return getFilteredLibraryTrails();
+}
+
+function updateWatchWirelessState() {
+  const all = state.trails || [];
+  const filtered = getFilteredLibraryTrails();
+  const sel = all.find((t) => t.id === state.selectedTrailId) || null;
+
+  if (watchWirelessScope === "selected" && !sel) {
+    watchWirelessScope = filtered.length ? "filtered" : "all";
+  }
+
+  const fBtn = document.getElementById("btn-watch-scope-filtered");
+  const aBtn = document.getElementById("btn-watch-scope-all");
+  const sBtn = document.getElementById("btn-watch-scope-selected");
+  if (fBtn) {
+    fBtn.textContent = `Filtered (${filtered.length})`;
+    const active = watchWirelessScope === "filtered";
+    fBtn.classList.toggle("active", active);
+    fBtn.setAttribute("aria-pressed", String(active));
+  }
+  if (aBtn) {
+    aBtn.textContent = `All My Trails (${all.length})`;
+    const active = watchWirelessScope === "all";
+    aBtn.classList.toggle("active", active);
+    aBtn.setAttribute("aria-pressed", String(active));
+  }
+  if (sBtn) {
+    sBtn.textContent = sel ? `Selected: ${sel.name.slice(0, 22)}${sel.name.length > 22 ? "…" : ""}` : "Selected Trail (none)";
+    sBtn.disabled = !sel;
+    const active = watchWirelessScope === "selected";
+    sBtn.classList.toggle("active", active);
+    sBtn.setAttribute("aria-pressed", String(active));
+  }
+
+  const chosen = getWatchWirelessTrails();
+  const sumEl = document.getElementById("watch-wireless-summary");
+  if (sumEl) {
+    if (!all.length) {
+      sumEl.textContent = "Your library is empty — import or download trails first, then sync wirelessly via Garmin Connect or Explore.";
+    } else if (!chosen.length) {
+      sumEl.textContent = "No trails match this scope — choose another scope above or click Choose Specific Trails.";
+    } else if (chosen.length === 1) {
+      sumEl.textContent = `Ready to export 1 GPX ("${chosen[0].name}") for wireless sync via Garmin Connect or Explore.`;
+    } else {
+      sumEl.textContent = `Ready to export ${chosen.length} trails as a GPX ZIP for Garmin Connect Courses or Garmin Explore.`;
+    }
+  }
+
+  const disabled = chosen.length === 0;
+  for (const id of ["btn-watch-garmin-connect", "btn-watch-garmin-explore", "btn-watch-phone-app"]) {
+    const el = document.getElementById(id);
+    if (el) el.disabled = disabled;
+  }
+}
+
+function setWatchSyncMode(mode) {
+  watchSyncMode = mode === "wireless" ? "wireless" : "usb";
+  const usbPanel = document.getElementById("watch-panel-usb");
+  const wlPanel = document.getElementById("watch-panel-wireless");
+  const usbBtn = document.getElementById("btn-watch-mode-usb");
+  const wlBtn = document.getElementById("btn-watch-mode-wireless");
+
+  if (usbPanel) usbPanel.classList.toggle("hidden", watchSyncMode !== "usb");
+  if (wlPanel) wlPanel.classList.toggle("hidden", watchSyncMode !== "wireless");
+  if (usbBtn) {
+    usbBtn.classList.toggle("active", watchSyncMode === "usb");
+    usbBtn.setAttribute("aria-pressed", String(watchSyncMode === "usb"));
+  }
+  if (wlBtn) {
+    wlBtn.classList.toggle("active", watchSyncMode === "wireless");
+    wlBtn.setAttribute("aria-pressed", String(watchSyncMode === "wireless"));
+  }
+  updateWatchWirelessState();
+}
+
+function openDeviceSyncModal(initialMode = "usb") {
+  const all = state.trails || [];
+  const sel = all.find((t) => t.id === state.selectedTrailId);
+  watchWirelessScope = sel ? "selected" : "filtered";
+  setWatchSyncMode(initialMode);
   document.getElementById("device-sync-modal").classList.remove("hidden");
-  runDeviceScan();
+  if (watchSyncMode === "usb") runDeviceScan();
+}
+
+document.getElementById("btn-open-device-sync").addEventListener("click", () => {
+  openDeviceSyncModal("usb");
 });
+
+const _btnWatchModeUsb = document.getElementById("btn-watch-mode-usb");
+if (_btnWatchModeUsb) {
+  _btnWatchModeUsb.addEventListener("click", () => {
+    const wasWireless = watchSyncMode !== "usb";
+    setWatchSyncMode("usb");
+    if (wasWireless && !deviceScannedTrails.length) runDeviceScan();
+  });
+}
+const _btnWatchModeWireless = document.getElementById("btn-watch-mode-wireless");
+if (_btnWatchModeWireless) {
+  _btnWatchModeWireless.addEventListener("click", () => setWatchSyncMode("wireless"));
+}
+
+document.querySelectorAll("[data-watch-scope]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    watchWirelessScope = btn.dataset.watchScope || "filtered";
+    updateWatchWirelessState();
+  });
+});
+
+function _openBulkSendFromWatchModal() {
+  document.getElementById("device-sync-modal").classList.add("hidden");
+  window.openSendModal(null);
+}
+const _btnWatchChooseTrails = document.getElementById("btn-watch-choose-trails");
+if (_btnWatchChooseTrails) _btnWatchChooseTrails.addEventListener("click", _openBulkSendFromWatchModal);
+const _btnWatchAllSendOpts = document.getElementById("btn-watch-all-send-opts");
+if (_btnWatchAllSendOpts) _btnWatchAllSendOpts.addEventListener("click", _openBulkSendFromWatchModal);
+
+const _btnWatchGarminConnect = document.getElementById("btn-watch-garmin-connect");
+if (_btnWatchGarminConnect) {
+  _btnWatchGarminConnect.addEventListener("click", async () => {
+    const chosen = getWatchWirelessTrails();
+    if (!chosen.length) return;
+    window.open("https://connect.garmin.com/modern/courses", "_blank", "noopener");
+    try {
+      const out = await exportSelectedTrails(chosen, { forceGpx: true });
+      toast(
+        out.isZip
+          ? `Downloaded ${out.count} GPX files as a ZIP! Unzip them, then click 'Import' in Garmin Connect Courses to sync wirelessly.`
+          : "GPX downloaded! Click 'Import' in Garmin Connect Courses to sync wirelessly to your watch."
+      );
+      document.getElementById("device-sync-modal").classList.add("hidden");
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+}
+
+const _btnWatchGarminExplore = document.getElementById("btn-watch-garmin-explore");
+if (_btnWatchGarminExplore) {
+  _btnWatchGarminExplore.addEventListener("click", async () => {
+    const chosen = getWatchWirelessTrails();
+    if (!chosen.length) return;
+    window.open("https://explore.garmin.com/Map", "_blank", "noopener");
+    try {
+      const out = await exportSelectedTrails(chosen, { forceGpx: true });
+      toast(
+        out.isZip
+          ? `Downloaded ${out.count} GPX files as a ZIP! Unzip and import them into Garmin Explore to sync wirelessly.`
+          : "GPX downloaded! Import it into Garmin Explore to sync to your watch."
+      );
+      document.getElementById("device-sync-modal").classList.add("hidden");
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+}
+
+const _btnWatchPhoneApp = document.getElementById("btn-watch-phone-app");
+if (_btnWatchPhoneApp) {
+  _btnWatchPhoneApp.addEventListener("click", async () => {
+    const chosen = getWatchWirelessTrails();
+    if (!chosen.length) return;
+    try {
+      const out = await exportSelectedTrails(chosen, { forceGpx: true });
+      toast(
+        out.isZip
+          ? `Downloaded ${out.count} GPX files as a ZIP! Transfer to your phone to open in Garmin Connect, Gaia GPS, or WorkOutDoors.`
+          : "GPX downloaded! Transfer to your phone to open in Garmin Connect, Gaia GPS, or WorkOutDoors."
+      );
+      document.getElementById("device-sync-modal").classList.add("hidden");
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+}
 const _toggleImportBtn = document.getElementById("btn-toggle-import-box");
 if (_toggleImportBtn) {
   _toggleImportBtn.addEventListener("click", () => {
@@ -10021,25 +10556,75 @@ if (_btnStravaImport) {
 const _btnSendStravaUpload = document.getElementById("btn-send-strava-upload");
 if (_btnSendStravaUpload) {
   _btnSendStravaUpload.addEventListener("click", async () => {
-    if (!sendModalTrail) return;
-    const t = sendModalTrail;
+    const chosen = getSelectedSendTrails();
+    if (!chosen.length) return;
+    if (chosen.length === 1) {
+      const t = chosen[0];
+      try {
+        const res = await api(`/api/trails/${t.id}/send-to-strava`, { method: "POST" });
+        toast(`Uploaded "${t.name}" to Strava (${res.status || "processing"})`);
+        closeSendModal();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+      return;
+    }
+
+    closeSendModal();
+    let cancelled = false;
+    const ctrl = new AbortController();
+    bgTaskStart("bulk-send-strava", `Uploading 1/${chosen.length} to Strava...`, () => {
+      cancelled = true;
+      ctrl.abort();
+      toast("Stopped Strava upload");
+    });
+
+    let ok = 0;
+    let errs = 0;
+    let lastErr = "";
     try {
-      const res = await api(`/api/trails/${t.id}/send-to-strava`, { method: "POST" });
-      toast(`Uploaded "${t.name}" to Strava (${res.status || "processing"})`);
-      closeSendModal();
-    } catch (err) {
-      toast(err.message, "err");
+      for (let i = 0; i < chosen.length; i++) {
+        if (cancelled) break;
+        const t = chosen[i];
+        bgTaskUpdate("bulk-send-strava", `Uploading ${i + 1}/${chosen.length} to Strava: ${t.name}`);
+        try {
+          await api(`/api/trails/${t.id}/send-to-strava`, { method: "POST", signal: ctrl.signal });
+          ok++;
+        } catch (err) {
+          if (cancelled || err?.name === "AbortError") break;
+          errs++;
+          lastErr = err.message;
+        }
+      }
+      if (cancelled) {
+        toast(`Stopped Strava upload (${ok} uploaded${errs ? `, ${errs} failed` : ""})`, "warn");
+      } else if (errs > 0) {
+        toast(`Uploaded ${ok}/${chosen.length} to Strava (${errs} failed${lastErr ? `: ${lastErr}` : ""})`, "warn");
+      } else {
+        toast(`✓ Uploaded ${ok} trail(s) to Strava!`);
+      }
+    } finally {
+      bgTaskEnd("bulk-send-strava");
     }
   });
 }
 const _btnSendStravaRoute = document.getElementById("btn-send-strava-route");
 if (_btnSendStravaRoute) {
-  _btnSendStravaRoute.addEventListener("click", () => {
-    if (!sendModalTrail) return;
-    window.location.href = `/api/trails/${sendModalTrail.id}/download?fmt=gpx`;
+  _btnSendStravaRoute.addEventListener("click", async () => {
+    const chosen = getSelectedSendTrails();
+    if (!chosen.length) return;
     window.open("https://www.strava.com/routes/new", "_blank", "noopener");
-    toast("GPX downloaded — upload it in Strava Route Builder");
-    closeSendModal();
+    try {
+      const out = await exportSelectedTrails(chosen, { forceGpx: true });
+      toast(
+        out.isZip
+          ? `Downloaded ${out.count} GPX files as a ZIP — unzip and upload in Strava Route Builder.`
+          : "GPX downloaded — upload it in Strava Route Builder."
+      );
+      closeSendModal();
+    } catch (err) {
+      toast(err.message, "err");
+    }
   });
 }
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import math
 import random
+import re
 
 import gpxpy.gpx
 
@@ -108,7 +109,10 @@ class RideWithGPSAdapter(SourceAdapter):
         return results
 
     async def download_gpx(self, item_id: str, fallback_name: str = "Route") -> tuple[bytes, str]:
-        url = f"{self.website}/routes/{item_id}.json"
+        clean_id = str(item_id or "").strip()
+        if not re.fullmatch(r"\d+", clean_id):
+            raise ValueError(f"Invalid RideWithGPS route ID: {item_id!r}")
+        url = f"{self.website}/routes/{clean_id}.json"
         client = get_async_client()  # shared keep-alive client
         resp = await client.get(url)
         resp.raise_for_status()

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import math
 import random
+import re
 from typing import Any
 
 import gpxpy.gpx
@@ -125,13 +126,16 @@ class WaymarkedAdapter(SourceAdapter):
         return results
 
     async def download_gpx(self, item_id: str, fallback_name: str = "Trail") -> tuple[bytes, str]:
-        url = f"{self.website}/api/v1/details/relation/{item_id}"
+        clean_id = str(item_id or "").strip()
+        if not re.fullmatch(r"\d+", clean_id):
+            raise ValueError(f"Invalid Waymarked relation ID: {item_id!r}")
+        url = f"{self.website}/api/v1/details/relation/{clean_id}"
         client = get_async_client()  # shared keep-alive client
         resp = await client.get(url)
         resp.raise_for_status()
         data = resp.json()
 
-        name = (data.get("name") or fallback_name or f"OSM Route {item_id}").strip()
+        name = (data.get("name") or fallback_name or f"OSM Route {clean_id}").strip()
         segments: list[list[tuple[float, float]]] = []
         _extract_linestrings(data.get("route") or {}, segments)
 
@@ -141,8 +145,8 @@ class WaymarkedAdapter(SourceAdapter):
             if subroutes:
                 client = get_async_client()  # shared keep-alive client
                 for sub in subroutes[:15]:
-                    sub_id = sub.get("id")
-                    if not sub_id:
+                    sub_id = str(sub.get("id") or "").strip()
+                    if not re.fullmatch(r"\d+", sub_id):
                         continue
                     await asyncio.sleep(random.uniform(0.4, 0.9))
                     sresp = await client.get(

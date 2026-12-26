@@ -110,6 +110,17 @@ def _platform_from_url(url: str) -> str:
     return host or "Web"
 
 
+def _safe_http_error(exc: Exception) -> str:
+    """Format an outbound HTTP error without leaking URL query secrets (e.g. API keys)."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    if isinstance(exc, httpx.TimeoutException):
+        return "Request timed out"
+    if isinstance(exc, httpx.RequestError):
+        return f"Network error ({type(exc).__name__})"
+    return re.sub(r"([?&](?:key|api_key|token)=)[^&\s'\"]+", r"\1REDACTED", str(exc), flags=re.I)
+
+
 def _published_after_iso(recency: str) -> str | None:
     now = datetime.now(timezone.utc)
     if recency == "month":
@@ -140,7 +151,7 @@ async def _search_youtube(query: str, recency: str, api_key: str) -> tuple[list[
             resp.raise_for_status()
             items = resp.json().get("items") or []
     except Exception as exc:
-        return [], f"YouTube API error: {exc}"
+        return [], f"YouTube API error: {_safe_http_error(exc)}"
 
     out: list[dict[str, Any]] = []
     for it in items:
@@ -219,7 +230,7 @@ async def _search_social_web(
                 )
             return out, None
         except Exception as exc:
-            return [], f"Brave Search error: {exc}"
+            return [], f"Brave Search error: {_safe_http_error(exc)}"
 
     if google_key and google_cx:
         params = {"q": social_q, "key": google_key, "cx": google_cx, "num": 10}
@@ -253,7 +264,7 @@ async def _search_social_web(
                 )
             return out, None
         except Exception as exc:
-            return [], f"Google Search error: {exc}"
+            return [], f"Google Search error: {_safe_http_error(exc)}"
 
     return [], None
 
@@ -277,7 +288,7 @@ async def _search_google_news_rss(query: str, recency: str) -> tuple[list[dict[s
             resp.raise_for_status()
             root = ET.fromstring(resp.content)
     except Exception as exc:
-        return [], f"Google News RSS error: {exc}"
+        return [], f"Google News RSS error: {_safe_http_error(exc)}"
 
     out: list[dict[str, Any]] = []
     for item in root.findall(".//item")[:14]:
@@ -340,7 +351,7 @@ async def _search_wikipedia(query: str) -> tuple[list[dict[str, Any]], str | Non
             resp.raise_for_status()
             hits = (resp.json().get("query") or {}).get("search") or []
     except Exception as exc:
-        return [], f"Wikipedia error: {exc}"
+        return [], f"Wikipedia error: {_safe_http_error(exc)}"
 
     out: list[dict[str, Any]] = []
     for h in hits:

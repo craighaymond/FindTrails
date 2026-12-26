@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import secrets
 import threading
 import time
@@ -260,23 +261,26 @@ def build_gpx_from_strava_streams(
 async def download_strava_item_gpx(
     kind: str, strava_id: str, name: str, settings: AppSettings
 ) -> tuple[bytes, str]:
+    clean_id = str(strava_id or "").strip()
+    if not re.fullmatch(r"\d+", clean_id):
+        raise ValueError(f"Invalid Strava ID: {strava_id!r}")
     token = await ensure_valid_strava_token(settings)
     headers = {"Authorization": f"Bearer {token}"}
     client = get_async_client()
 
     if kind.lower().startswith("route"):
         resp = await client.get(
-            f"{_STRAVA_API_BASE}/routes/{strava_id}/export_gpx",
+            f"{_STRAVA_API_BASE}/routes/{clean_id}/export_gpx",
             headers=headers,
             timeout=25.0,
         )
         resp.raise_for_status()
-        safe_name = "".join(ch for ch in name if ch not in '\\/:*?"<>|').strip() or f"strava_route_{strava_id}"
+        safe_name = "".join(ch for ch in name if ch not in '\\/:*?"<>|').strip() or f"strava_route_{clean_id}"
         return resp.content, f"{safe_name}.gpx"
 
     # Recorded activity -> fetch metadata + GPS/altitude/time streams
     act_resp = await client.get(
-        f"{_STRAVA_API_BASE}/activities/{strava_id}",
+        f"{_STRAVA_API_BASE}/activities/{clean_id}",
         headers=headers,
         timeout=20.0,
     )
@@ -284,7 +288,7 @@ async def download_strava_item_gpx(
     act = act_resp.json()
 
     st_resp = await client.get(
-        f"{_STRAVA_API_BASE}/activities/{strava_id}/streams",
+        f"{_STRAVA_API_BASE}/activities/{clean_id}/streams",
         headers=headers,
         params={"keys": "latlng,altitude,time", "key_by_type": "true"},
         timeout=25.0,
