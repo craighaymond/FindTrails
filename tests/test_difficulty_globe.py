@@ -263,3 +263,15 @@ def test_progressive_import_refresh():
     assert "if (!opts.listOnly && _libraryGeoNeedsFetch(fingerprint))" in JS
     # file import, device full-sync, device import, Strava import
     assert JS.count("refreshLibraryProgressive(); }") == 4
+
+
+def test_add_to_my_trails_wording():
+    # Adding a discovered trail queues it into My Trails; it does not
+    # save a GPX file to disk, so no user-facing "Save GPX" copy.
+    assert "Save GPX" not in JS and "Save GPX" not in HTML
+    assert "Save to My Trails" not in JS and "Save to My Trails" not in HTML
+    assert JS.count("+ Add to My Trails</button>") == 2  # Explore + Trail Search popups
+    assert 'title="Add to My Trails" aria-label="Add to My Trails"' in JS
+    assert 'data-action="download-explore" data-key="${safeKey}">+</button>' in JS
+    assert "Add to My Trails (${n})" in JS and "Add to My Trails (0)" in HTML
+    assert "✓ In My Trails" in JS
