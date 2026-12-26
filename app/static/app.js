@@ -254,6 +254,7 @@ document.addEventListener("click", (event) => {
     case "open-send": stop(); window.openSendModal(id); break;
     case "open-editor": stop(); window.openGpxEditor(id); break;
     case "reveal": stop(); window.revealTrail(id); break;
+    case "open-share": stop(); window.openTrailShareMenu(el, id); break;
     case "delete-trail": window.deleteTrail(id); break;
     case "open-delete": stop(); window.openDeleteTrailModal(id); break;
     case "preview-search": stop(); window.previewSearchResult(key); break;
@@ -1689,6 +1690,7 @@ function showTrailPopup(featureProps, lngLat) {
       <button class="btn btn-sm btn-primary" data-action="zoom-trail" data-id="${Number(props.id)}">Zoom Route</button>
       <a class="btn btn-sm" href="/api/trails/${Number(props.id)}/download?fmt=${encodeURIComponent(fmt)}" style="text-decoration:none;">↓ ${fmt.toUpperCase()}</a>
       <button class="btn btn-sm" data-action="open-send" data-id="${Number(props.id)}">Send to Device</button>
+      <button class="btn btn-sm" type="button" data-action="open-share" data-id="${Number(props.id)}" aria-haspopup="menu" aria-expanded="false" title="Share, copy, reveal, or download this trail file">Share…</button>
       <button class="btn btn-sm" data-action="open-editor" data-id="${Number(props.id)}">✏ Edit GPX</button>
       <a class="btn btn-sm" href="${drivingDirectionsUrl(dirLat, dirLon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
       ${globeButtonHtml(props.name, props.state, props.activities)}
@@ -2686,6 +2688,7 @@ function renderTrailList() {
         <div class="trail-item-actions">
           <a class="btn btn-sm ${isDevice ? "btn-purple" : ""}" href="/api/trails/${Number(t.id)}/download?fmt=${encodeURIComponent(fmt)}" style="text-decoration:none;" data-action="stop">↓ ${fmt.toUpperCase()}</a>
           <button class="btn btn-sm ${btnCls}" type="button" data-action="open-send" data-id="${Number(t.id)}">Send</button>
+          <button class="btn btn-sm" type="button" data-action="open-share" data-id="${Number(t.id)}" aria-haspopup="menu" aria-expanded="false" title="Share, copy, reveal, or download this trail file">Share…</button>
           <button class="btn btn-sm ${isDevice ? "btn-purple" : ""}" type="button" title="Edit GPX copy (2D/3D Topo & Satellite)" data-action="open-editor" data-id="${Number(t.id)}">✏ Edit</button>
           <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>
           ${globeButtonHtml(t.name, t.state, t.activities)}
@@ -6862,6 +6865,403 @@ document.getElementById("btn-explore-camp-water").addEventListener("click", (e) 
   syncCampWaterOverlay(exploreMap, exploreMapLoaded, exploreIsCampWater, "explore-pois-source", "explore-pois-circle", "explore-pois-label", "btn-explore-camp-water", true);
 });
 
+
+
+/* ==================== SHARE MENU ====================
+   One menu for every shareable surface (My Trails row / map popup /
+   elevation drawer, My Trips detail, snapshot modal + gallery):
+   - Share…        navigator.share({files}) when canShare accepts the
+                   file type. Files are pre-generated when the menu
+                   opens so the click can call share() inside the
+                   user-activation window instead of after a fetch.
+   - Copy file(s)  backend stages real export files in data/shares/
+                   and puts file *references* on the OS clipboard
+                   (macOS NSPasteboard / Windows CF_HDROP), so paste
+                   into Messages/Mail attaches the file itself.
+   - Reveal        Finder (open -R) / Explorer (/select,) on the
+                   staged file; multi-file shares open the folder.
+   - Download      the existing export for the surface (trail format
+                   download, trip .zip, snapshot image download).
+   Staging starts on menu open (not on Share click) for the same
+   activation reason; a failed stage only disables Copy/Reveal —
+   Download keeps working. */
+
+/* Pure menu model (unit-tested via Node extraction): which items
+   show, their labels, and gating. Share… is omitted entirely when
+   the browser cannot share files of this type (no dead button);
+   Copy stays visible but disabled with the reason on platforms
+   without a file clipboard, so the limitation is honest. */
+function shareMenuModel(opts) {
+  const count = Math.max(1, Number(opts.fileCount) || 1);
+  const plural = count === 1 ? "file" : `${count} files`;
+  const items = [];
+  if (opts.canShareFiles) {
+    items.push({ id: "share", label: "Share…", hint: "System share sheet", enabled: true });
+  }
+  items.push({
+    id: "copy",
+    label: `Copy ${plural}`,
+    hint: opts.clipboardFiles
+      ? (opts.pasteHint || "Paste into Messages or Mail to attach")
+      : "Not supported on this operating system — use Download",
+    enabled: !!opts.clipboardFiles,
+  });
+  items.push({
+    id: "reveal",
+    label: opts.revealLabel || "Reveal in Finder",
+    hint: count === 1 ? "Show the staged export file" : "Open the staged export folder",
+    enabled: true,
+  });
+  items.push({
+    id: "download",
+    label: opts.downloadLabel || "Download",
+    hint: "Save to your Downloads folder",
+    enabled: true,
+  });
+  return items;
+}
+
+/* Feature-detect per file type: canShare({files}) answers differ by
+   MIME type (images yes, .gpx often no), so probe with a dummy File
+   of the exact type this surface would share. */
+function canShareFileType(type, nav) {
+  const n = nav || (typeof navigator !== "undefined" ? navigator : null);
+  if (!n || typeof n.share !== "function" || typeof n.canShare !== "function") return false;
+  if (typeof File === "undefined") return false;
+  try {
+    const probe = new File(["x"], `probe.${String(type || "").split("/")[1] || "bin"}`,
+      { type: type || "application/octet-stream" });
+    return !!n.canShare({ files: [probe] });
+  } catch { return false; }
+}
+
+let _shareCapsPromise = null;
+function _shareCapabilities() {
+  if (!_shareCapsPromise) {
+    _shareCapsPromise = api("/api/share/capabilities").catch(() => ({
+      platform: "unknown", clipboard_files: false,
+      reveal_label: "Open containing folder", paste_hint: "",
+    }));
+  }
+  return _shareCapsPromise;
+}
+
+const _shareMenu = {
+  el: null, anchor: null, descriptor: null,
+  staged: null, stagedPromise: null, files: null, filesPromise: null,
+  caps: null, seq: 0,
+};
+
+function _shareMenuEl() {
+  if (_shareMenu.el) return _shareMenu.el;
+  const el = document.createElement("div");
+  el.className = "share-menu hidden";
+  el.setAttribute("role", "menu");
+  document.body.appendChild(el);
+  el.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-share-action]");
+    if (!btn || btn.disabled) return;
+    _runShareAction(btn.dataset.shareAction);
+  });
+  el.addEventListener("focusin", (e) => {
+    _shareMenu.focusedAction = e.target.dataset?.shareAction || null;
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!_shareMenu.el || _shareMenu.el.classList.contains("hidden")) return;
+    e.preventDefault();
+    e.stopPropagation(); // menu closes first; modal underneath stays
+    closeShareMenu(true);
+  }, true);
+  el.addEventListener("keydown", (e) => {
+    const items = [...el.querySelectorAll("[data-share-action]:not([disabled])")];
+    const idx = items.indexOf(document.activeElement);
+    if (e.key === "Escape") { e.preventDefault(); closeShareMenu(true); }
+    else if (e.key === "Tab") { closeShareMenu(false); }
+    else if (e.key === "ArrowDown") {
+      e.preventDefault(); (items[idx + 1] || items[0])?.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault(); (items[idx - 1] || items[items.length - 1])?.focus();
+    } else if (e.key === "Home") { e.preventDefault(); items[0]?.focus(); }
+    else if (e.key === "End") { e.preventDefault(); items[items.length - 1]?.focus(); }
+  });
+  document.addEventListener("pointerdown", (e) => {
+    if (!_shareMenu.el || _shareMenu.el.classList.contains("hidden")) return;
+    if (_shareMenu.el.contains(e.target)) return;
+    if (_shareMenu.anchor && _shareMenu.anchor.contains(e.target)) return;
+    closeShareMenu(false);
+  }, true);
+  _shareMenu.el = el;
+  return el;
+}
+
+function closeShareMenu(restoreFocus) {
+  const el = _shareMenu.el;
+  if (!el || el.classList.contains("hidden")) return;
+  el.classList.add("hidden");
+  _shareMenu.seq += 1; // invalidate in-flight staging for this open
+  if (_shareMenu.anchor) _shareMenu.anchor.setAttribute("aria-expanded", "false");
+  if (restoreFocus && _shareMenu.anchor && document.contains(_shareMenu.anchor)) {
+    _shareMenu.anchor.focus();
+  }
+  _shareMenu.anchor = null;
+  _shareMenu.descriptor = null;
+}
+
+function _renderShareMenu() {
+  const el = _shareMenuEl();
+  const d = _shareMenu.descriptor;
+  if (!d) return;
+  const caps = _shareMenu.caps || {};
+  const stagedFiles = _shareMenu.staged?.share?.files || null;
+  const fileCount = stagedFiles ? stagedFiles.length : (d.fileCount || 1);
+  const canShare = _shareMenu.files
+    ? !!(navigator.canShare && navigator.canShare({ files: _shareMenu.files }))
+    : canShareFileType(d.probeType);
+  const items = shareMenuModel({
+    canShareFiles: canShare,
+    clipboardFiles: caps.clipboard_files,
+    revealLabel: caps.reveal_label,
+    pasteHint: caps.paste_hint,
+    fileCount,
+    downloadLabel: d.downloadLabel,
+  });
+  const hadFocus = el.contains(document.activeElement);
+  const sub = stagedFiles
+    ? stagedFiles.map((f) => f.name).join(", ")
+    : "Preparing export…";
+  el.setAttribute("aria-label", `Share ${d.title}`);
+  el.innerHTML =
+    `<div class="share-menu-title">${escapeHtml(d.title)}</div>` +
+    `<div class="share-menu-sub" title="${escapeHtml(sub)}">${escapeHtml(sub)}</div>` +
+    items.map((it) => `
+      <button type="button" role="menuitem" class="share-menu-item"
+        data-share-action="${it.id}" ${it.enabled ? "" : "disabled aria-disabled=\"true\""}>
+        <span class="share-menu-item-label">${escapeHtml(it.label)}</span>
+        <span class="share-menu-item-hint">${escapeHtml(it.hint)}</span>
+      </button>`).join("");
+  if (hadFocus && !el.classList.contains("hidden")) {
+    const want = _shareMenu.focusedAction;
+    (el.querySelector(`[data-share-action="${want}"]:not([disabled])`)
+      || el.querySelector("[data-share-action]:not([disabled])"))?.focus();
+  }
+}
+
+function _positionShareMenu(anchor) {
+  const el = _shareMenuEl();
+  const rect = anchor.getBoundingClientRect();
+  el.style.visibility = "hidden";
+  el.classList.remove("hidden");
+  const w = el.offsetWidth;
+  const h = el.offsetHeight;
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - w - 8));
+  let top = rect.bottom + 6;
+  if (top + h > window.innerHeight - 8) top = Math.max(8, rect.top - h - 6);
+  el.style.left = `${left}px`;
+  el.style.top = `${top}px`;
+  el.style.visibility = "";
+}
+
+/* descriptor: {title, text, probeType, fileCount, downloadLabel,
+   stage: () => Promise<{share, capabilities}>, download: () => void} */
+function openShareMenu(anchor, descriptor) {
+  const el = _shareMenuEl();
+  if (_shareMenu.anchor === anchor && !el.classList.contains("hidden")) {
+    closeShareMenu(true);
+    return;
+  }
+  closeShareMenu(false);
+  const seq = ++_shareMenu.seq;
+  _shareMenu.anchor = anchor;
+  _shareMenu.descriptor = descriptor;
+  _shareMenu.staged = null;
+  _shareMenu.files = null;
+  anchor.setAttribute("aria-haspopup", "menu");
+  anchor.setAttribute("aria-expanded", "true");
+  _renderShareMenu();
+  _positionShareMenu(anchor);
+  el.querySelector("[data-share-action]:not([disabled])")?.focus();
+
+  // Pre-stage + pre-generate File objects now, while the user reads
+  // the menu, so Share…/Copy are instant on click.
+  _shareCapabilities().then((caps) => {
+    if (seq !== _shareMenu.seq) return;
+    _shareMenu.caps = caps;
+    _renderShareMenu();
+    _positionShareMenu(anchor);
+  });
+  _shareMenu.stagedPromise = Promise.resolve()
+    .then(() => descriptor.stage())
+    .then((staged) => {
+      if (seq !== _shareMenu.seq) return staged;
+      _shareMenu.staged = staged;
+      if (staged.capabilities) _shareMenu.caps = staged.capabilities;
+      _renderShareMenu();
+      _positionShareMenu(anchor);
+      return staged;
+    });
+  _shareMenu.filesPromise = _shareMenu.stagedPromise.then(async (staged) => {
+    const files = [];
+    for (const f of staged.share.files) {
+      const res = await fetch(`/api/share/${staged.share.share_id}/files/${f.index}`);
+      if (!res.ok) throw new Error(`Could not prepare ${f.name} (${res.status})`);
+      const blob = await res.blob();
+      files.push(new File([blob], f.name, { type: f.content_type }));
+    }
+    if (seq === _shareMenu.seq) {
+      _shareMenu.files = files;
+      _renderShareMenu();
+      _positionShareMenu(anchor);
+    }
+    return files;
+  });
+  // Staging failure is surfaced on Copy/Reveal/Share click, not as a
+  // toast just for opening the menu; Download never needs staging.
+  _shareMenu.stagedPromise.catch(() => {});
+  _shareMenu.filesPromise.catch(() => {});
+}
+
+async function _runShareAction(action) {
+  const d = _shareMenu.descriptor;
+  const anchor = _shareMenu.anchor;
+  if (!d) return;
+  if (action === "download") {
+    closeShareMenu(true);
+    d.download();
+    return;
+  }
+  if (action === "share") {
+    // Fast path: pre-generated files -> share() synchronously inside
+    // this click's user activation.
+    const ready = _shareMenu.files;
+    closeShareMenu(true);
+    try {
+      const files = ready || (await _shareMenu.filesPromise);
+      if (!navigator.canShare || !navigator.canShare({ files })) {
+        toast("This browser can't share that file type — use Copy file or Download.", "warn");
+        return;
+      }
+      await navigator.share({ title: d.title, text: d.text || d.title, files });
+    } catch (err) {
+      if (err.name !== "AbortError") {
+        toast(`Share failed: ${err.message} — use Copy file or Download.`, "warn");
+      }
+    }
+    return;
+  }
+  closeShareMenu(true);
+  try {
+    const staged = _shareMenu.staged || (await _shareMenu.stagedPromise);
+    const shareId = staged.share.share_id;
+    const count = staged.share.files.length;
+    if (action === "copy") {
+      const out = await api(`/api/share/${shareId}/copy`, { method: "POST" });
+      const hint = out.paste_hint ? ` — ${out.paste_hint.toLowerCase()}` : "";
+      toast(`Copied ${count === 1 ? staged.share.files[0].name : `${count} files`}${hint}.`, "ok");
+    } else if (action === "reveal") {
+      await api(`/api/share/${shareId}/reveal`, { method: "POST" });
+    }
+  } catch (err) {
+    toast(err.message, "err");
+  }
+  void anchor;
+}
+
+/* ---- Share descriptors per surface ---- */
+function _trailShareDescriptor(trail) {
+  const fmt = preferredExportFmt();
+  const mime = fmt === "kml" ? "application/vnd.google-earth.kml+xml"
+    : fmt === "geojson" ? "application/geo+json" : "application/gpx+xml";
+  return {
+    title: trail.name || "Trail",
+    text: `${trail.name || "Trail"} (GPX from FindTrails)`,
+    probeType: mime,
+    fileCount: 1,
+    downloadLabel: `Download ${fmt.toUpperCase()}`,
+    stage: () => api("/api/share/stage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "trail", trail_id: Number(trail.id), fmt }),
+    }),
+    download: () => triggerDownload(Number(trail.id), fmt),
+  };
+}
+
+window.openTrailShareMenu = (anchor, trailId) => {
+  const trail = _libraryTrailById(trailId) || { id: trailId, name: "Trail" };
+  openShareMenu(anchor, _trailShareDescriptor(trail));
+};
+
+function _tripShareDescriptor(trip) {
+  const datePrefix = document.getElementById("trip-date-prefix")?.checked !== false;
+  return {
+    title: trip.name || "Trip",
+    text: `${trip.name || "Trip"} — ${(trip.trails || []).length} trail GPX files from FindTrails`,
+    probeType: "application/gpx+xml",
+    fileCount: (trip.trails || []).length || 1,
+    downloadLabel: "Download .zip",
+    stage: () => api("/api/share/stage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "trip", trip_id: Number(trip.id), date_prefix: datePrefix }),
+    }),
+    download: () => exportTripZip(),
+  };
+}
+
+function _snapshotShareDescriptor() {
+  const fmt = _snapshotFormat();
+  const mime = fmt === "jpeg" ? "image/jpeg" : "image/png";
+  const ext = fmt === "jpeg" ? "jpg" : "png";
+  const filename = `${snapshotState.meta?.fileBase || "findtrails-map"}-snapshot.${ext}`;
+  return {
+    title: snapshotState.meta?.title || "FindTrails Map Snapshot",
+    text: snapshotState.meta?.statsLine || "Trail map from FindTrails",
+    probeType: mime,
+    fileCount: 1,
+    downloadLabel: "Download image",
+    stage: async () => {
+      const blob = await _taggedSnapshotBlob(fmt, _snapshotIncludeGps());
+      const form = new FormData();
+      form.append("file", blob, filename);
+      form.append("name", filename);
+      form.append("title", snapshotState.meta?.title || "Map Snapshot");
+      return api("/api/share/stage-snapshot", { method: "POST", body: form });
+    },
+    download: () => document.getElementById("btn-snapshot-download")?.click(),
+  };
+}
+
+function _galleryShareDescriptor(item) {
+  const mime = item.format === "jpeg" ? "image/jpeg" : "image/png";
+  return {
+    title: item.title || "Map Snapshot",
+    text: item.statsLine || "Trail map from FindTrails",
+    probeType: mime,
+    fileCount: 1,
+    downloadLabel: "Download image",
+    stage: () => api("/api/share/stage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "snapshot", snapshot_id: item.id }),
+    }),
+    download: () => downloadGalleryItem(),
+  };
+}
+
+/* Drawer / trip / gallery share triggers (row + popup use the
+   delegated data-action="open-share"). */
+document.getElementById("btn-elev-share")?.addEventListener("click", (e) => {
+  if (state.selectedTrailId != null) {
+    window.openTrailShareMenu(e.currentTarget, state.selectedTrailId);
+  }
+});
+document.getElementById("btn-trip-share")?.addEventListener("click", (e) => {
+  if (tripsState.current) openShareMenu(e.currentTarget, _tripShareDescriptor(tripsState.current));
+});
+document.getElementById("btn-gallery-share")?.addEventListener("click", (e) => {
+  if (galleryState.current) openShareMenu(e.currentTarget, _galleryShareDescriptor(galleryState.current));
+});
 
 
 /* ==================== SEND TO DEVICE MODAL ==================== */
@@ -12199,8 +12599,7 @@ async function openMapSnapshot(mode) {
   document.getElementById("snapshot-subtitle").textContent = "Capturing map…";
   _setSnapshotActionsEnabled(false);
   const shareBtn = document.getElementById("btn-snapshot-share");
-  shareBtn.classList.toggle(
-    "hidden", !(navigator.canShare && typeof File !== "undefined"));
+  shareBtn.classList.remove("hidden"); // menu gates Share… per type; Copy/Reveal/Download always offered
   document.getElementById("snapshot-modal").classList.remove("hidden");
   _showSnapshotLoading("Capturing map…");
 
@@ -12317,33 +12716,10 @@ document.getElementById("btn-snapshot-download").addEventListener("click", async
   }
 });
 
-document.getElementById("btn-snapshot-share").addEventListener("click", async () => {
+document.getElementById("btn-snapshot-share").addEventListener("click", (e) => {
   if (!snapshotState.compositeCanvas) return;
-  const btn = document.getElementById("btn-snapshot-share");
-  if (!_setBtnBusy(btn, true, "Sharing…")) return;
-  try {
-    const fmt = _snapshotFormat();
-    const mime = fmt === "jpeg" ? "image/jpeg" : "image/png";
-    const ext = fmt === "jpeg" ? "jpg" : "png";
-    const blob = await _taggedSnapshotBlob(fmt, _snapshotIncludeGps());
-    const filename = `${snapshotState.meta?.fileBase || "findtrails-map"}-snapshot.${ext}`;
-    const file = new File([blob], filename, { type: mime });
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      await navigator.share({
-        title: snapshotState.meta?.title || "FindTrails Map Snapshot",
-        text: snapshotState.meta?.statsLine || "Trail map from FindTrails",
-        files: [file],
-      });
-    } else {
-      toast("Native file sharing is not supported in this browser — use Copy or Download.", "warn");
-    }
-  } catch (err) {
-    if (err.name !== "AbortError") toast(`Share failed: ${err.message}`, "warn");
-  } finally {
-    _setBtnBusy(btn, false);
-  }
+  openShareMenu(e.currentTarget, _snapshotShareDescriptor());
 });
-
 document.getElementById("btn-snapshot-print").addEventListener("click", async () => {
   if (!snapshotState.compositeCanvas) return;
   const btn = document.getElementById("btn-snapshot-print");
@@ -13365,6 +13741,7 @@ async function openTrip(tripId, { preserveSelection = false, fitMap = true } = {
       _loadingShellHtml("Loading trip trails…", "skeleton-row", 3);
     document.getElementById("btn-trip-send").disabled = true;
     document.getElementById("btn-trip-export").disabled = true;
+    document.getElementById("btn-trip-share").disabled = true;
     tripsState.map?.getSource("trip-lines")
       ?.setData({ type: "FeatureCollection", features: [] });
     _setAriaBusy(document.getElementById("trip-detail-view"), true);
@@ -13435,6 +13812,7 @@ function renderTripDetail(fitMap = true) {
   const hasTrails = (trip.trails || []).length > 0;
   document.getElementById("btn-trip-send").disabled = !hasTrails;
   document.getElementById("btn-trip-export").disabled = !hasTrails;
+  document.getElementById("btn-trip-share").disabled = !hasTrails;
 
   const listEl = document.getElementById("trip-trails-list");
   if (!hasTrails) {

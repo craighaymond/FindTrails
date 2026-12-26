@@ -3460,3 +3460,186 @@ def api_delete_snapshot(snapshot_id: str) -> dict[str, Any]:
     if not delete_snapshot(snapshot_id):
         raise HTTPException(status_code=404, detail="Snapshot not found")
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- share menu
+# Stage export copies under data/shares/<id>/ (app/share.py) so the OS
+# clipboard can carry file references and Reveal can select a real
+# file. Auth middleware covers every /api/* route; clients address a
+# staged share by server ID (+ file index) only — never by path.
+
+class ShareStageRequest(BaseModel):
+    kind: str  # trail | trip | snapshot
+    trail_id: int | None = None
+    trip_id: int | None = None
+    snapshot_id: str | None = None
+    fmt: str | None = None
+    date_prefix: bool = True
+
+
+def _share_payload(manifest: dict[str, Any]) -> dict[str, Any]:
+    from app.share import share_capabilities
+
+    return {"share": manifest, "capabilities": share_capabilities()}
+
+
+def _stage_or_http(items: list[tuple[str, bytes]], title: str) -> dict[str, Any]:
+    from app.share import ShareError, stage_share_files
+
+    try:
+        return _share_payload(stage_share_files(items, title=title))
+    except ShareError as exc:
+        status = 413 if "too large" in str(exc) or "limited" in str(exc) else 400
+        raise HTTPException(status_code=status, detail=str(exc))
+
+
+@app.get("/api/share/capabilities")
+def api_share_capabilities() -> dict[str, Any]:
+    from app.share import share_capabilities
+
+    return share_capabilities()
+
+
+@app.post("/api/share/stage")
+def api_share_stage(req: ShareStageRequest) -> dict[str, Any]:
+    kind = (req.kind or "").strip().lower()
+    if kind == "trail":
+        if not req.trail_id:
+            raise HTTPException(status_code=400, detail="trail_id is required")
+        trail = get_trail_by_id(req.trail_id, include_geojson=False)
+        if not trail:
+            raise HTTPException(status_code=404, detail="Trail not found")
+        path = Path(trail["file_path"])
+        if not path.exists():
+            raise HTTPException(status_code=404, detail="GPX file missing on disk")
+        chosen = (req.fmt or load_settings().preferred_export_format or "gpx").lower().strip()
+        if chosen not in ("gpx", "kml", "geojson"):
+            raise HTTPException(status_code=400, detail="Format must be gpx, kml, or geojson")
+        stem = Path(trail["filename"]).stem or trail["name"]
+        if chosen == "gpx":
+            data = path.read_bytes()
+        else:
+            from app.formats import export_gpx_as_geojson, export_gpx_as_kml
+
+            raw = path.read_bytes()
+            data = (
+                export_gpx_as_kml(raw, trail["name"])
+                if chosen == "kml"
+                else export_gpx_as_geojson(raw, trail["name"])
+            )
+            if isinstance(data, str):
+                data = data.encode("utf-8")
+        return _stage_or_http([(f"{stem}.{chosen}", data)], trail["name"])
+    if kind == "trip":
+        if not req.trip_id:
+            raise HTTPException(status_code=400, detail="trip_id is required")
+        trip = _trip_or_404(req.trip_id)
+        if not trip["trails"]:
+            raise HTTPException(status_code=400, detail="This trip has no trails yet")
+        items: list[tuple[str, bytes]] = []
+        missing = 0
+        for member in trip["trails"]:
+            payload = _trip_member_payload(trip, member, req.date_prefix)
+            if payload is None:
+                missing += 1
+                continue
+            items.append(payload)
+        if not items:
+            raise HTTPException(status_code=404, detail="No matching trail files found on disk")
+        out = _stage_or_http(items, trip["name"])
+        if missing:
+            out["missing"] = missing
+        return out
+    if kind == "snapshot":
+        if not req.snapshot_id:
+            raise HTTPException(status_code=400, detail="snapshot_id is required")
+        found = get_snapshot(req.snapshot_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="Snapshot not found")
+        record, image_path = found
+        ext = "jpg" if record["format"] == "jpeg" else "png"
+        base = record.get("fileBase") or "findtrails-map"
+        return _stage_or_http(
+            [(f"{base}-snapshot.{ext}", image_path.read_bytes())],
+            record.get("title") or "Map Snapshot",
+        )
+    raise HTTPException(status_code=400, detail="kind must be trail, trip, or snapshot")
+
+
+@app.post("/api/share/stage-snapshot")
+async def api_share_stage_snapshot(
+    file: UploadFile = File(...),
+    name: str = Form("findtrails-map-snapshot.png"),
+    title: str = Form("Map Snapshot"),
+) -> dict[str, Any]:
+    """Stage an unsaved snapshot-modal capture for Copy file / Reveal.
+
+    The bytes are sniffed (PNG/JPEG) and capped like gallery saves;
+    the client filename is sanitized by the staging layer.
+    """
+    from app.snapshots import sniff_image_format
+
+    image = await file.read(MAX_SNAPSHOT_BYTES + 1)
+    if len(image) > MAX_SNAPSHOT_BYTES:
+        raise HTTPException(status_code=413, detail="Snapshot image too large (20 MB max)")
+    fmt = sniff_image_format(image)
+    if fmt is None:
+        raise HTTPException(status_code=400, detail="Snapshot must be a PNG or JPEG image")
+    ext = "jpg" if fmt == "jpeg" else "png"
+    stem = Path(name or "findtrails-map-snapshot").stem
+    return _stage_or_http([(f"{stem}.{ext}", image)], title)
+
+
+def _staged_or_404(share_id: str):
+    from app.share import get_staged_share
+
+    found = get_staged_share(share_id)
+    if found is None:
+        raise HTTPException(
+            status_code=404,
+            detail="This share has expired — open the Share menu again.",
+        )
+    return found
+
+
+@app.get("/api/share/{share_id}/files/{index}")
+def api_share_file(share_id: str, index: int) -> Response:
+    manifest, paths = _staged_or_404(share_id)
+    if index < 0 or index >= len(paths):
+        raise HTTPException(status_code=404, detail="Shared file not found")
+    entry = manifest["files"][index]
+    return FileResponse(
+        path=str(paths[index]),
+        media_type=entry["content_type"],
+        filename=entry["name"],
+    )
+
+
+@app.post("/api/share/{share_id}/copy")
+def api_share_copy(share_id: str) -> dict[str, Any]:
+    from app.share import ShareError, copy_files_to_clipboard, share_capabilities
+
+    manifest, paths = _staged_or_404(share_id)
+    try:
+        copy_files_to_clipboard(paths)
+    except ShareError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    caps = share_capabilities()
+    return {
+        "status": "copied",
+        "count": len(paths),
+        "names": [f["name"] for f in manifest["files"]],
+        "paste_hint": caps["paste_hint"],
+    }
+
+
+@app.post("/api/share/{share_id}/reveal")
+def api_share_reveal(share_id: str) -> dict[str, Any]:
+    from app.share import ShareError, reveal_files
+
+    manifest, paths = _staged_or_404(share_id)
+    try:
+        reveal_files(paths)
+    except ShareError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "revealed", "count": len(paths)}

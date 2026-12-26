@@ -199,6 +199,7 @@
               <a id="elev-globe" class="btn btn-sm btn-ghost icon-btn globe-btn hidden" target="_blank" rel="noopener" title="Search Google for this trail" aria-label="Search Google for this trail" style="text-decoration:none;">🌐</a>
               <span class="muted small" id="elev-stats"></span>
             </div>
+            <button class="btn btn-sm" id="btn-elev-share" type="button" aria-haspopup="menu" aria-expanded="false" title="Share, copy, reveal, or download this trail file">Share…</button>
             <button class="btn btn-sm btn-ghost" id="btn-close-elev" aria-label="Close elevation profile" type="button">✕</button>
           </div>
           <div id="elev-chart-container" class="elev-chart-container"></div>
@@ -236,6 +237,7 @@
               <button class="btn btn-primary" id="btn-trip-add-trails" type="button">＋ Add trails</button>
               <button class="btn" id="btn-trip-send" type="button" title="Send every trail in this trip to a plugged-in Garmin in one operation">↗ Send trip to device</button>
               <button class="btn" id="btn-trip-export" type="button" title="Download this trip's GPX files as a .zip">Export .zip</button>
+              <button class="btn" id="btn-trip-share" type="button" aria-haspopup="menu" aria-expanded="false" title="Share, copy, reveal, or download this trip's GPX files">Share…</button>
               <label class="trips-archived-toggle" title="Prefix course names with their trip date (2027-04-12 Trail Name) so they sort chronologically on the device. Copies only — library trails are untouched."><input type="checkbox" id="trip-date-prefix" checked /> Date-prefix names</label>
               <button class="btn btn-sm btn-ghost" id="btn-trip-edit" type="button">Edit details</button>
               <button class="btn btn-sm btn-ghost" id="btn-trip-duplicate" type="button">Duplicate</button>
@@ -1279,7 +1281,7 @@
       <div class="snapshot-actions">
         <button class="btn btn-primary" id="btn-snapshot-copy" type="button">📋 Copy Image</button>
         <button class="btn" id="btn-snapshot-download" type="button">⬇ Download</button>
-        <button class="btn hidden" id="btn-snapshot-share" type="button">📤 Share</button>
+        <button class="btn" id="btn-snapshot-share" type="button" aria-haspopup="menu" aria-expanded="false" title="Share, copy, reveal, or download this snapshot file">📤 Share…</button>
         <button class="btn btn-ghost" id="btn-snapshot-print" type="button">🖨 Print / Save PDF</button>
         <button class="btn" id="btn-snapshot-gallery-save" type="button" title="Keep this snapshot in the in-app gallery">🖼 Save to Gallery</button>
       </div>
@@ -1317,6 +1319,7 @@
           <button class="btn btn-ghost" id="btn-gallery-back" type="button">← Back to gallery</button>
           <button class="btn" id="btn-gallery-download" type="button">⬇ Download</button>
           <button class="btn" id="btn-gallery-copy" type="button">📋 Copy Image</button>
+          <button class="btn" id="btn-gallery-share" type="button" aria-haspopup="menu" aria-expanded="false" title="Share, copy, reveal, or download this snapshot file">Share…</button>
           <button class="btn btn-danger-ghost" id="btn-gallery-delete" type="button">🗑 Delete</button>
         </div>
       </div>
