@@ -103,7 +103,7 @@ def test_profile_file_change_misses(env, monkeypatch):
     url = f"/api/trails/{trail['id']}/profile"
     client.get(url, headers=AUTH)
     path.write_bytes(GPX.replace(b"340", b"940"))  # size same, mtime moves
-    import os, time
+    import os
     st = path.stat()
     os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
     client.get(url, headers=AUTH)
