@@ -423,6 +423,74 @@ def detect_trail_activity(
     return "hike"
 
 
+# Industry-standard pace defaults (hike = Naismith's Rule). These mirror
+# AppSettings defaults in app/config.py exactly; 'Reset values' in
+# Settings restores them, and estimate basis labels compare against them.
+STANDARD_PACES: dict[str, dict[str, float | None]] = {
+    "hike": {"flat_mph": 3.0, "climb_ft_per_hr": 2000.0},
+    "bike": {"flat_mph": 8.0, "climb_ft_per_hr": 3000.0},
+    "horse": {"flat_mph": 4.0, "climb_ft_per_hr": None},
+    "ohv": {"flat_mph": 12.0, "climb_ft_per_hr": None},
+    "ski": {"flat_mph": 4.5, "climb_ft_per_hr": None},
+}
+
+_PACE_SETTING_FIELDS = {
+    "hike": ("hike_pace_mph", "hike_climb_ft_per_hr"),
+    "bike": ("bike_pace_mph", "bike_climb_ft_per_hr"),
+    "horse": ("horse_pace_mph", None),
+    "ohv": ("ohv_pace_mph", None),
+    "ski": ("ski_pace_mph", None),
+}
+
+
+def pace_basis(activity: str, settings: Any | None = None) -> dict[str, Any]:
+    """Effective flat/climb pace for an activity + whether it is the
+    standard default or the user's own Settings value. Horse/ski climb
+    derives from the hike climb setting (x1.15 / x0.9, as before)."""
+    act = activity if activity in STANDARD_PACES else "hike"
+    std = STANDARD_PACES[act]
+    flat_field, climb_field = _PACE_SETTING_FIELDS[act]
+    flat = float(getattr(settings, flat_field, std["flat_mph"]) or std["flat_mph"])
+    climb: float | None
+    if climb_field:
+        climb = float(getattr(settings, climb_field, std["climb_ft_per_hr"]) or std["climb_ft_per_hr"])
+        is_std = flat == std["flat_mph"] and climb == std["climb_ft_per_hr"]
+    elif act in ("horse", "ski"):
+        hike_climb = float(getattr(settings, "hike_climb_ft_per_hr", 2000.0) or 2000.0)
+        climb = hike_climb * (1.15 if act == "horse" else 0.9)
+        is_std = flat == std["flat_mph"] and hike_climb == 2000.0
+    else:  # ohv: distance only, no climb term
+        climb = None
+        is_std = flat == std["flat_mph"]
+    return {
+        "activity": act,
+        "flat_mph": flat,
+        "climb_ft_per_hr": round(climb) if climb else None,
+        "basis": "standard" if is_std else "your settings",
+    }
+
+
+def estimate_activity_detail(
+    distance_km: float,
+    elevation_gain_m: float,
+    activity: str = "hike",
+    settings: Any | None = None,
+) -> dict[str, Any]:
+    """Estimated moving time + the pace basis behind it (for tooltips)."""
+    basis = pace_basis(activity, settings)
+    if distance_km <= 0:
+        return {"minutes": 0, **basis}
+    dist_mi = distance_km * 0.621371
+    gain_ft = max(0.0, elevation_gain_m) * 3.28084
+    act = basis["activity"]
+    flat_floor = 1.0 if act in ("ohv", "bike", "horse") else 0.5
+    hours = dist_mi / max(flat_floor, basis["flat_mph"])
+    if basis["climb_ft_per_hr"]:
+        climb_floor = {"bike": 300.0, "horse": 250.0}.get(act, 200.0)
+        hours += gain_ft / max(climb_floor, float(basis["climb_ft_per_hr"]))
+    return {"minutes": max(5, round(hours * 60)), **basis}
+
+
 def estimate_activity_minutes(
     distance_km: float,
     elevation_gain_m: float,
@@ -433,31 +501,7 @@ def estimate_activity_minutes(
     Activity-aware trail duration estimate in minutes.
     Hiking defaults to Naismith's Rule (3.0 mph flat + 2,000 ft/hr climb) and respects user Settings.
     """
-    if distance_km <= 0:
-        return 0
-    dist_mi = distance_km * 0.621371
-    gain_ft = max(0.0, elevation_gain_m) * 3.28084
-
-    hike_mph = float(getattr(settings, "hike_pace_mph", 3.0) or 3.0)
-    climb_fph = float(getattr(settings, "hike_climb_ft_per_hr", 2000.0) or 2000.0)
-    bike_mph = float(getattr(settings, "bike_pace_mph", 8.0) or 8.0)
-    bike_climb_fph = float(getattr(settings, "bike_climb_ft_per_hr", 3000.0) or 3000.0)
-    horse_mph = float(getattr(settings, "horse_pace_mph", 4.0) or 4.0)
-    ohv_mph = float(getattr(settings, "ohv_pace_mph", 12.0) or 12.0)
-    ski_mph = float(getattr(settings, "ski_pace_mph", 4.5) or 4.5)
-
-    if activity == "ohv":
-        hours = dist_mi / max(1.0, ohv_mph)
-    elif activity == "bike":
-        hours = (dist_mi / max(1.0, bike_mph)) + (gain_ft / max(300.0, bike_climb_fph))
-    elif activity == "horse":
-        hours = (dist_mi / max(1.0, horse_mph)) + (gain_ft / max(250.0, climb_fph * 1.15))
-    elif activity == "ski":
-        hours = (dist_mi / max(0.5, ski_mph)) + (gain_ft / max(200.0, climb_fph * 0.9))
-    else:
-        hours = (dist_mi / max(0.5, hike_mph)) + (gain_ft / max(200.0, climb_fph))
-
-    return max(5, round(hours * 60))
+    return estimate_activity_detail(distance_km, elevation_gain_m, activity, settings)["minutes"]
 
 
 def estimate_hike_minutes(distance_km: float, elevation_gain_m: float) -> int:
@@ -624,7 +668,8 @@ def extract_elevation_profile(
         gpx_type=gpx_type,
         activities=activities,
     )
-    est_min = estimate_activity_minutes(cum_km, gain_m, activity=activity, settings=settings)
+    est = estimate_activity_detail(cum_km, gain_m, activity=activity, settings=settings)
+    est_min = est["minutes"]
 
     return {
         "has_elevation": has_ele,
@@ -637,6 +682,9 @@ def extract_elevation_profile(
         "elevation_loss_m": round(loss_m, 1),
         "est_hike_min": est_min,
         "est_activity": activity,
+        "est_flat_mph": est["flat_mph"],
+        "est_climb_ft_per_hr": est["climb_ft_per_hr"],
+        "est_basis": est["basis"],
         "recorded_min": recorded_min,
         "start": {"lat": round(raw_pts[0][0], 6), "lon": round(raw_pts[0][1], 6)},
         "end": {"lat": round(raw_pts[-1][0], 6), "lon": round(raw_pts[-1][1], 6)},
@@ -827,9 +875,14 @@ def analyze_recorded_paces(
             continue
 
         raw_avg_mph = round(b["dist_mi"] / b["hours"], 2)
+        # Sufficiency gates for one-click 'Use my stats': only buckets
+        # with real measured flat/climb data may overwrite Settings.
+        # OHV has no climb term; its raw average is the flat value.
+        flat_sufficient = b["flat_hr"] >= 0.05 or act == "ohv"
         flat_pace_mph = round(b["flat_mi"] / b["flat_hr"], 2) if b["flat_hr"] >= 0.05 else raw_avg_mph
         climb_fph: int | None = None
-        if act != "ohv" and b["up_hr"] >= 0.05 and b["up_ft"] >= 100.0:
+        climb_sufficient = act != "ohv" and b["up_hr"] >= 0.05 and b["up_ft"] >= 100.0
+        if climb_sufficient:
             climb_fph = round(b["up_ft"] / b["up_hr"])
 
         summary.append(
@@ -842,6 +895,12 @@ def analyze_recorded_paces(
                 "naismith_pace_mph": flat_pace_mph,
                 "fit_climb_fph": climb_fph,
                 "raw_avg_mph": raw_avg_mph,
+                "flat_sufficient": flat_sufficient,
+                "climb_sufficient": climb_sufficient,
+                "flat_hours": round(b["flat_hr"], 3),
+                "climb_hours": round(b["up_hr"], 3),
+                "standard_flat_mph": STANDARD_PACES[act]["flat_mph"],
+                "standard_climb_ft_per_hr": STANDARD_PACES[act]["climb_ft_per_hr"],
             }
         )
 
