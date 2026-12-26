@@ -22,6 +22,7 @@
     </div>
     <nav class="tabs" role="tablist" aria-label="FindTrails sections">
       <button type="button" class="tab-btn active" data-tab="map" id="tab-btn-map" role="tab" aria-selected="true" aria-controls="tab-map">My Trails</button>
+      <button type="button" class="tab-btn" data-tab="trips" id="tab-btn-trips" role="tab" aria-selected="false" aria-controls="tab-trips">My Trips</button>
       <button type="button" class="tab-btn" data-tab="explore" id="tab-btn-explore" role="tab" aria-selected="false" aria-controls="tab-explore">Explore</button>
       <button type="button" class="tab-btn" data-tab="discover" id="tab-btn-discover" role="tab" aria-selected="false" aria-controls="tab-discover">
         Trail Search
@@ -198,6 +199,49 @@
             <button class="btn btn-sm btn-ghost" id="btn-close-elev" aria-label="Close elevation profile" type="button">✕</button>
           </div>
           <div id="elev-chart-container" class="elev-chart-container"></div>
+        </div>
+      </div>
+    </section>
+
+
+    <!-- TAB: MY TRIPS -->
+    <section id="tab-trips" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-trips">
+      <div class="trips-layout">
+        <div id="trips-list-view">
+          <div class="trips-header">
+            <div>
+              <h2>My Trips</h2>
+              <p class="muted small">Plan a trip from trails in your My Trails library — add dates and notes, then send the whole trip to your device in one go.</p>
+            </div>
+            <div class="trips-header-actions">
+              <label class="trips-archived-toggle"><input type="checkbox" id="trips-show-archived" /> Show archived</label>
+              <button class="btn btn-primary" id="btn-create-trip" type="button">＋ Create New Trip</button>
+            </div>
+          </div>
+          <div id="trips-list" class="trips-grid"></div>
+        </div>
+
+        <div id="trip-detail-view" class="hidden">
+          <button class="btn btn-sm btn-ghost" id="btn-trip-back" type="button">← All trips</button>
+          <div class="trip-detail-header">
+            <div>
+              <h2 id="trip-detail-name"></h2>
+              <div class="muted small" id="trip-detail-meta"></div>
+              <p class="trip-detail-notes" id="trip-detail-notes"></p>
+            </div>
+            <div class="trip-detail-actions">
+              <button class="btn btn-primary" id="btn-trip-add-trails" type="button">＋ Add trails</button>
+              <button class="btn" id="btn-trip-send" type="button" title="Send every trail in this trip to a plugged-in Garmin in one operation">↗ Send trip to device</button>
+              <button class="btn" id="btn-trip-export" type="button" title="Download this trip's GPX files as a .zip">Export .zip</button>
+              <label class="trips-archived-toggle" title="Prefix course names with their trip date (2027-04-12 Trail Name) so they sort chronologically on the device. Copies only — library trails are untouched."><input type="checkbox" id="trip-date-prefix" checked /> Date-prefix names</label>
+              <button class="btn btn-sm btn-ghost" id="btn-trip-edit" type="button">Edit details</button>
+              <button class="btn btn-sm btn-ghost" id="btn-trip-duplicate" type="button">Duplicate</button>
+              <button class="btn btn-sm btn-ghost" id="btn-trip-archive" type="button">Archive</button>
+              <button class="btn btn-sm btn-ghost btn-danger-ghost" id="btn-trip-delete" type="button">🗑 Delete trip</button>
+            </div>
+          </div>
+          <div id="trip-map" class="trip-map"></div>
+          <div id="trip-trails-list" class="trip-trails-list"></div>
         </div>
       </div>
     </section>
@@ -824,6 +868,78 @@
             <strong style="color:#fb923c;">Strava Route Builder ↗</strong>
             <span class="muted small">Exports your selected trail(s) from My Trails to your Downloads folder and opens strava.com/routes/new so you can import a planned route.</span>
           </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- TRIP DETAILS MODAL -->
+  <div id="trip-edit-modal" class="modal-backdrop hidden">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="trip-edit-title" tabindex="-1">
+      <div class="modal-header">
+        <h3 id="trip-edit-title">Create New Trip</h3>
+        <button class="btn btn-sm btn-ghost" id="btn-close-trip-edit" type="button" aria-label="Close dialog" title="Close (Esc)">✕</button>
+      </div>
+      <div class="modal-section trip-form">
+        <label class="field"><span>Trip name</span>
+          <input type="text" id="trip-form-name" maxlength="120" placeholder="Moab Weekend" />
+        </label>
+        <div class="trip-form-row">
+          <label class="field"><span>Start date (optional)</span>
+            <input type="date" id="trip-form-start" />
+          </label>
+          <label class="field"><span>End date (optional)</span>
+            <input type="date" id="trip-form-end" />
+          </label>
+        </div>
+        <label class="field"><span>Notes (optional)</span>
+          <textarea id="trip-form-notes" rows="3" maxlength="2000" placeholder="Campground, permits, who's coming…"></textarea>
+        </label>
+        <div class="trip-form-actions">
+          <button class="btn btn-ghost" id="btn-trip-form-cancel" type="button">Cancel</button>
+          <button class="btn btn-primary" id="btn-trip-form-save" type="button">Create trip</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TRIP ADD-TRAILS PICKER MODAL -->
+  <div id="trip-picker-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="trip-picker-title" tabindex="-1">
+      <div class="modal-header">
+        <div>
+          <h3 id="trip-picker-title">Add trails from My Trails</h3>
+          <div class="muted small" id="trip-picker-subtitle"></div>
+        </div>
+        <button class="btn btn-sm btn-ghost" id="btn-close-trip-picker" type="button" aria-label="Close dialog" title="Close (Esc)">✕</button>
+      </div>
+      <div class="modal-section">
+        <div class="trip-picker-filters">
+          <input type="search" id="trip-picker-search" aria-label="Filter My Trails by name or place" placeholder="Filter by name or place..." />
+          <select id="trip-picker-state" aria-label="Filter by state or region"><option value="">All States / Regions</option></select>
+          <select id="trip-picker-difficulty" aria-label="Filter by difficulty">
+            <option value="">Any difficulty</option>
+            <option value="green">● Green / Easy</option>
+            <option value="blue">■ Blue / Moderate</option>
+            <option value="black">◆ Black / Hard</option>
+            <option value="double">◆◆ Double Black</option>
+            <option value="unknown">? Unknown</option>
+          </select>
+          <select id="trip-picker-type" aria-label="Filter by trail type">
+            <option value="">Any type</option>
+            <option value="hiking">Hiking</option>
+            <option value="bike">Bike</option>
+            <option value="horse">Horse</option>
+            <option value="ohv">4WD</option>
+            <option value="ski">Ski</option>
+          </select>
+        </div>
+        <div id="trip-picker-list" class="send-trails-list trip-picker-list"></div>
+        <div class="trip-form-actions">
+          <span class="muted small" id="trip-picker-count"></span>
+          <button class="btn btn-ghost" id="btn-trip-picker-cancel" type="button">Cancel</button>
+          <button class="btn btn-primary" id="btn-trip-picker-add" type="button" disabled>Add (0)</button>
         </div>
       </div>
     </div>

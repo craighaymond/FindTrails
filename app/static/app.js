@@ -2489,6 +2489,7 @@ function renderTrailList() {
           ${isDevice ? `<span class="mini-tag device">⌚ Device</span>` : ""}
           <span class="mini-tag ${rtCls}">${escapeHtml(rt)}</span>
           ${difficultyBadgeHtml(t.difficulty)}
+          ${(tripsState.memberships[String(t.id)] || []).length ? `<span class="mini-tag trip-badge" title="In trip: ${escapeHtml((tripsState.memberships[String(t.id)] || []).join(", "))}">🧳 ${escapeHtml((tripsState.memberships[String(t.id)] || []).join(", "))}</span>` : ""}
           <span>${distLabel}</span>
           <span class="muted">${elevLabel}</span>
           ${t.gpx_date ? `<span class="muted" title="Original GPX date">📅 ${escapeHtml(t.gpx_date)}</span>` : ""}
@@ -12488,6 +12489,717 @@ window.addEventListener("pageshow", (e) => {
   // bfcache restore: the pagehide flush already ran, but this is a live
   // page again — allow the next real unload to flush too.
   if (e.persisted) _uiStateFlushedOnUnload = false;
+});
+
+/* ==================== MY TRIPS ====================
+   Trip-centric flow (Craig's method): create a trip here, add details,
+   then add trails from the My Trails library via the picker. A trip is
+   an ordered playlist of library trails — membership only, library
+   trails are never copied or deleted by trip actions. */
+const tripsState = {
+  trips: [],
+  current: null, // full trip detail incl. trails[]
+  showArchived: false,
+  editingTripId: null, // null = create
+  pickerSelected: new Set(),
+  map: null,
+  mapLoaded: false,
+  selectedTrailId: null,
+  memberships: {}, // trail_id -> [trip names], for the My Trails badge
+};
+const TRIP_DAY_COLORS = ["#ff6b2b", "#38bdf8", "#4ade80", "#f472b6", "#facc15", "#a78bfa", "#2dd4bf", "#fb923c"];
+
+function _tripDateLabel(trip) {
+  if (!trip.start_date && !trip.end_date) return "No dates set";
+  const fmt = (iso) => {
+    const d = new Date(`${iso}T12:00:00`);
+    return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  };
+  if (trip.start_date && trip.end_date && trip.start_date !== trip.end_date) {
+    return `${fmt(trip.start_date)} – ${fmt(trip.end_date)}`;
+  }
+  return fmt(trip.start_date || trip.end_date);
+}
+
+function _tripDayKey(member) {
+  return member.day_date || member.day_label || "";
+}
+
+function _tripDayLabel(trip, member) {
+  if (member.day_date) {
+    const d = new Date(`${member.day_date}T12:00:00`);
+    const pretty = Number.isNaN(d.getTime())
+      ? member.day_date
+      : d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+    if (trip.start_date) {
+      const dayNum = Math.round((d - new Date(`${trip.start_date}T12:00:00`)) / 86400000) + 1;
+      if (dayNum >= 1) return `Day ${dayNum} · ${pretty}`;
+    }
+    return pretty;
+  }
+  return member.day_label || "Unscheduled";
+}
+
+async function loadTrips() {
+  try {
+    const data = await api(`/api/trips?include_archived=${tripsState.showArchived ? "true" : "false"}`);
+    tripsState.trips = data.trips || [];
+  } catch (err) {
+    toast(`Could not load trips: ${err.message}`, "err");
+    tripsState.trips = [];
+  }
+  renderTripsList();
+}
+
+async function loadTripMemberships() {
+  try {
+    const data = await api("/api/trips/memberships");
+    tripsState.memberships = data.memberships || {};
+    renderTrailList();
+  } catch { /* badge is decorative; never block the library */ }
+}
+
+function renderTripsList() {
+  const el = document.getElementById("trips-list");
+  if (!el) return;
+  if (!tripsState.trips.length) {
+    el.innerHTML = `<div class="empty-state trips-empty">
+      <strong>No trips yet.</strong><br/>
+      Create a trip, add dates if you have them, then pick trails from your
+      My Trails library. Send the whole trip to your device in one go when you're ready.
+      <br/><button class="btn btn-primary" type="button" data-trip-action="create" style="margin-top:10px;">＋ Create New Trip</button>
+    </div>`;
+    return;
+  }
+  el.innerHTML = tripsState.trips.map((trip) => `
+    <article class="card trip-card ${trip.archived ? "archived" : ""}" data-trip-id="${Number(trip.id)}" tabindex="0" role="button" aria-label="Open trip ${escapeHtml(trip.name)}">
+      <div class="trip-card-title">🧳 ${escapeHtml(trip.name)}${trip.archived ? ' <span class="mini-tag">Archived</span>' : ""}</div>
+      <div class="muted small">📅 ${escapeHtml(_tripDateLabel(trip))}</div>
+      <div class="trip-card-stats">
+        <span>${trip.trail_count} trail${trip.trail_count === 1 ? "" : "s"}</span>
+        <span>${fmtDist(trip.total_distance_km)}</span>
+        <span class="muted">↗ ${fmtElev(trip.total_elevation_gain_m)}</span>
+      </div>
+      ${trip.notes ? `<p class="trip-card-notes">${escapeHtml(trip.notes)}</p>` : ""}
+    </article>`).join("");
+}
+
+async function openTrip(tripId) {
+  try {
+    const data = await api(`/api/trips/${tripId}`);
+    tripsState.current = data.trip;
+    tripsState.selectedTrailId = null;
+    document.getElementById("trips-list-view").classList.add("hidden");
+    document.getElementById("trip-detail-view").classList.remove("hidden");
+    renderTripDetail();
+  } catch (err) {
+    toast(`Could not open trip: ${err.message}`, "err");
+  }
+}
+
+function closeTripDetail() {
+  tripsState.current = null;
+  document.getElementById("trip-detail-view").classList.add("hidden");
+  document.getElementById("trips-list-view").classList.remove("hidden");
+  loadTrips();
+}
+
+function _tripDayGroups(trip) {
+  // Preserve trip order; group consecutive trails sharing a day key, but
+  // merge non-consecutive same-day trails into their first group so day
+  // totals are whole. Group order = first appearance.
+  const groups = [];
+  const byKey = new Map();
+  for (const member of trip.trails || []) {
+    const key = _tripDayKey(member);
+    if (!byKey.has(key)) {
+      const group = { key, label: _tripDayLabel(trip, member), members: [] };
+      byKey.set(key, group);
+      groups.push(group);
+    }
+    byKey.get(key).members.push(member);
+  }
+  return groups;
+}
+
+function renderTripDetail() {
+  const trip = tripsState.current;
+  if (!trip) return;
+  document.getElementById("trip-detail-name").textContent = `🧳 ${trip.name}`;
+  const meta = [
+    `📅 ${_tripDateLabel(trip)}`,
+    `${trip.trail_count} trail${trip.trail_count === 1 ? "" : "s"}`,
+    fmtDist(trip.total_distance_km),
+    `↗ ${fmtElev(trip.total_elevation_gain_m)}`,
+    trip.archived ? "Archived" : "",
+  ].filter(Boolean).join("  •  ");
+  document.getElementById("trip-detail-meta").textContent = meta;
+  const notesEl = document.getElementById("trip-detail-notes");
+  notesEl.textContent = trip.notes || "";
+  notesEl.classList.toggle("hidden", !trip.notes);
+  document.getElementById("btn-trip-archive").textContent = trip.archived ? "Unarchive" : "Archive";
+  const hasTrails = (trip.trails || []).length > 0;
+  document.getElementById("btn-trip-send").disabled = !hasTrails;
+  document.getElementById("btn-trip-export").disabled = !hasTrails;
+
+  const listEl = document.getElementById("trip-trails-list");
+  if (!hasTrails) {
+    listEl.innerHTML = `<div class="empty-state">No trails in this trip yet.
+      <button class="btn btn-primary btn-sm" type="button" data-trip-action="add-trails" style="margin-left:8px;">＋ Add trails from My Trails</button></div>`;
+  } else {
+    const groups = _tripDayGroups(trip);
+    const showGroups = groups.length > 1 || groups[0].key !== "";
+    listEl.innerHTML = groups.map((group, gi) => {
+      const dist = group.members.reduce((s, m) => s + Number(m.distance_km || 0), 0);
+      const gain = group.members.reduce((s, m) => s + Number(m.elevation_gain_m || 0), 0);
+      const color = TRIP_DAY_COLORS[gi % TRIP_DAY_COLORS.length];
+      const header = showGroups
+        ? `<div class="trip-day-header"><span class="trip-day-dot" style="background:${color};"></span>
+             <strong>${escapeHtml(group.label)}</strong>
+             <span class="muted small">${group.members.length} trail${group.members.length === 1 ? "" : "s"} • ${fmtDist(dist)} • ↗ ${fmtElev(gain)}</span></div>`
+        : "";
+      return header + group.members.map((m) => _tripTrailRowHtml(trip, m, color)).join("");
+    }).join("");
+  }
+  renderTripMap();
+}
+
+function _tripTrailRowHtml(trip, m, color) {
+  const loc = [m.state, m.country].filter(Boolean).join(", ");
+  const dayControl = trip.start_date || trip.end_date
+    ? `<input type="date" class="trip-member-day" data-trip-member-day="${Number(m.id)}"
+         value="${escapeHtml(m.day_date || "")}"
+         ${trip.start_date ? `min="${escapeHtml(trip.start_date)}"` : ""}
+         ${trip.end_date ? `max="${escapeHtml(trip.end_date)}"` : ""}
+         aria-label="Date for ${escapeHtml(m.name)}" title="Which day of the trip" />`
+    : `<input type="text" class="trip-member-day" data-trip-member-daylabel="${Number(m.id)}"
+         value="${escapeHtml(m.day_label || "")}" maxlength="40" placeholder="Day 1"
+         aria-label="Day label for ${escapeHtml(m.name)}" title="Day label (e.g. Day 1)" />`;
+  return `
+  <div class="trip-trail-row ${tripsState.selectedTrailId === m.id ? "selected" : ""}" draggable="true"
+       data-trip-trail-id="${Number(m.id)}" style="border-left-color:${color};">
+    <span class="trip-drag-handle" title="Drag to reorder" aria-hidden="true">⠿</span>
+    <div class="trip-trail-main">
+      <button type="button" class="trip-trail-name" data-trip-action="focus-trail" data-id="${Number(m.id)}"
+              title="Show on map">${escapeHtml(m.name)}</button>
+      ${difficultyBadgeHtml(m.difficulty)}
+      <div class="muted small">${escapeHtml(loc)}${loc ? " • " : ""}${fmtDist(m.distance_km)} • ↗ ${fmtElev(m.elevation_gain_m)} • ${escapeHtml(m.route_type || "")}</div>
+      <input type="text" class="trip-member-note" data-trip-member-note="${Number(m.id)}"
+             value="${escapeHtml(m.trip_note || "")}" maxlength="500"
+             placeholder="Note (Saturday, early start, no water…)"
+             aria-label="Note for ${escapeHtml(m.name)}" />
+    </div>
+    <div class="trip-trail-controls">
+      ${dayControl}
+      <button class="btn btn-sm btn-ghost" type="button" data-trip-action="move-up" data-id="${Number(m.id)}" aria-label="Move ${escapeHtml(m.name)} up" title="Move up">↑</button>
+      <button class="btn btn-sm btn-ghost" type="button" data-trip-action="move-down" data-id="${Number(m.id)}" aria-label="Move ${escapeHtml(m.name)} down" title="Move down">↓</button>
+      <button class="btn btn-sm btn-ghost" type="button" data-trip-action="open-elevation" data-id="${Number(m.id)}" title="Open in My Trails with elevation profile">⛰</button>
+      <button class="btn btn-sm btn-ghost btn-danger-ghost" type="button" data-trip-action="remove-trail" data-id="${Number(m.id)}" aria-label="Remove ${escapeHtml(m.name)} from trip" title="Remove from trip (stays in My Trails)">✕</button>
+    </div>
+  </div>`;
+}
+
+/* ---- Trip map: own lightweight MapLibre instance, topo basemap ---- */
+function _ensureTripMap() {
+  if (tripsState.map || !MAPLIBRE_AVAILABLE) {
+    if (!MAPLIBRE_AVAILABLE) showMapUnavailable("trip-map");
+    return;
+  }
+  tripsState.map = new maplibregl.Map({
+    container: "trip-map",
+    style: {
+      version: 8,
+      glyphs: "/static/vendor/fonts/{fontstack}/{range}.pbf",
+      sources: {
+        topo: {
+          type: "raster",
+          tiles: ["/api/tiles/opentopo/{z}/{x}/{y}.png"],
+          tileSize: 256,
+          maxzoom: 17,
+          attribution: "© OpenTopoMap (CC-BY-SA) • © OpenStreetMap contributors",
+        },
+      },
+      layers: [{ id: "topo", type: "raster", source: "topo" }],
+    },
+    center: [-98.5, 39.5],
+    zoom: 3,
+  });
+  tripsState.map.addControl(new maplibregl.NavigationControl({ showCompass: true }), "top-right");
+  tripsState.map.on("load", () => {
+    tripsState.mapLoaded = true;
+    tripsState.map.addSource("trip-lines", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    tripsState.map.addLayer({
+      id: "trip-lines-casing", type: "line", source: "trip-lines",
+      paint: { "line-color": "#0f1419", "line-width": 5, "line-opacity": 0.65 },
+    });
+    tripsState.map.addLayer({
+      id: "trip-lines-layer", type: "line", source: "trip-lines",
+      paint: {
+        "line-color": ["get", "color"],
+        "line-width": ["case", ["==", ["get", "id"], tripsState.selectedTrailId ?? -1], 4.5, 2.8],
+        "line-opacity": 0.95,
+      },
+    });
+    renderTripMap();
+  });
+}
+
+function renderTripMap(fit = true) {
+  const trip = tripsState.current;
+  const mapEl = document.getElementById("trip-map");
+  if (!trip || !mapEl) return;
+  mapEl.classList.toggle("hidden", !(trip.trails || []).length);
+  if (!(trip.trails || []).length) return;
+  _ensureTripMap();
+  if (!tripsState.map || !tripsState.mapLoaded) return;
+  tripsState.map.resize();
+  const groups = _tripDayGroups(trip);
+  const colorByTrail = new Map();
+  groups.forEach((g, gi) => g.members.forEach((m) => colorByTrail.set(m.id, TRIP_DAY_COLORS[gi % TRIP_DAY_COLORS.length])));
+  const features = (trip.trails || [])
+    .filter((m) => m.geojson)
+    .map((m) => ({
+      type: "Feature",
+      geometry: m.geojson,
+      properties: { id: m.id, name: m.name, color: colorByTrail.get(m.id) || TRIP_DAY_COLORS[0] },
+    }));
+  tripsState.map.getSource("trip-lines")?.setData({ type: "FeatureCollection", features });
+  tripsState.map.setPaintProperty("trip-lines-layer", "line-width",
+    ["case", ["==", ["get", "id"], tripsState.selectedTrailId ?? -1], 4.5, 2.8]);
+  if (fit) {
+    const bounds = new maplibregl.LngLatBounds();
+    for (const m of trip.trails) {
+      bounds.extend([m.min_lon, m.min_lat]);
+      bounds.extend([m.max_lon, m.max_lat]);
+    }
+    if (!bounds.isEmpty()) {
+      tripsState.map.fitBounds(bounds, { padding: 36, maxZoom: 14, duration: motionDuration(600) });
+    }
+  }
+}
+
+function _focusTripTrail(trailId) {
+  const trip = tripsState.current;
+  const member = (trip?.trails || []).find((m) => m.id === trailId);
+  if (!member) return;
+  tripsState.selectedTrailId = trailId;
+  renderTripDetail();
+  if (tripsState.map && tripsState.mapLoaded) {
+    tripsState.map.fitBounds(
+      [[member.min_lon, member.min_lat], [member.max_lon, member.max_lat]],
+      { padding: 48, maxZoom: 15, duration: motionDuration(650) }
+    );
+  }
+}
+
+/* ---- Create / edit details ---- */
+function openTripForm(trip = null) {
+  tripsState.editingTripId = trip ? trip.id : null;
+  document.getElementById("trip-edit-title").textContent = trip ? "Edit Trip Details" : "Create New Trip";
+  document.getElementById("btn-trip-form-save").textContent = trip ? "Save details" : "Create trip";
+  document.getElementById("trip-form-name").value = trip?.name || "";
+  document.getElementById("trip-form-start").value = trip?.start_date || "";
+  document.getElementById("trip-form-end").value = trip?.end_date || "";
+  document.getElementById("trip-form-notes").value = trip?.notes || "";
+  document.getElementById("trip-edit-modal").classList.remove("hidden");
+}
+
+async function saveTripForm() {
+  const payload = {
+    name: document.getElementById("trip-form-name").value.trim(),
+    start_date: document.getElementById("trip-form-start").value,
+    end_date: document.getElementById("trip-form-end").value,
+    notes: document.getElementById("trip-form-notes").value.trim(),
+  };
+  if (!payload.name) {
+    toast("Give the trip a name first", "warn");
+    document.getElementById("trip-form-name").focus();
+    return;
+  }
+  try {
+    if (tripsState.editingTripId) {
+      const data = await api(`/api/trips/${tripsState.editingTripId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      document.getElementById("trip-edit-modal").classList.add("hidden");
+      // Detail payload lacks geojson; reopen for the map.
+      await openTrip(data.trip.id);
+      toast("Trip details saved");
+    } else {
+      const data = await api("/api/trips", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      document.getElementById("trip-edit-modal").classList.add("hidden");
+      toast(`Trip "${data.trip.name}" created — now add trails`);
+      await openTrip(data.trip.id);
+      openTripPicker();
+    }
+    loadTripMemberships();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+/* ---- Add-trails picker (My Trails library only) ---- */
+function openTripPicker() {
+  const trip = tripsState.current;
+  if (!trip) return;
+  tripsState.pickerSelected = new Set();
+  document.getElementById("trip-picker-subtitle").textContent =
+    `Adding to "${trip.name}" — pick from your My Trails library.`;
+  document.getElementById("trip-picker-search").value = "";
+  const stateSel = document.getElementById("trip-picker-state");
+  const states = [...new Set((state.trails || []).map((t) => t.state).filter(Boolean))].sort();
+  stateSel.innerHTML = `<option value="">All States / Regions</option>` +
+    states.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join("");
+  document.getElementById("trip-picker-difficulty").value = "";
+  document.getElementById("trip-picker-type").value = "";
+  renderTripPickerList();
+  document.getElementById("trip-picker-modal").classList.remove("hidden");
+}
+
+function _tripPickerFiltered() {
+  const q = document.getElementById("trip-picker-search").value.trim().toLowerCase();
+  const stateFilter = document.getElementById("trip-picker-state").value;
+  const diffFilter = document.getElementById("trip-picker-difficulty").value;
+  const typeFilter = document.getElementById("trip-picker-type").value;
+  return (state.trails || []).filter((t) => {
+    if (q && !`${t.name || ""} ${t.state || ""} ${t.country || ""}`.toLowerCase().includes(q)) return false;
+    if (stateFilter && t.state !== stateFilter) return false;
+    if (diffFilter && difficultyTier(t.difficulty) !== diffFilter) return false;
+    if (typeFilter) {
+      const blob = `${t.name || ""} ${(t.activities || []).join(" ")}`.toLowerCase();
+      const hasKind = typeFilter === "hiking"
+        ? !/4wd|4x4|jeep|ohv|atv|ski|snow/.test(blob) || /hik|walk|foot/.test(blob)
+        : _matchesTrailTypeBlob(typeFilter, blob);
+      if (!hasKind) return false;
+    }
+    return true;
+  });
+}
+
+function renderTripPickerList() {
+  const listEl = document.getElementById("trip-picker-list");
+  const trip = tripsState.current;
+  if (!listEl || !trip) return;
+  const inTrip = new Set((trip.trails || []).map((m) => m.id));
+  const shown = _tripPickerFiltered();
+  const PICKER_CAP = 300;
+  const capped = shown.slice(0, PICKER_CAP);
+  const capNote = shown.length > PICKER_CAP
+    ? `<div class="muted small" style="padding:8px;">Showing ${PICKER_CAP} of ${shown.length} trails — narrow the filter to see the rest. Selected trails stay selected.</div>`
+    : "";
+  if (!shown.length) {
+    listEl.innerHTML = `<div class="muted small" style="padding:8px;">No My Trails match — clear the filters, or add trails to My Trails first.</div>`;
+  } else {
+    listEl.innerHTML = capNote + capped.map((t) => {
+      const already = inTrip.has(t.id);
+      const loc = [t.state, t.country].filter(Boolean).join(", ");
+      const meta = [loc, t.distance_km ? fmtDist(t.distance_km) : ""].filter(Boolean).join(" • ");
+      return `
+        <label class="send-trail-row ${already ? "trip-picker-already" : ""}">
+          <input type="checkbox" class="trip-picker-check" data-id="${Number(t.id)}"
+                 ${tripsState.pickerSelected.has(t.id) ? "checked" : ""} ${already ? "disabled" : ""} />
+          <span class="send-trail-row-main">
+            <span class="send-trail-row-name">${escapeHtml(t.name)}${difficultyBadgeHtml(t.difficulty)}${already ? ' <span class="mini-tag">In trip ✓</span>' : ""}</span>
+            <span class="send-trail-row-meta">${escapeHtml(meta)}</span>
+          </span>
+        </label>`;
+    }).join("");
+  }
+  const n = tripsState.pickerSelected.size;
+  const addBtn = document.getElementById("btn-trip-picker-add");
+  addBtn.textContent = `Add (${n})`;
+  addBtn.disabled = n === 0;
+  document.getElementById("trip-picker-count").textContent =
+    `${shown.length} of ${(state.trails || []).length} My Trails shown`;
+}
+
+async function addPickedTrails() {
+  const trip = tripsState.current;
+  const ids = [...tripsState.pickerSelected];
+  if (!trip || !ids.length) return;
+  try {
+    const data = await api(`/api/trips/${trip.id}/trails`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ trail_ids: ids }),
+    });
+    document.getElementById("trip-picker-modal").classList.add("hidden");
+    toast(`Added ${data.trip.added} trail${data.trip.added === 1 ? "" : "s"} to "${trip.name}"`);
+    await openTrip(trip.id);
+    loadTripMemberships();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+/* ---- Member edits / reorder ---- */
+async function _patchTripMember(trailId, fields) {
+  const trip = tripsState.current;
+  if (!trip) return;
+  try {
+    await api(`/api/trips/${trip.id}/trails/${trailId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(fields),
+    });
+    await openTrip(trip.id);
+  } catch (err) {
+    toast(err.message, "err");
+    await openTrip(trip.id);
+  }
+}
+
+async function _reorderTripTrails(orderedIds) {
+  const trip = tripsState.current;
+  if (!trip) return;
+  try {
+    await api(`/api/trips/${trip.id}/reorder`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ trail_ids: orderedIds }),
+    });
+    await openTrip(trip.id);
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+function _moveTripTrail(trailId, delta) {
+  const ids = (tripsState.current?.trails || []).map((m) => m.id);
+  const idx = ids.indexOf(trailId);
+  const swap = idx + delta;
+  if (idx < 0 || swap < 0 || swap >= ids.length) return;
+  [ids[idx], ids[swap]] = [ids[swap], ids[idx]];
+  _reorderTripTrails(ids);
+}
+
+/* ---- Send / export ---- */
+async function sendTripToDevice() {
+  const trip = tripsState.current;
+  if (!trip) return;
+  const datePrefix = document.getElementById("trip-date-prefix").checked;
+  try {
+    toast(`Sending "${trip.name}" to your Garmin…`);
+    const out = await api(`/api/trips/${trip.id}/send-to-usb`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ date_prefix: datePrefix }),
+    });
+    const sent = (out.sent || []).length;
+    const errs = out.errors || [];
+    if (errs.length) {
+      toast(`Sent ${sent} trail(s); ${errs.length} failed: ${errs.map((e) => e.name).join(", ")}`, "warn");
+    } else {
+      toast(`✓ Sent ${sent} trail(s) from "${trip.name}" to your Garmin!`);
+    }
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function exportTripZip() {
+  const trip = tripsState.current;
+  if (!trip) return;
+  const datePrefix = document.getElementById("trip-date-prefix").checked;
+  try {
+    await authReady;
+    const res = await fetch(`/api/trips/${trip.id}/export-zip`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ date_prefix: datePrefix }),
+    });
+    if (!res.ok) {
+      let msg = `Export failed (${res.status})`;
+      try { const d = await res.json(); msg = formatApiError(d.detail ?? d.message, res.status); } catch {}
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${trip.name}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    toast(`Exported "${trip.name}" as a .zip of GPX files`);
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+/* ---- Wiring ---- */
+document.querySelector('.tab-btn[data-tab="trips"]')?.addEventListener("click", () => {
+  if (tripsState.current) {
+    setTimeout(() => renderTripMap(false), 60);
+  } else {
+    loadTrips();
+  }
+  loadTripMemberships();
+});
+document.getElementById("btn-create-trip")?.addEventListener("click", () => openTripForm());
+document.getElementById("trips-show-archived")?.addEventListener("change", (e) => {
+  tripsState.showArchived = e.target.checked;
+  loadTrips();
+});
+document.getElementById("btn-trip-back")?.addEventListener("click", closeTripDetail);
+document.getElementById("btn-trip-add-trails")?.addEventListener("click", openTripPicker);
+document.getElementById("btn-trip-send")?.addEventListener("click", sendTripToDevice);
+document.getElementById("btn-trip-export")?.addEventListener("click", exportTripZip);
+document.getElementById("btn-trip-edit")?.addEventListener("click", () => openTripForm(tripsState.current));
+document.getElementById("btn-trip-duplicate")?.addEventListener("click", async () => {
+  const trip = tripsState.current;
+  if (!trip) return;
+  try {
+    const data = await api(`/api/trips/${trip.id}/duplicate`, { method: "POST" });
+    toast(`Duplicated as "${data.trip.name}"`);
+    await openTrip(data.trip.id);
+    loadTripMemberships();
+  } catch (err) { toast(err.message, "err"); }
+});
+document.getElementById("btn-trip-archive")?.addEventListener("click", async () => {
+  const trip = tripsState.current;
+  if (!trip) return;
+  try {
+    await api(`/api/trips/${trip.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ archived: !trip.archived }),
+    });
+    toast(trip.archived ? `"${trip.name}" unarchived` : `"${trip.name}" archived`);
+    loadTripMemberships();
+    closeTripDetail();
+  } catch (err) { toast(err.message, "err"); }
+});
+document.getElementById("btn-trip-delete")?.addEventListener("click", async () => {
+  const trip = tripsState.current;
+  if (!trip) return;
+  if (!confirm(`Delete trip "${trip.name}"? The trails stay in My Trails — only the trip is removed.`)) return;
+  try {
+    await api(`/api/trips/${trip.id}`, { method: "DELETE" });
+    toast(`Trip "${trip.name}" deleted`);
+    loadTripMemberships();
+    closeTripDetail();
+  } catch (err) { toast(err.message, "err"); }
+});
+document.getElementById("btn-close-trip-edit")?.addEventListener("click", () =>
+  document.getElementById("trip-edit-modal").classList.add("hidden"));
+document.getElementById("btn-trip-form-cancel")?.addEventListener("click", () =>
+  document.getElementById("trip-edit-modal").classList.add("hidden"));
+document.getElementById("btn-trip-form-save")?.addEventListener("click", saveTripForm);
+document.getElementById("trip-form-name")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); saveTripForm(); }
+});
+document.getElementById("btn-close-trip-picker")?.addEventListener("click", () =>
+  document.getElementById("trip-picker-modal").classList.add("hidden"));
+document.getElementById("btn-trip-picker-cancel")?.addEventListener("click", () =>
+  document.getElementById("trip-picker-modal").classList.add("hidden"));
+document.getElementById("btn-trip-picker-add")?.addEventListener("click", addPickedTrails);
+let _tripPickerTimer = null;
+document.getElementById("trip-picker-search")?.addEventListener("input", () => {
+  clearTimeout(_tripPickerTimer);
+  _tripPickerTimer = setTimeout(renderTripPickerList, 120);
+});
+for (const id of ["trip-picker-state", "trip-picker-difficulty", "trip-picker-type"]) {
+  document.getElementById(id)?.addEventListener("change", renderTripPickerList);
+}
+
+document.addEventListener("change", (e) => {
+  const el = e.target;
+  if (el.classList?.contains("trip-picker-check")) {
+    const tid = Number(el.dataset.id);
+    if (el.checked) tripsState.pickerSelected.add(tid);
+    else tripsState.pickerSelected.delete(tid);
+    const n = tripsState.pickerSelected.size;
+    const addBtn = document.getElementById("btn-trip-picker-add");
+    addBtn.textContent = `Add (${n})`;
+    addBtn.disabled = n === 0;
+  } else if (el.dataset?.tripMemberDay !== undefined) {
+    _patchTripMember(Number(el.dataset.tripMemberDay), { day_date: el.value });
+  } else if (el.dataset?.tripMemberDaylabel !== undefined) {
+    _patchTripMember(Number(el.dataset.tripMemberDaylabel), { day_label: el.value });
+  } else if (el.dataset?.tripMemberNote !== undefined) {
+    _patchTripMember(Number(el.dataset.tripMemberNote), { note: el.value });
+  }
+});
+
+document.addEventListener("click", (e) => {
+  const card = e.target.closest(".trip-card");
+  if (card && !e.target.closest("button, a, input, select")) {
+    openTrip(Number(card.dataset.tripId));
+    return;
+  }
+  const el = e.target.closest("[data-trip-action]");
+  if (!el) return;
+  const action = el.dataset.tripAction;
+  const id = Number(el.dataset.id);
+  if (action === "create") openTripForm();
+  else if (action === "add-trails") openTripPicker();
+  else if (action === "focus-trail") _focusTripTrail(id);
+  else if (action === "move-up") _moveTripTrail(id, -1);
+  else if (action === "move-down") _moveTripTrail(id, 1);
+  else if (action === "remove-trail") {
+    const trip = tripsState.current;
+    if (!trip) return;
+    api(`/api/trips/${trip.id}/trails/${id}`, { method: "DELETE" })
+      .then(async () => { toast("Removed from trip (still in My Trails)"); await openTrip(trip.id); loadTripMemberships(); })
+      .catch((err) => toast(err.message, "err"));
+  } else if (action === "open-elevation") {
+    // Elevation drawer lives on the My Trails tab — jump there seamless.
+    document.querySelector('.tab-btn[data-tab="map"]')?.click();
+    setTimeout(() => window.zoomToTrail(id), 80);
+  }
+});
+document.addEventListener("keydown", (e) => {
+  const card = e.target.closest?.(".trip-card");
+  if (card && (e.key === "Enter" || e.key === " ")) {
+    e.preventDefault();
+    openTrip(Number(card.dataset.tripId));
+  }
+});
+
+/* Drag reorder (HTML5 drag; ↑/↓ buttons are the keyboard path). */
+let _tripDragTrailId = null;
+document.addEventListener("dragstart", (e) => {
+  const row = e.target.closest?.(".trip-trail-row");
+  if (!row) return;
+  _tripDragTrailId = Number(row.dataset.tripTrailId);
+  row.classList.add("dragging");
+  e.dataTransfer.effectAllowed = "move";
+  try { e.dataTransfer.setData("text/plain", String(_tripDragTrailId)); } catch {}
+});
+document.addEventListener("dragend", () => {
+  _tripDragTrailId = null;
+  document.querySelectorAll(".trip-trail-row.dragging, .trip-trail-row.drag-over")
+    .forEach((r) => r.classList.remove("dragging", "drag-over"));
+});
+document.addEventListener("dragover", (e) => {
+  const row = e.target.closest?.(".trip-trail-row");
+  if (!row || _tripDragTrailId == null) return;
+  e.preventDefault();
+  document.querySelectorAll(".trip-trail-row.drag-over")
+    .forEach((r) => { if (r !== row) r.classList.remove("drag-over"); });
+  row.classList.add("drag-over");
+});
+document.addEventListener("drop", (e) => {
+  const row = e.target.closest?.(".trip-trail-row");
+  if (!row || _tripDragTrailId == null) return;
+  e.preventDefault();
+  const targetId = Number(row.dataset.tripTrailId);
+  const ids = (tripsState.current?.trails || []).map((m) => m.id);
+  const from = ids.indexOf(_tripDragTrailId);
+  const to = ids.indexOf(targetId);
+  _tripDragTrailId = null;
+  if (from < 0 || to < 0 || from === to) return;
+  ids.splice(to, 0, ids.splice(from, 1)[0]);
+  _reorderTripTrails(ids);
 });
 
 (async function boot() {

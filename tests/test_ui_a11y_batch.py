@@ -132,20 +132,21 @@ console.log(JSON.stringify({ local: formatLocalDate(d) }));
 # ------------------------------------------------------------ markup ------
 
 def test_all_modals_are_dialogs():
-    assert HTML.count('role="dialog"') == 11
-    assert HTML.count('aria-modal="true"') == 12  # 11 modals + offline alertdialog
+    assert HTML.count('role="dialog"') == 13  # + trip-edit, trip-picker
+    assert HTML.count('aria-modal="true"') == 14  # 13 modals + offline alertdialog
     assert 'role="alertdialog"' in HTML
     for modal in ["send", "preview", "editor", "device-sync", "delete-trail",
-                  "snapshot", "gallery", "update", "support", "strava-sync", "attention"]:
+                  "snapshot", "gallery", "update", "support", "strava-sync", "attention",
+                  "trip-edit", "trip-picker"]:
         block = HTML[HTML.index(f'id="{modal}-modal"'):]
         assert 'aria-labelledby="' in block[:600], modal
-    assert HTML.count('aria-label="Close dialog"') == 11
+    assert HTML.count('aria-label="Close dialog"') == 13
 
 
 def test_tabs_and_live_regions():
     assert 'role="tablist"' in HTML
-    assert HTML.count('role="tab"') == 5
-    assert HTML.count('role="tabpanel"') == 5
+    assert HTML.count('role="tab"') == 6  # + My Trips
+    assert HTML.count('role="tabpanel"') == 6
     assert 'id="toast-container" class="toast-container" role="status" aria-live="polite"' in HTML
     assert 'role="progressbar"' in HTML
     assert 'id="reconnecting-banner"' in HTML

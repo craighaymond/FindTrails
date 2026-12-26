@@ -2872,6 +2872,282 @@ async def api_save_ui_state(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"Invalid UI state: {exc}")
 
 
+# ---------------------------------------------------------------- my trips
+# Ordered collections of My Trails library trails (app/trips.py).
+# Auth middleware covers every /api/* route.
+
+class TripRequest(BaseModel):
+    name: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    notes: str | None = None
+    archived: bool | None = None
+
+
+class TripTrailsRequest(BaseModel):
+    trail_ids: list[int] = Field(..., min_length=1, max_length=500)
+
+
+class TripTrailUpdateRequest(BaseModel):
+    day_date: str | None = None
+    day_label: str | None = None
+    note: str | None = None
+
+
+class TripExportRequest(BaseModel):
+    date_prefix: bool = True
+
+
+class TripSendRequest(BaseModel):
+    target_dir: str | None = None
+    date_prefix: bool = True
+
+
+def _trip_or_404(trip_id: int, include_geojson: bool = False) -> dict[str, Any]:
+    from app.trips import get_trip
+
+    trip = get_trip(trip_id, include_geojson=include_geojson)
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return trip
+
+
+@app.get("/api/trips")
+def api_list_trips(include_archived: bool = Query(default=False)) -> dict[str, Any]:
+    from app.trips import list_trips
+
+    return {"trips": list_trips(include_archived=include_archived)}
+
+
+@app.get("/api/trips/memberships")
+def api_trip_memberships() -> dict[str, Any]:
+    from app.trips import trip_memberships
+
+    return {"memberships": trip_memberships()}
+
+
+@app.post("/api/trips")
+def api_create_trip(req: TripRequest) -> dict[str, Any]:
+    from app.trips import create_trip
+
+    try:
+        trip = create_trip(req.name, req.start_date, req.end_date, req.notes)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"trip": trip}
+
+
+@app.get("/api/trips/{trip_id}")
+def api_get_trip(trip_id: int) -> dict[str, Any]:
+    from app.geometry import simplify_geojson, tolerance_for_zoom
+
+    trip = _trip_or_404(trip_id, include_geojson=True)
+    # Overview simplification (~z11) keeps the trip map payload small;
+    # full geometry stays on the single-trail endpoint.
+    tolerance = tolerance_for_zoom(11)
+    for member in trip["trails"]:
+        if member.get("geojson"):
+            member["geojson"] = simplify_geojson(member["geojson"], tolerance)
+        member.pop("file_path", None)
+    return {"trip": trip}
+
+
+@app.patch("/api/trips/{trip_id}")
+def api_update_trip(trip_id: int, req: TripRequest) -> dict[str, Any]:
+    from app.trips import update_trip
+
+    try:
+        trip = update_trip(trip_id, req.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"trip": trip}
+
+
+@app.delete("/api/trips/{trip_id}")
+def api_delete_trip(trip_id: int) -> dict[str, Any]:
+    from app.trips import delete_trip
+
+    if not delete_trip(trip_id):
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"ok": True}
+
+
+@app.post("/api/trips/{trip_id}/duplicate")
+def api_duplicate_trip(trip_id: int) -> dict[str, Any]:
+    from app.trips import duplicate_trip
+
+    trip = duplicate_trip(trip_id)
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"trip": trip}
+
+
+@app.post("/api/trips/{trip_id}/trails")
+def api_add_trip_trails(trip_id: int, req: TripTrailsRequest) -> dict[str, Any]:
+    from app.trips import add_trails_to_trip
+
+    try:
+        trip = add_trails_to_trip(trip_id, req.trail_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"trip": trip}
+
+
+@app.delete("/api/trips/{trip_id}/trails/{trail_id}")
+def api_remove_trip_trail(trip_id: int, trail_id: int) -> dict[str, Any]:
+    from app.trips import remove_trail_from_trip
+
+    _trip_or_404(trip_id)
+    if not remove_trail_from_trip(trip_id, trail_id):
+        raise HTTPException(status_code=404, detail="Trail is not in this trip")
+    return {"trip": _trip_or_404(trip_id)}
+
+
+@app.patch("/api/trips/{trip_id}/trails/{trail_id}")
+def api_update_trip_trail(
+    trip_id: int, trail_id: int, req: TripTrailUpdateRequest
+) -> dict[str, Any]:
+    from app.trips import update_trip_trail
+
+    try:
+        trip = update_trip_trail(trip_id, trail_id, req.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trail is not in this trip")
+    return {"trip": trip}
+
+
+@app.post("/api/trips/{trip_id}/reorder")
+def api_reorder_trip_trails(trip_id: int, req: TripTrailsRequest) -> dict[str, Any]:
+    from app.trips import reorder_trip_trails
+
+    trip = reorder_trip_trails(trip_id, req.trail_ids)
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"trip": trip}
+
+
+def _trip_member_payload(
+    trip: dict[str, Any], member: dict[str, Any], date_prefix: bool
+) -> tuple[str, bytes] | None:
+    """(filename, gpx bytes) for one trip member, date-prefixed on request.
+
+    The library file is never touched: prefixing renames a copy's
+    internal course name + filename, because devices sort/show the
+    internal name."""
+    from app.trips import prefixed_course_name, rename_gpx_course, safe_gpx_filename
+
+    path = Path(member["file_path"])
+    if not path.exists():
+        return None
+    if not date_prefix:
+        return path.name, path.read_bytes()
+    course_name = prefixed_course_name(trip, member)
+    return safe_gpx_filename(course_name, path.stem), rename_gpx_course(
+        path.read_bytes(), course_name
+    )
+
+
+@app.post("/api/trips/{trip_id}/export-zip")
+def api_export_trip_zip(trip_id: int, req: TripExportRequest) -> Response:
+    import tempfile
+    import zipfile
+
+    from starlette.background import BackgroundTask
+
+    trip = _trip_or_404(trip_id)
+    if not trip["trails"]:
+        raise HTTPException(status_code=400, detail="This trip has no trails yet")
+    fd, tmp_name = tempfile.mkstemp(prefix="findtrails-trip-", suffix=".zip")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    used_names: set[str] = set()
+    exported = 0
+    try:
+        with zipfile.ZipFile(
+            tmp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1
+        ) as zf:
+            for member in trip["trails"]:
+                payload = _trip_member_payload(trip, member, req.date_prefix)
+                if payload is None:
+                    continue
+                arc_name, data = payload
+                stem, dot, ext = arc_name.rpartition(".")
+                n = 2
+                while arc_name.lower() in used_names:
+                    arc_name = f"{stem} ({n}).{ext}" if dot else f"{arc_name} ({n})"
+                    n += 1
+                used_names.add(arc_name.lower())
+                zf.writestr(arc_name, data)
+                exported += 1
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    if exported == 0:
+        tmp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=404, detail="No matching trail files found on disk")
+    slug = "".join(
+        c if c.isalnum() or c in " ._-()" else "_" for c in trip["name"]
+    ).strip() or "trip"
+    return FileResponse(
+        path=str(tmp_path),
+        media_type="application/zip",
+        filename=f"{slug}.zip",
+        headers={"X-FindTrails-Export-Count": str(exported)},
+        background=BackgroundTask(tmp_path.unlink, missing_ok=True),
+    )
+
+
+@app.post("/api/trips/{trip_id}/send-to-usb")
+def api_send_trip_to_usb(trip_id: int, req: TripSendRequest) -> dict[str, Any]:
+    """Send every trip trail to the device in one operation.
+
+    One detection snapshot for the whole trip; each trail is copied as
+    its own course file (devices treat a course as one line), with the
+    optional date prefix baked into the copy's internal name."""
+    import tempfile
+
+    trip = _trip_or_404(trip_id)
+    if not trip["trails"]:
+        raise HTTPException(status_code=400, detail="This trip has no trails yet")
+    target_dir = (req.target_dir or "").strip()
+    devices_snapshot = None
+    if not target_dir:
+        devices = detect_usb_gps_devices() or detect_usb_gps_devices(force_refresh=True)
+        devices_snapshot = devices
+        if not devices:
+            raise HTTPException(
+                status_code=404,
+                detail="No Garmin USB drive detected. Plug in your watch or use Export.",
+            )
+        target_dir = devices[0]["target_dir"]
+
+    sent: list[str] = []
+    errors: list[dict[str, str]] = []
+    with tempfile.TemporaryDirectory(prefix="findtrails-trip-send-") as tmp:
+        for member in trip["trails"]:
+            payload = _trip_member_payload(trip, member, req.date_prefix)
+            if payload is None:
+                errors.append({"name": member["name"], "error": "GPX file missing on disk"})
+                continue
+            filename, data = payload
+            staged = Path(tmp) / filename
+            staged.write_bytes(data)
+            try:
+                dest = copy_gpx_to_device(staged, target_dir, devices=devices_snapshot)
+                sent.append(dest.name)
+            except PermissionError as exc:
+                raise HTTPException(status_code=403, detail=str(exc))
+            except Exception as exc:
+                errors.append({"name": member["name"], "error": str(exc)})
+    return {"status": "sent", "sent": sent, "errors": errors}
+
+
 # ---------------------------------------------------------------- snapshots
 # In-app snapshot gallery: images + JSON sidecars under data/snapshots/.
 # Auth middleware covers every /api/* route; IDs are server UUIDs and

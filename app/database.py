@@ -164,6 +164,36 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS trips (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                start_date TEXT NOT NULL DEFAULT '',
+                end_date TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                archived INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS trip_trails (
+                trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+                trail_id INTEGER NOT NULL REFERENCES trails(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL DEFAULT 0,
+                day_date TEXT NOT NULL DEFAULT '',
+                day_label TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (trip_id, trail_id)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_trip_trails_trail ON trip_trails(trail_id)"
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS gpx_health (
                 trail_id INTEGER PRIMARY KEY,
                 sha256 TEXT NOT NULL,
@@ -491,6 +521,9 @@ def delete_trail_record(trail_id: int) -> dict[str, Any] | None:
         if not row:
             return None
         conn.execute("DELETE FROM gpx_health WHERE trail_id = ?", (trail_id,))
+        # Trip memberships cascade with the trail (explicit, so it holds
+        # even on a database created before the FK existed).
+        conn.execute("DELETE FROM trip_trails WHERE trail_id = ?", (trail_id,))
         conn.execute("DELETE FROM trails WHERE id = ?", (trail_id,))
         return _row_to_dict(row, include_geojson=False)
 
