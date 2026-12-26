@@ -360,7 +360,7 @@ def copy_files_to_clipboard(
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip()[:200]
         raise ShareError(
-            f"Could not copy file(s) to the clipboard"
+            "Could not copy file(s) to the clipboard"
             + (f": {detail}" if detail else "")
         )
 
