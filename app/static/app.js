@@ -6683,8 +6683,8 @@ document.getElementById("btn-send-garmin-connect").addEventListener("click", asy
     const out = await exportSelectedTrails(chosen, { forceGpx: true });
     toast(
       out.isZip
-        ? `Downloaded ${out.count} GPX files as a ZIP! Unzip them, then click 'Import' in Garmin Connect Courses to sync wirelessly.`
-        : "GPX downloaded! Click 'Import' in Garmin Connect Courses to sync wirelessly to your Fenix."
+        ? `Exported ${out.count} GPX files from My Trails as a .zip in your Downloads folder and opened Garmin Connect Courses. Unzip it, then click 'Import' there to sync wirelessly.`
+        : "Exported GPX from My Trails to your Downloads folder and opened Garmin Connect Courses. Click 'Import' there and choose the file to sync wirelessly to your watch."
     );
     closeSendModal();
   } catch (err) {
@@ -6700,8 +6700,8 @@ document.getElementById("btn-send-garmin-explore").addEventListener("click", asy
     const out = await exportSelectedTrails(chosen, { forceGpx: true });
     toast(
       out.isZip
-        ? `Downloaded ${out.count} GPX files as a ZIP! Unzip and import them into Garmin Explore to sync to your Fenix.`
-        : "GPX downloaded! Import it into Garmin Explore to sync to your Fenix."
+        ? `Exported ${out.count} GPX files from My Trails as a .zip in your Downloads folder and opened Garmin Explore. Unzip and import them there to sync wirelessly.`
+        : "Exported GPX from My Trails to your Downloads folder and opened Garmin Explore. Import the file there to sync wirelessly to your watch."
     );
     closeSendModal();
   } catch (err) {
@@ -6716,8 +6716,8 @@ document.getElementById("btn-send-apple-phone").addEventListener("click", async 
     const out = await exportSelectedTrails(chosen, { forceGpx: true });
     toast(
       out.isZip
-        ? `Downloaded ${out.count} GPX files as a ZIP! Transfer to your phone (AirDrop, iCloud/Drive, or email) to open in WorkOutDoors, Gaia GPS, or Garmin Connect.`
-        : "GPX downloaded! Transfer to your phone (AirDrop, iCloud/Drive, or email) to open in WorkOutDoors, Gaia GPS, or Garmin Connect."
+        ? `Exported ${out.count} GPX files from My Trails as a .zip in your Downloads folder. Share it to your phone (AirDrop, iCloud/Drive, or email) to open in Garmin Connect Mobile, WorkOutDoors, or Gaia GPS.`
+        : "Exported GPX from My Trails to your Downloads folder. Share it to your phone (AirDrop, iCloud/Drive, or email) to open in Garmin Connect Mobile, WorkOutDoors, or Gaia GPS."
     );
     closeSendModal();
   } catch (err) {
@@ -6734,8 +6734,8 @@ if (_btnSendExportFiles) {
       const out = await exportSelectedTrails(chosen, { forceGpx: false });
       toast(
         out.isZip
-          ? `Exported ${out.count} trail files as a ZIP archive!`
-          : `Downloaded "${chosen[0].name}"!`
+          ? `Exported ${out.count} trail files from My Trails as a .zip in your Downloads folder.`
+          : `Exported "${chosen[0].name}" from My Trails to your Downloads folder.`
       );
       closeSendModal();
     } catch (err) {
@@ -9839,9 +9839,9 @@ function updateWatchWirelessState() {
     } else if (!chosen.length) {
       sumEl.textContent = "No trails match this scope — choose another scope above or click Choose Specific Trails.";
     } else if (chosen.length === 1) {
-      sumEl.textContent = `Ready to export 1 GPX ("${chosen[0].name}") for wireless sync via Garmin Connect or Explore.`;
+      sumEl.textContent = `Ready: exports "${chosen[0].name}" from My Trails as a GPX file in your Downloads folder and opens Garmin in your browser to import.`;
     } else {
-      sumEl.textContent = `Ready to export ${chosen.length} trails as a GPX ZIP for Garmin Connect Courses or Garmin Explore.`;
+      sumEl.textContent = `Ready: exports ${chosen.length} trails from My Trails as a .zip in your Downloads folder and opens Garmin in your browser to import.`;
     }
   }
 
@@ -9924,8 +9924,8 @@ if (_btnWatchGarminConnect) {
       const out = await exportSelectedTrails(chosen, { forceGpx: true });
       toast(
         out.isZip
-          ? `Downloaded ${out.count} GPX files as a ZIP! Unzip them, then click 'Import' in Garmin Connect Courses to sync wirelessly.`
-          : "GPX downloaded! Click 'Import' in Garmin Connect Courses to sync wirelessly to your watch."
+          ? `Exported ${out.count} GPX files from My Trails as a .zip in your Downloads folder and opened Garmin Connect Courses. Unzip it, then click 'Import' there to sync wirelessly.`
+          : "Exported GPX from My Trails to your Downloads folder and opened Garmin Connect Courses. Click 'Import' there and choose the file to sync wirelessly to your watch."
       );
       document.getElementById("device-sync-modal").classList.add("hidden");
     } catch (err) {
@@ -9944,8 +9944,8 @@ if (_btnWatchGarminExplore) {
       const out = await exportSelectedTrails(chosen, { forceGpx: true });
       toast(
         out.isZip
-          ? `Downloaded ${out.count} GPX files as a ZIP! Unzip and import them into Garmin Explore to sync wirelessly.`
-          : "GPX downloaded! Import it into Garmin Explore to sync to your watch."
+          ? `Exported ${out.count} GPX files from My Trails as a .zip in your Downloads folder and opened Garmin Explore. Unzip and import them there to sync wirelessly.`
+          : "Exported GPX from My Trails to your Downloads folder and opened Garmin Explore. Import the file there to sync wirelessly to your watch."
       );
       document.getElementById("device-sync-modal").classList.add("hidden");
     } catch (err) {
@@ -9963,8 +9963,8 @@ if (_btnWatchPhoneApp) {
       const out = await exportSelectedTrails(chosen, { forceGpx: true });
       toast(
         out.isZip
-          ? `Downloaded ${out.count} GPX files as a ZIP! Transfer to your phone to open in Garmin Connect, Gaia GPS, or WorkOutDoors.`
-          : "GPX downloaded! Transfer to your phone to open in Garmin Connect, Gaia GPS, or WorkOutDoors."
+          ? `Exported ${out.count} GPX files from My Trails as a .zip in your Downloads folder. Share it to your phone to open in Garmin Connect Mobile, Gaia GPS, or WorkOutDoors.`
+          : "Exported GPX from My Trails to your Downloads folder. Share it to your phone to open in Garmin Connect Mobile, Gaia GPS, or WorkOutDoors."
       );
       document.getElementById("device-sync-modal").classList.add("hidden");
     } catch (err) {
@@ -10618,8 +10618,8 @@ if (_btnSendStravaRoute) {
       const out = await exportSelectedTrails(chosen, { forceGpx: true });
       toast(
         out.isZip
-          ? `Downloaded ${out.count} GPX files as a ZIP — unzip and upload in Strava Route Builder.`
-          : "GPX downloaded — upload it in Strava Route Builder."
+          ? `Exported ${out.count} GPX files from My Trails as a .zip in your Downloads folder and opened Strava Route Builder. Unzip and import them there.`
+          : "Exported GPX from My Trails to your Downloads folder and opened Strava Route Builder. Upload the file there to create a route."
       );
       closeSendModal();
     } catch (err) {

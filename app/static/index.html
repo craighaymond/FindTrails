@@ -787,9 +787,9 @@
 
       <div class="modal-section">
         <div class="modal-section-title">
-          <span>Garmin Fenix / Watch via USB</span>
+          <span>Direct USB Transfer (Plugged-In Garmin Watch)</span>
           <div style="display:flex;align-items:center;gap:6px;">
-            <button class="btn btn-sm btn-purple" id="btn-send-open-device-sync" type="button" title="Open full two-way USB/folder watch sync">🔄 Watch Sync</button>
+            <button class="btn btn-sm btn-purple" id="btn-send-open-device-sync" type="button" title="Open full two-way USB/folder watch sync">🔄 Two-Way Watch Sync</button>
             <button class="btn btn-sm btn-ghost" id="btn-refresh-usb" type="button">Refresh USB</button>
           </div>
         </div>
@@ -797,31 +797,31 @@
       </div>
 
       <div class="modal-section">
-        <div class="modal-section-title"><span>Wireless Sync, Platforms &amp; Bulk Export</span></div>
+        <div class="modal-section-title"><span>Export from My Trails &amp; Open Web App (Wireless Sync)</span></div>
         <div class="device-grid">
           <button class="device-btn device-btn-primary" id="btn-send-garmin-connect" type="button">
-            <strong>Garmin Connect Web</strong>
-            <span class="muted small">Downloads GPX (or ZIP) &amp; opens Courses import → syncs wirelessly to Fenix</span>
+            <strong>Garmin Connect Web ↗</strong>
+            <span class="muted small">Exports your selected trail(s) from My Trails to your Downloads folder and opens connect.garmin.com (Courses) — click Import there to sync wirelessly to your watch.</span>
           </button>
           <button class="device-btn" id="btn-send-garmin-explore" type="button">
-            <strong>Garmin Explore</strong>
-            <span class="muted small">Downloads GPX (or ZIP) &amp; opens Explore Map → wireless Fenix sync</span>
+            <strong>Garmin Explore ↗</strong>
+            <span class="muted small">Exports your selected trail(s) from My Trails to your Downloads folder and opens explore.garmin.com — import the file there to sync wirelessly to your watch or inReach.</span>
           </button>
           <button class="device-btn" id="btn-send-apple-phone" type="button">
             <strong>Phone / Apple Watch</strong>
-            <span class="muted small">Downloads GPX (or ZIP) for WorkOutDoors, Gaia GPS, or Garmin Connect app</span>
+            <span class="muted small">Exports your selected trail(s) from My Trails to your Downloads folder so you can AirDrop, email, or share to Garmin Connect Mobile, WorkOutDoors, or Gaia GPS.</span>
           </button>
           <button class="device-btn" id="btn-send-export-files" type="button">
-            <strong>Export Files (GPX / ZIP)</strong>
-            <span class="muted small">Downloads selected trail(s) in your preferred format for CalTopo, Gaia, or backup</span>
+            <strong>Save to Computer (Export)</strong>
+            <span class="muted small">Exports your selected trail(s) from My Trails to your Downloads folder (single file or .zip) in your preferred format for CalTopo, Gaia GPS, or backup.</span>
           </button>
           <button class="device-btn" id="btn-send-strava-upload" type="button" style="border-color:rgba(252,76,2,0.45);">
             <strong style="color:#fb923c;">Upload Activity to Strava</strong>
-            <span class="muted small">Uploads recorded GPX (with timestamps) directly to connected Strava account</span>
+            <span class="muted small">Uploads your selected trail(s) directly from My Trails to your connected Strava account (no file saved). Requires a recorded GPX track with timestamps.</span>
           </button>
           <button class="device-btn" id="btn-send-strava-route" type="button">
             <strong style="color:#fb923c;">Strava Route Builder ↗</strong>
-            <span class="muted small">Downloads GPX (or ZIP) &amp; opens Strava Route import (for planned routes)</span>
+            <span class="muted small">Exports your selected trail(s) from My Trails to your Downloads folder and opens strava.com/routes/new so you can import a planned route.</span>
           </button>
         </div>
       </div>
@@ -1001,7 +1001,7 @@
         <div class="watch-wireless-header">
           <div>
             <div style="font-weight:700;color:#86efac;font-size:13.5px;">☁️ Wireless Sync via Garmin Connect &amp; Explore</div>
-            <div class="muted small" id="watch-wireless-summary">Export GPX (or a bulk ZIP) and upload in Garmin Connect Courses or Garmin Explore — Garmin syncs automatically over Wi-Fi / Bluetooth.</div>
+            <div class="muted small" id="watch-wireless-summary">Exports your selected trail(s) from My Trails to your computer's Downloads folder and opens Garmin in your browser so you can import them for wireless watch sync.</div>
           </div>
           <button class="btn btn-sm btn-primary" id="btn-watch-choose-trails" type="button">↗ Choose Specific Trails…</button>
         </div>
@@ -1015,20 +1015,20 @@
 
         <div class="device-grid">
           <button class="device-btn device-btn-primary" id="btn-watch-garmin-connect" type="button">
-            <strong>☁️ Garmin Connect Web (Courses) ↗</strong>
-            <span class="muted small">Downloads GPX (or ZIP) &amp; opens Garmin Connect Courses import → syncs wirelessly to Fenix / Epix / Forerunner</span>
+            <strong>☁️ Garmin Connect Web ↗</strong>
+            <span class="muted small">Exports your selected trail(s) from My Trails to your Downloads folder and opens connect.garmin.com (Courses) — click Import there to sync wirelessly to your watch.</span>
           </button>
           <button class="device-btn device-btn-primary" id="btn-watch-garmin-explore" type="button">
-            <strong>🗺 Garmin Explore (Wireless) ↗</strong>
-            <span class="muted small">Downloads GPX (or ZIP) &amp; opens Garmin Explore Map → wireless watch &amp; inReach sync</span>
+            <strong>🗺 Garmin Explore ↗</strong>
+            <span class="muted small">Exports your selected trail(s) from My Trails to your Downloads folder and opens explore.garmin.com — import the file there to sync wirelessly to your watch or inReach.</span>
           </button>
           <button class="device-btn" id="btn-watch-phone-app" type="button">
             <strong>📱 Phone / Garmin Connect App</strong>
-            <span class="muted small">Downloads GPX (or ZIP) to AirDrop / share to the Garmin Connect mobile app or Apple Watch</span>
+            <span class="muted small">Exports your selected trail(s) from My Trails to your Downloads folder so you can AirDrop, email, or share to Garmin Connect Mobile, WorkOutDoors, or Gaia GPS.</span>
           </button>
           <button class="device-btn" id="btn-watch-all-send-opts" type="button">
-            <strong>↗ Pick Specific Trails &amp; All Export Options</strong>
-            <span class="muted small">Open the full trail checklist to hand-pick trails for Garmin Connect, USB, Strava, or ZIP backup</span>
+            <strong>↗ Pick Specific Trails &amp; All Options</strong>
+            <span class="muted small">Open the trail checklist to hand-pick individual trails from My Trails for Garmin Connect, USB transfer, Strava, or saving a .zip backup.</span>
           </button>
         </div>
       </div>
