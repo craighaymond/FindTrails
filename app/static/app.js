@@ -44,6 +44,23 @@ function toast(msg, type = "ok") {
   setTimeout(() => el.remove(), 4200);
 }
 
+function toastWithUndo(msg, undoFn) {
+  const container = document.getElementById("toast-container");
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.setAttribute("role", "status");
+  const span = document.createElement("span");
+  span.textContent = msg + " ";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn btn-sm";
+  btn.textContent = "Undo";
+  btn.addEventListener("click", () => { el.remove(); undoFn(); });
+  el.append(span, btn);
+  container.appendChild(el);
+  setTimeout(() => el.remove(), 10000);
+}
+
 function escapeHtml(s) {
   return String(s ?? "")
     .replaceAll("&", "&amp;")
@@ -976,6 +993,19 @@ function fmtDuration(mins, activity = "hike") {
   };
   const noun = labels[activity] || "hike";
   return `~${base} ${noun}`;
+}
+
+/* Estimate basis tooltip: which pace produced a time estimate. */
+function _estBasisTitle(prof) {
+  if (!prof || prof.est_flat_mph == null) return "Estimated moving time from your pace settings";
+  const climb = prof.est_climb_ft_per_hr
+    ? ` + ${Number(prof.est_climb_ft_per_hr).toLocaleString()} ft/hr climb` : "";
+  const basis = prof.est_basis === "standard"
+    ? "standard pace (Naismith's Rule for hiking)" : "your pace settings";
+  return `Estimated moving time: ${prof.est_flat_mph} mph flat${climb} (${basis}). Adjust in Settings → Estimated Trail Time Paces.`;
+}
+function _estSpanHtml(prof) {
+  return `<span style="color:#7dd3fc;font-weight:600;" title="${escapeHtml(_estBasisTitle(prof))}">⏱ ${escapeHtml(fmtDuration(prof.est_hike_min, prof.est_activity))}</span>`;
 }
 
 /* Opt-in conditional-request cache for big idempotent GET payloads
@@ -3238,7 +3268,7 @@ function _renderMainElevationContent(trail, prof) {
         ? ` <span class="muted" style="font-weight:400;">(recorded time: ${escapeHtml(fmtRawDuration(prof.recorded_min))})</span>`
         : "";
     parts.push(
-      `<span style="color:#7dd3fc;font-weight:600;">⏱ ${escapeHtml(fmtDuration(prof.est_hike_min, prof.est_activity))}</span>${recHtml}`
+      `${_estSpanHtml(prof)}${recHtml}`
     );
   }
   const gainHtml =
@@ -4779,6 +4809,15 @@ async function saveSettingsFromForm() {
     updateWatcherUI(res.watcher);
     state.currentSettings = res.settings;
     _trailProfileCache.clear(); // pace settings feed profile estimates
+    try { exploreProfileCache.clear(); } catch {}
+    // Live-update visible estimates with the new paces.
+    if (typeof tripsState !== "undefined" && tripsState.current) {
+      openTrip(tripsState.current.id, { preserveSelection: true, fitMap: false });
+    }
+    const _selTrail = state.trails?.find((x) => x.id === state.selectedTrailId);
+    if (_selTrail && !document.getElementById("elev-drawer")?.classList.contains("hidden")) {
+      openMainElevationDrawer(_selTrail);
+    }
     applySecretInputs(res.settings);
     updateStravaStatusUI(res.settings);
     document.getElementById("discover-max").value = res.settings.max_prefetch_results;
@@ -5316,7 +5355,7 @@ function _renderExploreElevationStats(prof, gainM) {
         ? ` <span class="muted" style="font-weight:400;">(recorded time: ${escapeHtml(fmtRawDuration(prof.recorded_min))})</span>`
         : "";
     parts.push(
-      `<span style="color:#7dd3fc;font-weight:600;">⏱ ${escapeHtml(fmtDuration(prof.est_hike_min, prof.est_activity))}</span>${recHtml}`
+      `${_estSpanHtml(prof)}${recHtml}`
     );
   }
   const gVal = Number(gainM ?? prof.elevation_gain_m ?? 0);
@@ -8074,7 +8113,7 @@ window.previewSearchResult = async (key) => {
       fmtDistWithType(data.distance_km, data.route_type),
       `Elev Gain: ${fmtElev(data.elevation_gain_m)}`,
     ];
-    if (data.est_hike_min) metaParts.push(fmtDuration(data.est_hike_min));
+    if (data.est_hike_min) metaParts.push(`${fmtDuration(data.est_hike_min, data.est_activity)} (${_estBasisTitle(data)})`);
     document.getElementById("preview-meta").textContent = metaParts.join(" • ");
     document.getElementById("btn-preview-download").disabled = false;
     const pLat = data.start?.lat ?? (data.min_lat != null && data.max_lat != null ? (data.min_lat + data.max_lat) / 2 : null);
@@ -11284,6 +11323,102 @@ document.getElementById("btn-dev-import").addEventListener("click", async () => 
   }
 });
 
+
+/* ---- Pace apply: 'Use my stats' / 'Reset values' ----
+   Standard defaults mirror STANDARD_PACES in app/gpx_utils.py and
+   AppSettings defaults (hike = Naismith's Rule). Nothing applies
+   silently: material overwrites confirm first, skipped buckets are
+   disclosed, and every apply offers Undo restoring previous values. */
+const STANDARD_PACES = {
+  hike: { label: "Hiking", flat: 3.0, climb: 2000, flatInput: "set-hike-mph", climbInput: "set-hike-climb" },
+  bike: { label: "Bike / MTB", flat: 8.0, climb: 3000, flatInput: "set-bike-mph", climbInput: "set-bike-climb" },
+  horse: { label: "Horse", flat: 4.0, climb: null, flatInput: "set-horse-mph", climbInput: null },
+  ohv: { label: "4WD / OHV", flat: 12.0, climb: null, flatInput: "set-ohv-mph", climbInput: null },
+  ski: { label: "Ski / Snow", flat: 4.5, climb: null, flatInput: "set-ski-mph", climbInput: null },
+};
+let _recordedPacesByAct = {};
+
+function _paceChanges(source, activities) {
+  // Returns {changes:[{act,label,kind,inputId,from,to}], skipped:[strings]}
+  const changes = [], skipped = [];
+  for (const act of activities) {
+    const std = STANDARD_PACES[act];
+    if (!std) continue;
+    const stats = _recordedPacesByAct[act];
+    const fields = [["flat", std.flatInput, "mph"], ["climb", std.climbInput, "ft/hr"]];
+    for (const [kind, inputId, unit] of fields) {
+      if (!inputId) continue;
+      let to = null;
+      if (source === "standard") {
+        to = std[kind];
+      } else if (!stats) {
+        skipped.push(`${std.label} ${kind}: no recorded trails`);
+        continue;
+      } else if (kind === "flat") {
+        if (!stats.flat_sufficient) {
+          skipped.push(`${std.label} flat: not enough flat recorded data yet`);
+          continue;
+        }
+        to = act === "ohv" ? stats.raw_avg_mph : stats.naismith_pace_mph;
+      } else {
+        if (!stats.climb_sufficient || stats.fit_climb_fph == null) {
+          skipped.push(`${std.label} climb: not enough uphill recorded data yet`);
+          continue;
+        }
+        to = stats.fit_climb_fph;
+      }
+      const el = document.getElementById(inputId);
+      const from = Number(el?.value);
+      if (to == null || !Number.isFinite(from)) continue;
+      if (Math.abs(to - from) < 0.005) continue; // already that value
+      changes.push({ act, label: std.label, kind, unit, inputId, from, to });
+    }
+  }
+  return { changes, skipped };
+}
+
+async function _applyPaceChanges(source, activities, actionLabel) {
+  if (source === "stats" && !Object.keys(_recordedPacesByAct).length) {
+    await loadRecordedPacesInfo();
+  }
+  const { changes, skipped } = _paceChanges(source, activities);
+  const skipNote = skipped.length ? ` Skipped: ${skipped.join("; ")}.` : "";
+  if (!changes.length) {
+    toast(`Nothing to change — values already match.${skipNote}`, skipped.length ? "warn" : "ok");
+    return;
+  }
+  // Confirm when overwriting a materially different custom value
+  // (>10% away from the incoming value and not just the standard).
+  const material = changes.filter((c) => {
+    const stdVal = STANDARD_PACES[c.act][c.kind];
+    return Math.abs(c.from - c.to) / c.to > 0.10 && Math.abs(c.from - stdVal) > 0.005;
+  });
+  const lines = changes.map((c) =>
+    `${c.label} ${c.kind}: ${c.from} → ${c.to} ${c.unit}`).join("\n");
+  if (material.length && !confirm(
+    `${actionLabel} will overwrite your custom pace value(s):\n\n${lines}\n\nContinue?`)) {
+    return;
+  }
+  const previous = changes.map((c) => ({ inputId: c.inputId, value: c.from }));
+  for (const c of changes) document.getElementById(c.inputId).value = c.to;
+  const ok = await saveSettingsFromForm();
+  if (!ok) {
+    for (const prev of previous) document.getElementById(prev.inputId).value = prev.value;
+    return;
+  }
+  toastWithUndo(
+    `${actionLabel}: ${changes.length} value(s) updated.${skipNote}`,
+    async () => {
+      for (const prev of previous) document.getElementById(prev.inputId).value = prev.value;
+      if (await saveSettingsFromForm()) toast("Pace values restored");
+    });
+}
+
+document.getElementById("btn-pace-use-my-stats")?.addEventListener("click", () =>
+  _applyPaceChanges("stats", Object.keys(STANDARD_PACES), "Use my stats"));
+document.getElementById("btn-pace-reset-values")?.addEventListener("click", () =>
+  _applyPaceChanges("standard", Object.keys(STANDARD_PACES), "Reset values"));
+
 async function loadRecordedPacesInfo() {
   const infoEl = document.getElementById("recorded-paces-info");
   if (!infoEl) return;
@@ -11291,6 +11426,7 @@ async function loadRecordedPacesInfo() {
     const res = await api("/api/settings/recorded-paces");
     const byAct = {};
     for (const a of res.activities || []) byAct[a.activity] = a;
+    _recordedPacesByAct = byAct;
     const setHint = (id, text) => {
       const el = document.getElementById(id);
       if (el) el.textContent = text ? `(${text})` : "";
@@ -11318,12 +11454,18 @@ async function loadRecordedPacesInfo() {
         a.fit_climb_fph != null
           ? `, ${a.fit_climb_fph.toLocaleString()} ft/hr uphill`
           : "";
-      return `<b>${escapeHtml(a.label)}:</b> <span style="color:#7dd3fc;font-weight:600;">${a.raw_avg_mph} mph</span> overall avg across ${a.count} recorded trail${a.count === 1 ? "" : "s"}, ${a.total_mi} mi / ${a.total_gain_ft.toLocaleString()} ft gain <span class="muted">(GPS measured: ${a.naismith_pace_mph} mph flat${elevPart})</span>`;
+      return `<b>${escapeHtml(a.label)}:</b> <span style="color:#7dd3fc;font-weight:600;">${a.raw_avg_mph} mph</span> overall avg across ${a.count} recorded trail${a.count === 1 ? "" : "s"}, ${a.total_mi} mi / ${a.total_gain_ft.toLocaleString()} ft gain <span class="muted">(GPS measured: ${a.naismith_pace_mph} mph flat${elevPart})</span> <button class="btn btn-sm" type="button" data-pace-apply="${escapeHtml(a.activity)}" title="Use my stats for ${escapeHtml(a.label)}">Use my stats</button> <button class="btn btn-sm" type="button" data-pace-reset="${escapeHtml(a.activity)}" title="Reset values for ${escapeHtml(a.label)} to standard defaults">Reset values</button>`;
     });
     infoEl.innerHTML =
       `<div style="margin-bottom:4px;color:var(--text);font-weight:600;">Your Recorded Pace Averages (based on ${res.recorded_trails} timestamped trail${res.recorded_trails === 1 ? "" : "s"}):</div>` +
       lines.join("<br/>");
     infoEl.classList.remove("hidden");
+    infoEl.querySelectorAll("[data-pace-apply]").forEach((btn) =>
+      btn.addEventListener("click", () =>
+        _applyPaceChanges("stats", [btn.dataset.paceApply], "Use my stats")));
+    infoEl.querySelectorAll("[data-pace-reset]").forEach((btn) =>
+      btn.addEventListener("click", () =>
+        _applyPaceChanges("standard", [btn.dataset.paceReset], "Reset values")));
   } catch {}
 }
 
@@ -13782,6 +13924,7 @@ function renderTripsList() {
         <span>${trip.trail_count} trail${trip.trail_count === 1 ? "" : "s"}</span>
         <span>${fmtDist(trip.total_distance_km)}</span>
         <span class="muted">↗ ${fmtElev(trip.total_elevation_gain_m)}</span>
+        ${trip.total_est_minutes ? `<span title="Estimated total moving time at your pace settings">⏱ ~${escapeHtml(fmtRawDuration(trip.total_est_minutes))}</span>` : ""}
       </div>
       ${trip.notes ? `<p class="trip-card-notes">${escapeHtml(trip.notes)}</p>` : ""}
     </article>`).join("");
@@ -13864,6 +14007,7 @@ function renderTripDetail(fitMap = true) {
     `${trip.trail_count} trail${trip.trail_count === 1 ? "" : "s"}`,
     fmtDist(trip.total_distance_km),
     `↗ ${fmtElev(trip.total_elevation_gain_m)}`,
+    trip.total_est_minutes ? `⏱ ~${fmtRawDuration(trip.total_est_minutes)} moving` : "",
     trip.archived ? "Archived" : "",
   ].filter(Boolean).join("  •  ");
   document.getElementById("trip-detail-meta").textContent = meta;
@@ -13886,11 +14030,12 @@ function renderTripDetail(fitMap = true) {
     listEl.innerHTML = groups.map((group, gi) => {
       const dist = group.members.reduce((s, m) => s + Number(m.distance_km || 0), 0);
       const gain = group.members.reduce((s, m) => s + Number(m.elevation_gain_m || 0), 0);
+      const dayEst = group.members.reduce((s, m) => s + Number(m.est_minutes || 0), 0);
       const color = TRIP_DAY_COLORS[gi % TRIP_DAY_COLORS.length];
       const header = showGroups
         ? `<div class="trip-day-header"><span class="trip-day-dot" style="background:${color};"></span>
              <strong>${escapeHtml(group.label)}</strong>
-             <span class="muted small">${group.members.length} trail${group.members.length === 1 ? "" : "s"} • ${fmtDist(dist)} • ↗ ${fmtElev(gain)}</span></div>`
+             <span class="muted small">${group.members.length} trail${group.members.length === 1 ? "" : "s"} • ${fmtDist(dist)} • ↗ ${fmtElev(gain)}${dayEst ? ` • ⏱ ~${escapeHtml(fmtRawDuration(dayEst))} moving` : ""}</span></div>`
         : "";
       return header + group.members.map((m) => _tripTrailRowHtml(trip, m, color)).join("");
     }).join("");
@@ -13917,7 +14062,7 @@ function _tripTrailRowHtml(trip, m, color) {
       <button type="button" class="trip-trail-name" data-trip-action="focus-trail" data-id="${Number(m.id)}"
               title="Show on map">${escapeHtml(m.name)}</button>
       ${difficultyBadgeHtml(m.difficulty)}
-      <div class="muted small">${escapeHtml(loc)}${loc ? " • " : ""}${fmtDist(m.distance_km)} • ↗ ${fmtElev(m.elevation_gain_m)} • ${escapeHtml(m.route_type || "")}</div>
+      <div class="muted small">${escapeHtml(loc)}${loc ? " • " : ""}${fmtDist(m.distance_km)} • ↗ ${fmtElev(m.elevation_gain_m)}${m.est_minutes ? ` • <span title="${escapeHtml(_estBasisTitle({ est_flat_mph: m.est_flat_mph, est_climb_ft_per_hr: m.est_climb_ft_per_hr, est_basis: m.est_basis }))}">⏱ ${escapeHtml(fmtDuration(m.est_minutes, m.est_activity))}</span>` : ""} • ${escapeHtml(m.route_type || "")}</div>
       <input type="text" class="trip-member-note" data-trip-member-note="${Number(m.id)}"
              value="${escapeHtml(m.trip_note || "")}" maxlength="500"
              placeholder="Note (Saturday, early start, no water…)"
