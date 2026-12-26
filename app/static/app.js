@@ -7451,17 +7451,50 @@ document.addEventListener("change", (e) => {
   updateSendModalState();
 });
 
+
+// Sends warn BEFORE exceeding the device course limit: the backend
+// answers 409 with the capacity message; offer offload-or-send-anyway
+// and retry once with confirm_over_limit only on explicit choice.
+async function apiSendWithCapacityConfirm(url, body, opts = {}) {
+  try {
+    return await api(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      ...opts,
+    });
+  } catch (err) {
+    if (!/would exceed the limit/i.test(err?.message || "")) throw err;
+    const sendAnyway = window.confirm(
+      `${err.message}\n\nOK = send anyway (the watch may drop it). ` +
+      `Cancel = don't send; open ⌚ Device Courses to offload old courses first.`
+    );
+    if (!sendAnyway) {
+      openDeviceCourses();
+      throw new Error("Send cancelled — offload courses, then send again.");
+    }
+    return api(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...body, confirm_over_limit: true }),
+      ...opts,
+    });
+  }
+}
+function capacityToastNote(out) {
+  const cap = out?.capacity;
+  if (cap?.warn && cap.message) return ` ⚠️ ${cap.message}`;
+  return "";
+}
+
 async function sendTrailsToUsb(trails, targetDir, devName, btn = null) {
   if (!trails.length) return;
   if (trails.length === 1) {
     if (btn && !_setBtnBusy(btn, true, "Sending…")) return;
     try {
-      const out = await api(`/api/trails/${trails[0].id}/send-to-usb`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target_dir: targetDir, include_turn_cues: document.getElementById("send-turn-cues")?.checked !== false }),
-      });
-      toast(`Sent to ${devName || "Garmin"}! Copied to ${out.destination}${out.turn_cues ? ` (${out.turn_cues} turn cues)` : ""}${out.note ? ` — ${out.note}` : ""}`);
+      const out = await apiSendWithCapacityConfirm(`/api/trails/${trails[0].id}/send-to-usb`,
+        { target_dir: targetDir, include_turn_cues: document.getElementById("send-turn-cues")?.checked !== false });
+      toast(`Sent to ${devName || "Garmin"}! Copied to ${out.destination}${out.turn_cues ? ` (${out.turn_cues} turn cues)` : ""}${out.note ? ` — ${out.note}` : ""}${capacityToastNote(out)}`);
       closeSendModal();
     } catch (err) {
       toast(err.message, "err");
@@ -7489,12 +7522,9 @@ async function sendTrailsToUsb(trails, targetDir, devName, btn = null) {
       const t = trails[i];
       bgTaskUpdate("bulk-send-usb", `Sending ${i + 1}/${trails.length} to ${devName || "Garmin"}: ${t.name}`);
       try {
-        await api(`/api/trails/${t.id}/send-to-usb`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ target_dir: targetDir, include_turn_cues: document.getElementById("send-turn-cues")?.checked !== false }),
-          signal: ctrl.signal,
-        });
+        await apiSendWithCapacityConfirm(`/api/trails/${t.id}/send-to-usb`,
+          { target_dir: targetDir, include_turn_cues: document.getElementById("send-turn-cues")?.checked !== false },
+          { signal: ctrl.signal });
         sent++;
       } catch (err) {
         if (cancelled || err?.name === "AbortError") break;
@@ -11170,12 +11200,8 @@ if (_btnFullSync) {
         const item = toPush[i];
         bgTaskUpdate("device-full-sync", `Sync ${step}/${total} • Sending to ${plan.device_name}: ${item.name}`);
         try {
-          await api(`/api/trails/${item.id}/send-to-usb`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ target_dir: plan.target_dir }),
-            signal: ctrl.signal,
-          });
+          await apiSendWithCapacityConfirm(`/api/trails/${item.id}/send-to-usb`,
+            { target_dir: plan.target_dir }, { signal: ctrl.signal });
           pushed++;
         } catch (err) {
           if (cancelled || err?.name === "AbortError") break;
@@ -14274,17 +14300,14 @@ async function sendTripToDevice() {
   _setBtnBusy(btn, true, "Sending…");
   try {
     toast(`Sending "${trip.name}" to your Garmin…`);
-    const out = await api(`/api/trips/${trip.id}/send-to-usb`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ date_prefix: datePrefix, include_turn_cues: document.getElementById("trip-turn-cues")?.checked !== false }),
-    });
+    const out = await apiSendWithCapacityConfirm(`/api/trips/${trip.id}/send-to-usb`,
+      { date_prefix: datePrefix, include_turn_cues: document.getElementById("trip-turn-cues")?.checked !== false });
     const sent = (out.sent || []).length;
     const errs = out.errors || [];
     if (errs.length) {
       toast(`Sent ${sent} trail(s); ${errs.length} failed: ${errs.map((e) => e.name).join(", ")}`, "warn");
     } else {
-      toast(`✓ Sent ${sent} trail(s) from "${trip.name}" to your Garmin!`);
+      toast(`✓ Sent ${sent} trail(s) from "${trip.name}" to your Garmin!${capacityToastNote(out)}`);
     }
   } catch (err) {
     toast(err.message, "err");
@@ -14587,3 +14610,168 @@ function startPollingLoops() {
   }
   setTimeout(() => checkAppUpdate(false, false), 3000);
 })();
+
+
+/* ---- Device course manager / capacity ---- */
+let deviceCoursesState = { courses: [], selected: new Set(), capacity: null };
+
+function openDeviceCourses() {
+  const modal = document.getElementById("device-courses-modal");
+  modal.classList.remove("hidden");
+  const limitInput = document.getElementById("device-course-limit-input");
+  const override = Number(state.currentSettings?.device_course_limit_override || 0);
+  limitInput.value = override > 0 ? String(override) : "";
+  loadDeviceCourses();
+  modal.querySelector(".modal-card")?.focus?.();
+}
+function closeDeviceCourses() {
+  document.getElementById("device-courses-modal").classList.add("hidden");
+}
+async function loadDeviceCourses() {
+  const list = document.getElementById("device-courses-list");
+  const capEl = document.getElementById("device-courses-capacity");
+  list.innerHTML = `<div class="empty-state small">Reading courses from your watch…</div>`;
+  const custom = document.getElementById("device-custom-dir")?.value?.trim();
+  try {
+    const data = await api(`/api/devices/courses${custom ? `?root_dir=${encodeURIComponent(custom)}` : ""}`);
+    deviceCoursesState.courses = data.courses || [];
+    deviceCoursesState.capacity = data.capacity || null;
+    deviceCoursesState.selected = new Set(
+      [...deviceCoursesState.selected].filter((fp) =>
+        deviceCoursesState.courses.some((c) => c.file_path === fp)));
+    document.getElementById("device-courses-subtitle").textContent =
+      `${data.device_name || "Garmin"} — courses actually on the device. Offload old ones to this computer before hitting its course limit.`;
+    const cap = data.capacity || {};
+    if (cap.limit) {
+      const pct = Math.min(100, Math.round((cap.count / cap.limit) * 100));
+      capEl.innerHTML = `
+        <div><strong>${cap.count} of ${cap.limit} courses</strong> on ${escapeHtml(data.device_name || "device")}
+        ${cap.state === "full" || cap.state === "over" ? "— <strong>at the limit; new sends may be dropped by the watch.</strong>" :
+          cap.state === "near" ? `— only ${cap.remaining} slot(s) left.` : `(${cap.remaining} slots left)`}</div>
+        <div class="device-capacity-bar"><div class="device-capacity-fill ${escapeHtml(cap.state || "")}" style="width:${pct}%"></div></div>
+        <div class="muted small">Limit source: ${escapeHtml(data.limit_source || "")}</div>`;
+    } else {
+      capEl.innerHTML = `<div><strong>${cap.count ?? deviceCoursesState.courses.length} course(s)</strong> on ${escapeHtml(data.device_name || "device")} — limit unknown for this model. Set it at right if you know it (most Garmin watches: 100).</div>`;
+    }
+    renderDeviceCourses();
+  } catch (err) {
+    capEl.innerHTML = "";
+    list.innerHTML = `<div class="empty-state small">Could not read device courses: ${escapeHtml(err.message)}</div>`;
+  }
+}
+function sortedDeviceCourses() {
+  const mode = document.getElementById("device-courses-sort")?.value || "stale";
+  const rows = [...deviceCoursesState.courses];
+  const by = {
+    stale: (a, b) => (b.stale_score || 0) - (a.stale_score || 0) || (a.mtime || 0) - (b.mtime || 0),
+    date_asc: (a, b) => (a.mtime || 0) - (b.mtime || 0),
+    date_desc: (a, b) => (b.mtime || 0) - (a.mtime || 0),
+    size_desc: (a, b) => (b.size_kb || 0) - (a.size_kb || 0),
+    name_asc: (a, b) => String(a.name).localeCompare(String(b.name)),
+  }[mode];
+  return rows.sort(by);
+}
+function renderDeviceCourses() {
+  const list = document.getElementById("device-courses-list");
+  const rows = sortedDeviceCourses();
+  if (!rows.length) {
+    list.innerHTML = `<div class="empty-state small">No courses found on the device (Courses / NewFiles / GPX folders). Plug in your watch, or enter its folder in Garmin Watch Sync first.</div>`;
+  } else {
+    list.innerHTML = rows.map((c) => {
+      const badges = [];
+      if (c.in_library) badges.push(`<span class="device-course-badge ok">✓ In My Trails</span>`);
+      else if (c.name_in_library) badges.push(`<span class="device-course-badge">Name in My Trails</span>`);
+      if (c.duplicate_on_device) badges.push(`<span class="device-course-badge warn">Duplicate on device</span>`);
+      for (const reason of c.stale_reasons || []) {
+        if (reason !== "Already in My Trails" && reason !== "Duplicate on device") {
+          badges.push(`<span class="device-course-badge warn">${escapeHtml(reason)}</span>`);
+        }
+      }
+      const meta = [c.folder, c.date || "date unknown",
+        c.distance_km != null ? `${Number(c.distance_km).toFixed(1)} km` : null,
+        c.size_kb != null ? `${Math.round(c.size_kb)} KB` : null,
+        c.filename].filter(Boolean).join(" · ");
+      return `<label class="device-course-row">
+        <input type="checkbox" class="device-course-check" data-path="${escapeHtml(c.file_path)}" ${deviceCoursesState.selected.has(c.file_path) ? "checked" : ""} aria-label="Select ${escapeHtml(c.name)} for offload" />
+        <span class="device-course-main">
+          <span class="device-course-name">${escapeHtml(c.name)}</span>
+          <span class="device-course-meta">${escapeHtml(meta)}</span>
+          ${badges.length ? `<span class="device-course-badges">${badges.join("")}</span>` : ""}
+        </span>
+      </label>`;
+    }).join("");
+  }
+  const n = deviceCoursesState.selected.size;
+  document.getElementById("device-courses-selected-count").textContent =
+    `${n} selected to offload (the rest stay on the watch)`;
+  document.getElementById("btn-device-courses-offload").disabled = n === 0;
+}
+document.addEventListener("change", (e) => {
+  const cb = e.target;
+  if (!cb.classList || !cb.classList.contains("device-course-check")) return;
+  if (cb.checked) deviceCoursesState.selected.add(cb.dataset.path);
+  else deviceCoursesState.selected.delete(cb.dataset.path);
+  renderDeviceCourses();
+});
+document.getElementById("btn-device-courses")?.addEventListener("click", openDeviceCourses);
+document.getElementById("btn-close-device-courses")?.addEventListener("click", closeDeviceCourses);
+document.getElementById("device-courses-modal")?.addEventListener("click", (e) => {
+  if (e.target.id === "device-courses-modal") closeDeviceCourses();
+});
+document.getElementById("device-courses-sort")?.addEventListener("change", renderDeviceCourses);
+document.getElementById("btn-device-courses-refresh")?.addEventListener("click", loadDeviceCourses);
+document.getElementById("btn-device-courses-keep")?.addEventListener("click", () => {
+  deviceCoursesState.selected.clear();
+  renderDeviceCourses();
+});
+document.getElementById("btn-device-courses-select-stale")?.addEventListener("click", () => {
+  for (const c of deviceCoursesState.courses) {
+    if ((c.stale_score || 0) > 0) deviceCoursesState.selected.add(c.file_path);
+  }
+  renderDeviceCourses();
+});
+document.getElementById("btn-device-course-limit-save")?.addEventListener("click", async () => {
+  const raw = document.getElementById("device-course-limit-input").value.trim();
+  const value = raw === "" ? 0 : Math.max(0, Math.min(10000, parseInt(raw, 10) || 0));
+  await saveStickyPreference({ device_course_limit_override: value });
+  toast(value > 0 ? `Course limit set to ${value}` : "Course limit back to auto-detect");
+  loadDeviceCourses();
+});
+document.getElementById("btn-device-courses-offload")?.addEventListener("click", async () => {
+  const paths = [...deviceCoursesState.selected];
+  if (!paths.length) return;
+  const names = deviceCoursesState.courses
+    .filter((c) => deviceCoursesState.selected.has(c.file_path))
+    .map((c) => c.name);
+  const ok = window.confirm(
+    `Offload ${paths.length} course(s) from the watch?\n\n` +
+    names.slice(0, 12).join("\n") + (names.length > 12 ? `\n…and ${names.length - 12} more` : "") +
+    `\n\nEach is backed up on this computer and imported into My Trails (deduped) first; ` +
+    `it is deleted from the watch only after that copy is verified.`
+  );
+  if (!ok) return;
+  const btn = document.getElementById("btn-device-courses-offload");
+  if (!_setBtnBusy(btn, true, "Offloading…")) return;
+  try {
+    const out = await api("/api/devices/courses/offload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ file_paths: paths, confirm: true, import_to_library: true }),
+    });
+    const failed = (out.results || []).filter((r) => !r.deleted);
+    deviceCoursesState.selected.clear();
+    toast(
+      failed.length
+        ? `Offloaded ${out.offloaded}; ${failed.length} kept on watch (${failed[0].error || "see manager"})`
+        : `✓ Offloaded ${out.offloaded} course(s) to this computer and removed them from the watch`,
+      failed.length ? "warn" : "ok"
+    );
+    refreshLibraryProgressive?.();
+    loadDeviceCourses();
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    _setBtnBusy(btn, false);
+    renderDeviceCourses();
+  }
+});

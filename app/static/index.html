@@ -1169,6 +1169,7 @@
         </div>
         <div class="field field-btn">
           <button class="btn btn-purple" id="btn-scan-device" type="button">Scan Device</button>
+          <button class="btn" id="btn-device-courses" type="button" title="See courses on the watch, capacity vs its limit, and offload old ones to this computer">⌚ Device Courses…</button>
         </div>
       </div>
 
@@ -1216,6 +1217,46 @@
         <div class="empty-state small">Plug in your Garmin watch via USB (or enter a folder path) and click <b>Scan Device</b>.</div>
       </div>
       </div>
+    </div>
+  </div>
+
+  <!-- DEVICE COURSE MANAGER MODAL -->
+  <div id="device-courses-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="device-courses-title" tabindex="-1">
+      <div class="modal-header">
+        <div>
+          <h3 style="color:#d8b4fe;" id="device-courses-title">⌚ Device Courses</h3>
+          <div class="muted small" id="device-courses-subtitle">Courses actually on your watch — offload old ones to this computer before hitting its course limit.</div>
+        </div>
+        <button class="btn btn-sm btn-ghost" id="btn-close-device-courses" type="button" aria-label="Close dialog" title="Close (Esc)">✕</button>
+      </div>
+      <div id="device-courses-capacity" class="device-capacity" role="status"></div>
+      <div class="device-courses-controls">
+        <label class="small muted" for="device-courses-sort">Sort</label>
+        <select id="device-courses-sort" aria-label="Sort device courses">
+          <option value="stale">Suggested offload first</option>
+          <option value="date_asc">Oldest first</option>
+          <option value="date_desc">Newest first</option>
+          <option value="size_desc">Largest first</option>
+          <option value="name_asc">Name (A → Z)</option>
+        </select>
+        <button class="btn btn-sm" id="btn-device-courses-select-stale" type="button">Select suggested</button>
+        <button class="btn btn-sm btn-ghost" id="btn-device-courses-keep" type="button" title="Clear the selection — everything stays on the watch">Keep all (clear)</button>
+        <span class="device-courses-limit">
+          <label class="small muted" for="device-course-limit-input">Course limit</label>
+          <input type="number" id="device-course-limit-input" min="0" max="10000" step="1" placeholder="auto" aria-label="Course limit override, 0 or blank for auto" />
+          <button class="btn btn-sm" id="btn-device-course-limit-save" type="button">Save limit</button>
+        </span>
+      </div>
+      <div id="device-courses-list" class="device-trails-list"></div>
+      <div class="snapshot-actions" style="justify-content:space-between;">
+        <span class="muted small" id="device-courses-selected-count">0 selected</span>
+        <span>
+          <button class="btn btn-ghost" id="btn-device-courses-refresh" type="button">↻ Refresh</button>
+          <button class="btn btn-primary" id="btn-device-courses-offload" type="button" disabled>⬇ Offload selected to computer…</button>
+        </span>
+      </div>
+      <div class="muted small">Offload backs each course up on this computer, imports it into My Trails (deduped), verifies that copy — and only then deletes it from the watch. Nothing is deleted without your confirmation.</div>
     </div>
   </div>
 

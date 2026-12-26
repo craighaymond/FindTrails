@@ -54,6 +54,9 @@ class AppSettings(BaseModel):
     youtube_api_key: str = ""
     # Sticky user preferences persisted across runs
     preferred_export_format: Literal["gpx", "kml", "geojson"] = "gpx"
+    # Device course-count limit override (0 = auto-detect by model;
+    # see app/device_courses.py for the researched table).
+    device_course_limit_override: int = Field(default=0, ge=0, le=10000)
     default_basemap: Literal["topo", "satellite", "osm"] = "topo"
     default_group_by: Literal["location", "source", "none"] = "location"
     hide_downloaded_default: bool = True

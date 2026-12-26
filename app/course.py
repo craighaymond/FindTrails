@@ -40,7 +40,10 @@ MIN_TURN_DEG = 30.0
 HAIRPIN_DEG = 135.0
 MIN_CUE_SPACING_M = 80.0
 EDGE_GUARD_M = 50.0
-MAX_CUES = 200
+# Most Garmin watches support 50 course points per course (Edge: 200);
+# cap at the watch limit so cues are not silently dropped.
+# https://support.garmin.com/en-MY/?faq=aisqGZTLwH5LvbExSdO6L6
+MAX_CUES = 50
 MAX_ROUTE_POINTS = 4000
 SUMMIT_PROMINENCE_M = 30.0
 SUMMIT_WINDOW_M = 300.0

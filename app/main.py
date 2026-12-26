@@ -224,6 +224,7 @@ class SendToDeviceRequest(BaseModel):
     # (GPX route + course points) instead of the raw track. Default
     # on; falls back to the original file if geometry cannot parse.
     include_turn_cues: bool = True
+    confirm_over_limit: bool = False
 
 
 class DeviceImportRequest(BaseModel):
@@ -2097,6 +2098,54 @@ def api_device_sync_plan(
     }
 
 
+@app.get("/api/devices/courses")
+def api_device_courses(root_dir: str | None = Query(default=None)) -> dict[str, Any]:
+    """Courses on the device + count vs model limit + library match."""
+    from app.device_courses import list_device_courses
+
+    try:
+        return list_device_courses(
+            root_dir=root_dir,
+            limit_override=load_settings().device_course_limit_override,
+            library_trails=list_trails(include_geojson=False),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+class CourseOffloadRequest(BaseModel):
+    file_paths: list[str] = Field(..., min_length=1, max_length=500)
+    confirm: bool = False
+    import_to_library: bool = True
+
+
+@app.post("/api/devices/courses/offload")
+async def api_offload_device_courses(req: CourseOffloadRequest) -> dict[str, Any]:
+    """Offload: verified backup -> library import -> device delete.
+
+    Never deletes without a verified computer copy and explicit
+    confirm (enforced in app/device_courses.offload_courses).
+    """
+    from app.device_courses import offload_courses
+
+    if not req.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="Offload requires explicit confirmation.")
+    loop = asyncio.get_running_loop()
+    results = await loop.run_in_executor(
+        get_worker_pool(),
+        lambda: offload_courses(
+            req.file_paths,
+            confirm=req.confirm,
+            import_to_library=req.import_to_library,
+            settings=load_settings(),
+        ),
+    )
+    return {"results": results,
+            "offloaded": sum(1 for r in results if r.get("deleted"))}
+
+
 @app.post("/api/devices/import")
 async def api_import_device_trails(req: DeviceImportRequest) -> dict[str, Any]:
     import asyncio
@@ -2147,6 +2196,44 @@ async def api_import_device_trails(req: DeviceImportRequest) -> dict[str, Any]:
         *(loop.run_in_executor(pool, _import_one, p) for p in req.file_paths)
     )
     return {"results": list(results)}
+
+
+def _check_course_capacity(
+    target_dir: str,
+    devices_snapshot: Any,
+    adding_names: list[str],
+    confirm_over_limit: bool,
+) -> dict[str, Any]:
+    """Warn/block BEFORE a send would exceed the course limit.
+
+    Overwriting an existing filename does not add a course. Unknown
+    count/limit never blocks. Raises 409 (confirm-or-offload) when
+    the send would exceed and the user has not confirmed.
+    """
+    from app.device_courses import (
+        capacity_status,
+        count_courses_at_target,
+        course_limit_for_model,
+    )
+
+    count, existing, device_name = count_courses_at_target(
+        target_dir, devices=devices_snapshot)
+    if count < 0:
+        return {"count": None, "limit": None, "state": "unknown",
+                "warn": False, "would_exceed": False,
+                "message": "Course count could not be checked."}
+    adding = sum(1 for n in adding_names if n.lower() not in existing)
+    limit, _source = course_limit_for_model(
+        device_name, load_settings().device_course_limit_override)
+    capacity = capacity_status(count, limit, adding=adding)
+    capacity["device_name"] = device_name
+    if capacity["would_exceed"] and not confirm_over_limit:
+        raise HTTPException(status_code=409, detail={
+            "message": capacity["message"],
+            "capacity": capacity,
+            "confirm_field": "confirm_over_limit",
+        })
+    return capacity
 
 
 def _course_payload(
@@ -2211,6 +2298,12 @@ def api_send_to_usb(trail_id: int, req: SendToDeviceRequest) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="GPX file missing on disk")
 
     target_dir, devices_snapshot = _resolve_device_target(req.target_dir or "")
+    from app.share import sanitize_share_filename
+
+    send_name = (sanitize_share_filename(f"{trail['name']}.gpx")
+                 if req.include_turn_cues else src_path.name)
+    capacity = _check_course_capacity(
+        target_dir, devices_snapshot, [send_name], req.confirm_over_limit)
     data, cues, note = _course_payload(
         src_path.read_bytes(), trail["name"], req.include_turn_cues)
     try:
@@ -2226,7 +2319,7 @@ def api_send_to_usb(trail_id: int, req: SendToDeviceRequest) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Failed to copy GPX to device: {exc}")
 
     return {"status": "sent", "destination": str(dest), "filename": dest.name,
-            "turn_cues": len(cues), "note": note}
+            "turn_cues": len(cues), "note": note, "capacity": capacity}
 
 
 @app.get("/api/strava/status")
@@ -2344,6 +2437,7 @@ class StravaSendGarminRequest(BaseModel):
     target_dir: str | None = None
     include_turn_cues: bool = True
     date_prefix: bool = False
+    confirm_over_limit: bool = False
 
 
 @app.post("/api/strava/send-to-garmin")
@@ -2373,6 +2467,12 @@ async def api_strava_send_to_garmin(req: StravaSendGarminRequest) -> dict[str, A
     data, cues, note = _course_payload(gpx_bytes, course_name,
                                        req.include_turn_cues)
     target_dir, devices_snapshot = _resolve_device_target(req.target_dir or "")
+    from app.share import sanitize_share_filename
+
+    capacity = _check_course_capacity(
+        target_dir, devices_snapshot,
+        [sanitize_share_filename(f"{course_name}.gpx")],
+        req.confirm_over_limit)
     try:
         dest = _send_course_bytes(data, course_name, target_dir,
                                   devices_snapshot)
@@ -2390,6 +2490,7 @@ async def api_strava_send_to_garmin(req: StravaSendGarminRequest) -> dict[str, A
                  for c in cues],
         "imported_to_library": False,
         "note": note,
+        "capacity": capacity,
     }
 
 
@@ -3215,6 +3316,7 @@ class TripSendRequest(BaseModel):
     target_dir: str | None = None
     date_prefix: bool = True
     include_turn_cues: bool = True
+    confirm_over_limit: bool = False
 
 
 def _trip_or_404(trip_id: int, include_geojson: bool = False) -> dict[str, Any]:
@@ -3441,6 +3543,17 @@ def api_send_trip_to_usb(trip_id: int, req: TripSendRequest) -> dict[str, Any]:
             )
         target_dir = devices[0]["target_dir"]
 
+    # Names only (no file reads) for the capacity check.
+    from app.trips import prefixed_course_name as _pcn
+    from app.trips import safe_gpx_filename as _sgf
+
+    _trip_names = [
+        _sgf(_pcn(trip, _member), Path(_member["file_path"]).stem)
+        if req.date_prefix else Path(_member["file_path"]).name
+        for _member in trip["trails"]
+    ]
+    capacity = _check_course_capacity(
+        target_dir, devices_snapshot, _trip_names, req.confirm_over_limit)
     sent: list[str] = []
     errors: list[dict[str, str]] = []
     used_names: set[str] = set()
@@ -3474,7 +3587,7 @@ def api_send_trip_to_usb(trip_id: int, req: TripSendRequest) -> dict[str, Any]:
                 raise HTTPException(status_code=403, detail=str(exc))
             except Exception as exc:
                 errors.append({"name": member["name"], "error": str(exc)})
-    return {"status": "sent", "sent": sent, "errors": errors}
+    return {"status": "sent", "sent": sent, "errors": errors, "capacity": capacity}
 
 
 # ---------------------------------------------------------------- snapshots
