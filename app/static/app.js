@@ -3864,13 +3864,13 @@ function renderQueueStatus(q) {
         document.querySelectorAll(`[data-save-key="${CSS.escape(k)}"]`).forEach((btn) => {
           btn.disabled = true;
           btn.classList.remove("btn-primary");
-          btn.textContent = "✓ Saved";
-          btn.title = "Already saved in My Trails";
+          btn.textContent = "✓ In My Trails";
+          btn.title = "Already in My Trails";
           const popup = btn.closest(".maplibregl-popup-content");
           const tag = popup && popup.querySelector(".status-tag");
           if (tag) {
             tag.className = "status-tag tag-saved";
-            tag.textContent = "Already in Library";
+            tag.textContent = "Already in My Trails";
           }
         });
       }
@@ -4548,7 +4548,7 @@ if (_btnExpSaveChecked) {
     if (!chosen.length || _btnExpSaveChecked.disabled) return;
     const chosenKeys = chosen.map((c) => `${c.source}:${c.source_id}`);
     _btnExpSaveChecked.disabled = true;
-    _btnExpSaveChecked.textContent = "⏳ Saving...";
+    _btnExpSaveChecked.textContent = "⏳ Adding...";
     try {
       const res = await api("/api/downloads/enqueue", {
         method: "POST",
@@ -4556,8 +4556,8 @@ if (_btnExpSaveChecked) {
         body: JSON.stringify({ items: chosen }),
       });
       toast(res.added
-        ? `Saving ${res.added} trail(s) to My Trails in the background`
-        : "Those trails are already saved or queued");
+        ? `Adding ${res.added} trail(s) to My Trails in the background`
+        : "Those trails are already in My Trails or queued");
       for (const f of exploreFeatures) {
         if (chosenKeys.includes(`${f.properties.source}:${f.properties.source_id}`)) {
           exploreCheckedKeys.delete(f.properties.cache_key);
@@ -4566,7 +4566,7 @@ if (_btnExpSaveChecked) {
       renderExploreLayer();
       renderQueueStatus(res.status);
     } catch (err) {
-      toast(`Save failed: ${err.message}`, "err");
+      toast(`Add failed: ${err.message}`, "err");
     } finally {
       updateExploreBulkBar(getVisibleExploreFeatures().length);
     }
@@ -4632,7 +4632,7 @@ function updateExploreBulkBar(visibleCount) {
   if (noneBtn) noneBtn.disabled = n === 0;
   if (saveBtn) {
     saveBtn.disabled = n === 0;
-    saveBtn.textContent = `Save to My Trails (${n})`;
+    saveBtn.textContent = `Add to My Trails (${n})`;
   }
 }
 
@@ -4715,7 +4715,7 @@ function renderExploreSidebarList(decorated) {
               ${
                 p.already_downloaded
                   ? `<button class="btn btn-sm btn-ghost" type="button" disabled title="Already in My Trails" style="opacity:0.45;cursor:default;">✓</button>`
-                  : `<button class="btn btn-sm btn-ghost" type="button" title="Save GPX to library" data-action="download-explore" data-key="${safeKey}">⬇</button>`
+                  : `<button class="btn btn-sm btn-ghost" type="button" title="Add to My Trails" aria-label="Add to My Trails" data-action="download-explore" data-key="${safeKey}">+</button>`
               }
             </span>
           </div>
@@ -4908,8 +4908,8 @@ window.focusExploreTrail = (key) => {
         <div class="popup-actions">
           ${
             p.already_downloaded
-              ? `<button class="btn btn-sm" disabled title="Already saved in My Trails" data-save-key="${escapeHtml(key)}">✓ Saved</button>`
-              : `<button class="btn btn-sm btn-primary" data-save-key="${escapeHtml(key)}" data-action="download-explore" data-key="${escapeHtml(key)}">${DOWNLOAD_SVG} Save GPX</button>`
+              ? `<button class="btn btn-sm" disabled title="Already in My Trails" data-save-key="${escapeHtml(key)}">✓ In My Trails</button>`
+              : `<button class="btn btn-sm btn-primary" data-save-key="${escapeHtml(key)}" data-action="download-explore" data-key="${escapeHtml(key)}">+ Add to My Trails</button>`
           }
           <button class="btn btn-sm" data-action="preview-explore" data-key="${escapeHtml(key)}">🗺 Elev</button>
           <a class="btn btn-sm" href="${drivingDirectionsUrl(p.start_lat, p.start_lon)}" target="_blank" rel="noopener" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
@@ -5421,7 +5421,7 @@ window.downloadExploreSingle = async (key, btnEl = null) => {
   if (!f) return;
   const p = f.properties;
   if (p.already_downloaded || p.source === "library") {
-    toast(`'${p.name}' is already saved in My Trails.`);
+    toast(`'${p.name}' is already in My Trails.`);
     return;
   }
   _exploreSaveInFlight.add(key);
@@ -5440,7 +5440,7 @@ window.downloadExploreSingle = async (key, btnEl = null) => {
     });
     toast(res.added
       ? `Saving '${p.name}' to My Trails in the background...`
-      : `'${p.name}' is already saved or queued`);
+      : `'${p.name}' is already in My Trails or queued`);
     renderQueueStatus(res.status);
   } catch (err) {
     toast(err.message, "err");
@@ -5915,7 +5915,7 @@ function ensureExploreMap() {
             <b>${fmtDist(p.distance_km)}</b>${p.surface ? ` • ${escapeHtml(p.surface)}` : ""}${p.difficulty ? `<br/>${difficultyBadgeHtml(p.difficulty)}` : ""}<br/>
             ${Array.isArray(acts) && acts.length ? escapeHtml(acts.join(", ")) : ""}
           </div>
-          <div class="muted" style="font-size:11px;">Click to highlight, preview elevation, or save GPX</div>
+          <div class="muted" style="font-size:11px;">Click to highlight, preview elevation, or add to My Trails</div>
         `
         )
         .addTo(exploreMap);
@@ -5965,8 +5965,8 @@ function ensureExploreMap() {
           <div class="popup-actions">
             ${
               p.already_downloaded
-                ? `<button class="btn btn-sm" disabled title="Already saved in My Trails" data-save-key="${escapeHtml(key)}">✓ Saved</button>`
-                : `<button class="btn btn-sm btn-primary" data-save-key="${escapeHtml(key)}" data-action="download-explore" data-key="${escapeHtml(key)}">${DOWNLOAD_SVG} Save GPX</button>`
+                ? `<button class="btn btn-sm" disabled title="Already in My Trails" data-save-key="${escapeHtml(key)}">✓ In My Trails</button>`
+                : `<button class="btn btn-sm btn-primary" data-save-key="${escapeHtml(key)}" data-action="download-explore" data-key="${escapeHtml(key)}">+ Add to My Trails</button>`
             }
             <button class="btn btn-sm" data-action="preview-explore" data-key="${escapeHtml(key)}">🗺 Elev</button>
             <a class="btn btn-sm" href="${drivingDirectionsUrl(p.start_lat, p.start_lon)}" target="_blank" rel="noopener" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
