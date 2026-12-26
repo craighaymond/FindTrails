@@ -193,11 +193,60 @@ def origin_is_same_site(origin: str | None, referer: str | None, host_header: st
     return parsed.netloc.lower() == (host_header or "").strip().lower()
 
 
-_XML_ENTITY_RE = re.compile(rb"<!\s*(?:ENTITY|DOCTYPE)\b", re.IGNORECASE)
+_XML_ENTITY_RE = re.compile(r"<!\s*ENTITY\b", re.IGNORECASE)
+_XML_EXTERNAL_DTD_RE = re.compile(
+    r"<!\s*DOCTYPE\b[^>\[]*\b(?:SYSTEM|PUBLIC)\b", re.IGNORECASE
+)
+_XML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_XML_CDATA_RE = re.compile(r"<!\[CDATA\[.*?\]\]>", re.DOTALL)
+_XML_ENCODING_RE = re.compile(
+    rb"<\?xml[^>]*?encoding\s*=\s*['\"]([A-Za-z0-9._-]+)['\"]", re.IGNORECASE
+)
+
+
+def _decode_xml_for_scan(payload: bytes | str) -> str:
+    """Decode XML bytes per BOM / declaration so the entity scan sees the
+    same text the parser will (a UTF-16 ENTITY payload must not slip past
+    a byte regex, and benign UTF-8 DOCTYPEs must not false-positive)."""
+    if isinstance(payload, str):
+        return payload
+    raw = payload
+    for bom, codec in (
+        (b"\xff\xfe\x00\x00", "utf-32"),
+        (b"\x00\x00\xfe\xff", "utf-32"),
+        (b"\xff\xfe", "utf-16"),
+        (b"\xfe\xff", "utf-16"),
+        (b"\xef\xbb\xbf", "utf-8-sig"),
+    ):
+        if raw.startswith(bom):
+            return raw.decode(codec, errors="ignore")
+    # No BOM: sniff UTF-16/32 by null-byte pattern of the "<" opener.
+    if raw.startswith(b"<\x00\x00\x00"):
+        return raw.decode("utf-32-le", errors="ignore")
+    if raw.startswith(b"\x00\x00\x00<"):
+        return raw.decode("utf-32-be", errors="ignore")
+    if raw.startswith(b"<\x00"):
+        return raw.decode("utf-16-le", errors="ignore")
+    if raw.startswith(b"\x00<"):
+        return raw.decode("utf-16-be", errors="ignore")
+    m = _XML_ENCODING_RE.search(raw[:256])
+    if m:
+        try:
+            return raw.decode(m.group(1).decode("ascii"), errors="ignore")
+        except (LookupError, UnicodeDecodeError):
+            pass
+    return raw.decode("utf-8", errors="ignore")
 
 
 def reject_xml_entities(payload: bytes | str) -> None:
-    """Reject XML DTD/ENTITY declarations to prevent XML bomb / XXE expansion."""
-    raw = payload.encode("utf-8", errors="ignore") if isinstance(payload, str) else payload
-    if _XML_ENTITY_RE.search(raw):
-        raise ValueError("XML DOCTYPE/ENTITY declarations are not allowed.")
+    """Reject XML ENTITY / external-DTD declarations (XML bomb / XXE).
+
+    A benign DOCTYPE with no entities and no external reference is fine —
+    several GPX/KML exporters emit one — as is the literal text inside
+    comments/CDATA.
+    """
+    text = _decode_xml_for_scan(payload)
+    text = _XML_COMMENT_RE.sub("", text)
+    text = _XML_CDATA_RE.sub("", text)
+    if _XML_ENTITY_RE.search(text) or _XML_EXTERNAL_DTD_RE.search(text):
+        raise ValueError("XML ENTITY/external DTD declarations are not allowed.")

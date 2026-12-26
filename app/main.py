@@ -1477,16 +1477,16 @@ async def api_save_edited_trail(trail_id: int, req: SaveEditedTrailRequest) -> d
         import app.organizer as organizer_module
 
         with _EDITOR_INGEST_LOCK:
-            original_enrich = organizer_module.enrich_gpx_elevation
+            original_enrich = organizer_module.enrich_gpx_elevation_detailed
             editor_thread = threading.get_ident()
 
             def _editor_scoped_enrich(data: bytes, _orig: Any = original_enrich,
-                                      _tid: int = editor_thread) -> tuple[bytes, bool]:
+                                      _tid: int = editor_thread) -> tuple[bytes, bool, int, int]:
                 if threading.get_ident() == _tid:
-                    return data, False
+                    return data, False, 0, 0
                 return _orig(data)
 
-            organizer_module.enrich_gpx_elevation = _editor_scoped_enrich
+            organizer_module.enrich_gpx_elevation_detailed = _editor_scoped_enrich
             try:
                 res = ingest_gpx_bytes(
                     data=xml_bytes,
@@ -1501,7 +1501,7 @@ async def api_save_edited_trail(trail_id: int, req: SaveEditedTrailRequest) -> d
                     activities=orig.get("activities") or [],
                 )
             finally:
-                organizer_module.enrich_gpx_elevation = original_enrich
+                organizer_module.enrich_gpx_elevation_detailed = original_enrich
         result = res.to_dict()
         result["enrich_elevation"] = bool(req.enrich_elevation)
         result["elevation_filled"] = elevation_filled
@@ -1572,14 +1572,19 @@ def api_download_trail(
 
 
 class ExportZipRequest(BaseModel):
-    trail_ids: list[int] = Field(..., min_length=1, max_length=500)
+    # No 500 cap: the send picker Select All is uncapped, and the zip is
+    # streamed from a temp file (below), so library size is not a RAM
+    # problem. A generous sanity bound still rejects absurd payloads.
+    trail_ids: list[int] = Field(..., min_length=1, max_length=100_000)
     fmt: str | None = Field(default=None)
 
 
 @app.post("/api/trails/export-zip")
 def api_export_trails_zip(req: ExportZipRequest) -> Response:
-    import io
+    import tempfile
     import zipfile
+
+    from starlette.background import BackgroundTask
 
     from app.formats import export_gpx_as_geojson, export_gpx_as_kml
 
@@ -1594,51 +1599,64 @@ def api_export_trails_zip(req: ExportZipRequest) -> Response:
             seen_ids.add(tid)
             ordered_ids.append(tid)
 
-    buf = io.BytesIO()
+    # Stream into a temp file instead of accumulating the whole archive
+    # in RAM; explicit compresslevel=1 (GPX text — default level 6 is
+    # the same default-compression trap as gzip-9, for ~0% size gain).
+    fd, tmp_name = tempfile.mkstemp(prefix="findtrails-export-", suffix=".zip")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
     used_names: set[str] = set()
     exported_count = 0
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for tid in ordered_ids:
-            trail = get_trail_by_id(tid, include_geojson=False)
-            if not trail:
-                continue
-            path = Path(trail["file_path"])
-            if not path.exists():
-                continue
+    try:
+        with zipfile.ZipFile(
+            tmp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1
+        ) as zf:
+            for tid in ordered_ids:
+                trail = get_trail_by_id(tid, include_geojson=False)
+                if not trail:
+                    continue
+                path = Path(trail["file_path"])
+                if not path.exists():
+                    continue
 
-            stem = Path(trail["filename"]).stem or f"trail_{tid}"
-            safe_stem = "".join(c if c.isalnum() or c in " ._-()" else "_" for c in stem).strip() or f"trail_{tid}"
-            ext = chosen
-            arc_name = f"{safe_stem}.{ext}"
-            n = 2
-            while arc_name.lower() in used_names:
-                arc_name = f"{safe_stem} ({n}).{ext}"
-                n += 1
-            used_names.add(arc_name.lower())
+                stem = Path(trail["filename"]).stem or f"trail_{tid}"
+                safe_stem = "".join(c if c.isalnum() or c in " ._-()" else "_" for c in stem).strip() or f"trail_{tid}"
+                ext = chosen
+                arc_name = f"{safe_stem}.{ext}"
+                n = 2
+                while arc_name.lower() in used_names:
+                    arc_name = f"{safe_stem} ({n}).{ext}"
+                    n += 1
+                used_names.add(arc_name.lower())
 
-            raw = path.read_bytes()
-            if chosen == "kml":
-                payload = export_gpx_as_kml(raw, trail["name"])
-            elif chosen == "geojson":
-                payload = export_gpx_as_geojson(raw, trail["name"])
-            else:
-                payload = raw
-            if isinstance(payload, str):
-                payload = payload.encode("utf-8")
-            zf.writestr(arc_name, payload)
-            exported_count += 1
+                if chosen == "gpx":
+                    zf.write(path, arc_name)  # streamed from disk, never fully read
+                else:
+                    raw = path.read_bytes()
+                    payload = (
+                        export_gpx_as_kml(raw, trail["name"])
+                        if chosen == "kml"
+                        else export_gpx_as_geojson(raw, trail["name"])
+                    )
+                    if isinstance(payload, str):
+                        payload = payload.encode("utf-8")
+                    zf.writestr(arc_name, payload)
+                exported_count += 1
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
     if exported_count == 0:
+        tmp_path.unlink(missing_ok=True)
         raise HTTPException(status_code=404, detail="No matching trail files found on disk")
 
     archive_name = f"findtrails-export-{exported_count}-trails.zip"
-    return Response(
-        content=buf.getvalue(),
+    return FileResponse(
+        path=str(tmp_path),
         media_type="application/zip",
-        headers={
-            "Content-Disposition": f'attachment; filename="{archive_name}"',
-            "X-FindTrails-Export-Count": str(exported_count),
-        },
+        filename=archive_name,
+        headers={"X-FindTrails-Export-Count": str(exported_count)},
+        background=BackgroundTask(tmp_path.unlink, missing_ok=True),
     )
 
 
@@ -2723,8 +2741,11 @@ async def api_recorded_paces() -> dict[str, Any]:
 
 @app.get("/api/settings")
 def api_get_settings() -> dict[str, Any]:
+    from app.config import settings_load_warning
+
     return {
         "settings": public_settings(load_settings()),
+        "settings_warning": settings_load_warning(),
         "watcher": downloads_watcher.get_status(),
     }
 

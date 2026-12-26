@@ -24,7 +24,7 @@ from app.database import (
     update_trail_from_scan,
     update_trail_stats,
 )
-from app.elevation import enrich_gpx_elevation
+from app.elevation import enrich_gpx_elevation_detailed
 from app.file_safety import atomic_replace_with_backup, restore_from_backup
 from app.geocoder import reverse_geocode_offline, sanitize_fs_name
 from app.gpx_utils import haversine_m, parse_gpx_bytes
@@ -250,8 +250,11 @@ def ingest_gpx_bytes(
             )
 
     # 2b. Auto-enrich missing elevation (<ele>) via Open-Meteo Copernicus DEM (runs in parallel!)
+    elevation_holes = 0
     if parsed.elevation_gain_m == 0.0 and parsed.elevation_loss_m == 0.0:
-        enriched_bytes, was_enriched = enrich_gpx_elevation(data)
+        enriched_bytes, was_enriched, elevation_holes, _total = (
+            enrich_gpx_elevation_detailed(data)
+        )
         if was_enriched:
             data = enriched_bytes
             parsed = parse_gpx_bytes(
@@ -344,11 +347,13 @@ def ingest_gpx_bytes(
         gpx_health_checker.schedule_check(delay_sec=4.0)
     except Exception:
         pass
-    return IngestResult(
-        status="imported",
-        message=f"Saved to {country}/{state}/{target_path.name}",
-        trail=saved,
-    )
+    message = f"Saved to {country}/{state}/{target_path.name}"
+    if elevation_holes:
+        message += (
+            f" (elevation missing for {elevation_holes} point(s) "
+            "after enrichment)"
+        )
+    return IngestResult(status="imported", message=message, trail=saved)
 
 
 def _parse_local_file(gpx_file: Path) -> tuple[Path, Any, tuple[str, str]] | None:
@@ -510,14 +515,15 @@ def _enrich_single_trail(
             if has_elevation:
                 # DB stats already reflect this exact file; re-parsing would
                 # reproduce them. Sentinel parsed=None means "unchanged".
-                return (t["id"], None, False)
+                return (t["id"], None, False, 0)
             with _ENRICH_ATTEMPTED_LOCK:
                 if file_sha in _ENRICH_ATTEMPTED_SHAS:
-                    return (t["id"], None, False)
+                    return (t["id"], None, False, 0)
         parsed = parse_gpx_bytes(data, fallback_name=path.name, override_name=t["name"])
         did_ele = False
+        holes = 0
         if parsed.elevation_gain_m == 0.0 and parsed.elevation_loss_m == 0.0:
-            new_data, did_ele = enrich_gpx_elevation(data)
+            new_data, did_ele, holes, _total = enrich_gpx_elevation_detailed(data)
             if did_ele:
                 # Validate before replacing: enriched GPX must parse and keep
                 # every point; then atomic replace with a .bak of the original.
@@ -536,7 +542,7 @@ def _enrich_single_trail(
                 _ENRICH_ATTEMPTED_SHAS.clear()
             _ENRICH_ATTEMPTED_SHAS.add(file_sha)
             _ENRICH_ATTEMPTED_SHAS.add(parsed.sha256)
-        return (t["id"], parsed, did_ele)
+        return (t["id"], parsed, did_ele, holes)
     except Exception:
         return None
 
@@ -554,7 +560,7 @@ def enrich_trail_by_id(trail_id: int) -> dict[str, Any] | None:
             "elevation_loss_m": t["elevation_loss_m"],
             "route_type": t["route_type"],
         }
-    _, parsed, did_ele = res
+    _, parsed, did_ele, holes = res
     try:
         update_trail_stats(
             trail_id,
@@ -573,6 +579,11 @@ def enrich_trail_by_id(trail_id: int) -> dict[str, Any] | None:
         raise
     return {
         "enriched": did_ele,
+        "elevation_holes": holes,
+        "elevation_warning": (
+            f"Elevation is still missing for {holes} point(s)."
+            if holes else ""
+        ),
         "elevation_gain_m": parsed.elevation_gain_m,
         "elevation_loss_m": parsed.elevation_loss_m,
         "route_type": parsed.route_type,
@@ -585,15 +596,17 @@ def enrich_library_trails() -> dict[str, int]:
     enriched = 0
     updated_shape = 0
     skipped = 0
+    with_holes = 0
     if not trails:
-        return {"enriched_elevation": 0, "updated_route_type": 0, "skipped": 0}
+        return {"enriched_elevation": 0, "updated_route_type": 0,
+                "skipped": 0, "trails_with_elevation_holes": 0}
 
     pool = get_worker_pool()
     for res in pool.map(_enrich_single_trail, trails):
         if res is None:
             skipped += 1
             continue
-        trail_id, parsed, did_ele = res
+        trail_id, parsed, did_ele, holes = res
         if parsed is None:
             skipped += 1  # unchanged file, DB stats already current
             continue
@@ -607,6 +620,9 @@ def enrich_library_trails() -> dict[str, int]:
         )
         if did_ele:
             enriched += 1
+            if holes:
+                with_holes += 1
         else:
             updated_shape += 1
-    return {"enriched_elevation": enriched, "updated_route_type": updated_shape, "skipped": skipped}
+    return {"enriched_elevation": enriched, "updated_route_type": updated_shape,
+            "skipped": skipped, "trails_with_elevation_holes": with_holes}

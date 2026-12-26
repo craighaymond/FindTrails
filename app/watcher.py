@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -76,6 +77,12 @@ class DownloadsWatcher:
         self._running = False
         self._recent_events: deque[dict[str, Any]] = deque(maxlen=40)
         self._in_flight: set[str] = set()
+        # Dedicated executor: _wait_for_stable_file can block up to 120 s
+        # per file, which must never starve the shared worker pool that
+        # serves editor save / enrich / explore parsing.
+        self._executor = ThreadPoolExecutor(
+            max_workers=2, thread_name_prefix="findtrails-watcher"
+        )
 
     def sync_with_settings(self, settings: AppSettings | None = None) -> None:
         cfg = settings or load_settings()
@@ -104,6 +111,7 @@ class DownloadsWatcher:
     def stop(self) -> None:
         with self._lock:
             self._stop_locked()
+        self._executor.shutdown(wait=False, cancel_futures=True)
 
     def _stop_locked(self) -> None:
         if self._observer is not None:
@@ -125,10 +133,19 @@ class DownloadsWatcher:
                 return
             self._in_flight.add(key)
 
-        from app.threading_pool import get_worker_pool
-
         try:
-            get_worker_pool().submit(self._process_file, path, key)
+            self._executor.submit(self._process_file, path, key)
+        except RuntimeError:
+            # Executor was shut down by stop(); recreate so a later
+            # sync_with_settings() can revive the watcher.
+            self._executor = ThreadPoolExecutor(
+                max_workers=2, thread_name_prefix="findtrails-watcher"
+            )
+            try:
+                self._executor.submit(self._process_file, path, key)
+            except Exception:
+                with self._lock:
+                    self._in_flight.discard(key)
         except Exception:
             with self._lock:
                 self._in_flight.discard(key)

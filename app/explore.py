@@ -946,17 +946,21 @@ def plan_explore_tiles(
     from get_cached_explore_bbox, decimated by zoom and response-cached.
     """
     step = TILE_SIZE_DEG
+    # Antimeridian-crossing viewport (west > east, e.g. Fiji 179.5 -> -179.5):
+    # unwrap east past +180 so the tile range is contiguous, then wrap tile
+    # keys/bounds back into [-180, 180) when emitting them below.
+    east_unwrapped = east + 360.0 if east < west else east
     min_ty = math.floor(south / step)
     max_ty = math.floor((north - 1e-9) / step)
     min_tx = math.floor(west / step)
-    max_tx = math.floor((east - 1e-9) / step)
+    max_tx = math.floor((east_unwrapped - 1e-9) / step)
     if max_ty < min_ty:
         max_ty = min_ty
     if max_tx < min_tx:
         max_tx = min_tx
 
     mid_lat = (south + north) / 2.0
-    mid_lon = (west + east) / 2.0
+    mid_lon = (west + east_unwrapped) / 2.0
 
     # Cap tile-grid iteration radius around center so huge/world viewports
     # cannot allocate millions of tile dicts before slicing to MAX_PLAN_TILES.
@@ -974,13 +978,18 @@ def plan_explore_tiles(
         tn = round((ty + 1) * step, 5)
         c_lat = (ts + tn) / 2.0
         for tx in range(min_tx, max_tx + 1):
-            tw = round(tx * step, 5)
-            te = round((tx + 1) * step, 5)
-            c_lon = (tw + te) / 2.0
+            # Wrap unwrapped tile index back to the canonical grid
+            # (4500 tiles of 0.08 deg span 360 deg) so keys match the
+            # scanned-tile cache written from non-crossing viewports.
+            tiles_per_world = round(360.0 / step)
+            wrapped_tx = ((tx + tiles_per_world // 2) % tiles_per_world) - tiles_per_world // 2
+            tw = round(wrapped_tx * step, 5)
+            te = round((wrapped_tx + 1) * step, 5)
+            c_lon = (tx * step + (tx + 1) * step) / 2.0
             dist2 = (c_lat - mid_lat) ** 2 + (c_lon - mid_lon) ** 2
             raw_tiles.append(
                 {
-                    "tile_key": f"g8:{tx}:{ty}",
+                    "tile_key": f"g8:{wrapped_tx}:{ty}",
                     "south": ts,
                     "north": tn,
                     "west": tw,

@@ -301,7 +301,7 @@ def test_enrich_invalid_output_preserves_original(monkeypatch, tmp_path):
     fp = tmp_path / "flat.gpx"
     fp.write_bytes(original)
     monkeypatch.setattr(
-        organizer, "enrich_gpx_elevation", lambda data: (b"not gpx at all", True)
+        organizer, "enrich_gpx_elevation_detailed", lambda data: (b"not gpx at all", True, 0, 2)
     )
     result = organizer._enrich_single_trail({"id": 1, "name": "T", "file_path": str(fp)})
     assert result is None
@@ -316,7 +316,7 @@ def test_enrich_success_keeps_backup(monkeypatch, tmp_path):
     enriched = _gpx([(33.400, -111.900), (33.401, -111.900)])
     fp = tmp_path / "flat2.gpx"
     fp.write_bytes(original)
-    monkeypatch.setattr(organizer, "enrich_gpx_elevation", lambda data: (enriched, True))
+    monkeypatch.setattr(organizer, "enrich_gpx_elevation_detailed", lambda data: (enriched, True, 0, 2))
     result = organizer._enrich_single_trail({"id": 1, "name": "T", "file_path": str(fp)})
     assert result is not None and result[2] is True
     assert (tmp_path / "flat2.gpx.bak").read_bytes() == original

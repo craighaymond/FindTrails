@@ -4124,6 +4124,10 @@ function applySecretInputs(s) {
 async function loadSettingsUI() {
   const res = await api("/api/settings");
   const s = res.settings;
+  if (res.settings_warning && !window._settingsWarningShown) {
+    window._settingsWarningShown = true;
+    toast(res.settings_warning, "warn");
+  }
   state.currentSettings = s;
   const events = res.watcher?.recent_events || [];
   if (events.length) state.lastWatcherEventTs = events[0].timestamp;
@@ -6439,7 +6443,15 @@ function renderSendTrailsList() {
     updateSendModalState();
     return;
   }
-  listEl.innerHTML = shown
+  // Cap rendered rows like the library list (300): a 5k library built
+  // 5k DOM rows + listeners per filter keystroke. Selection lives in
+  // sendSelectedIds, so unrendered selected trails stay selected.
+  const SEND_LIST_CAP = 300;
+  const capped = shown.slice(0, SEND_LIST_CAP);
+  const capNote = shown.length > SEND_LIST_CAP
+    ? `<div class="muted small" style="padding:8px;">Showing ${SEND_LIST_CAP} of ${shown.length} trails — narrow the filter to see the rest. Selected trails stay selected.</div>`
+    : "";
+  listEl.innerHTML = capNote + capped
     .map((t) => {
       const checked = sendSelectedIds.has(t.id) ? "checked" : "";
       const loc = [t.state, t.country].filter(Boolean).join(", ");
@@ -6456,16 +6468,19 @@ function renderSendTrailsList() {
       `;
     })
     .join("");
-  listEl.querySelectorAll(".send-trail-check").forEach((cb) => {
-    cb.addEventListener("change", () => {
-      const tid = Number(cb.dataset.id);
-      if (cb.checked) sendSelectedIds.add(tid);
-      else sendSelectedIds.delete(tid);
-      updateSendModalState();
-    });
-  });
   updateSendModalState();
 }
+
+// One delegated change handler for the send picker (rows are re-rendered
+// on filter/selection changes; per-row listeners were rebuilt each time).
+document.addEventListener("change", (e) => {
+  const cb = e.target;
+  if (!cb.classList || !cb.classList.contains("send-trail-check")) return;
+  const tid = Number(cb.dataset.id);
+  if (cb.checked) sendSelectedIds.add(tid);
+  else sendSelectedIds.delete(tid);
+  updateSendModalState();
+});
 
 async function sendTrailsToUsb(trails, targetDir, devName) {
   if (!trails.length) return;
@@ -6639,7 +6654,12 @@ if (_btnSendToggleBulk) {
 
 const _sendTrailFilter = document.getElementById("send-trail-filter");
 if (_sendTrailFilter) {
-  _sendTrailFilter.addEventListener("input", renderSendTrailsList);
+  let _sendFilterTimer = null;
+  _sendTrailFilter.addEventListener("input", () => {
+    // Coalesce keystrokes: one render per pause, not per character.
+    clearTimeout(_sendFilterTimer);
+    _sendFilterTimer = setTimeout(renderSendTrailsList, 120);
+  });
 }
 
 const _btnSendSelectFiltered = document.getElementById("btn-send-select-filtered");
@@ -10583,18 +10603,35 @@ if (_btnSendStravaUpload) {
     let errs = 0;
     let lastErr = "";
     try {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       for (let i = 0; i < chosen.length; i++) {
         if (cancelled) break;
         const t = chosen[i];
         bgTaskUpdate("bulk-send-strava", `Uploading ${i + 1}/${chosen.length} to Strava: ${t.name}`);
-        try {
-          await api(`/api/trails/${t.id}/send-to-strava`, { method: "POST", signal: ctrl.signal });
-          ok++;
-        } catch (err) {
-          if (cancelled || err?.name === "AbortError") break;
-          errs++;
-          lastErr = err.message;
+        // Pace bulk uploads (Strava: 100 requests / 15 min) and back
+        // off on rate-limit responses instead of hammering through.
+        if (i > 0) await sleep(1000);
+        let attempt = 0;
+        for (;;) {
+          try {
+            await api(`/api/trails/${t.id}/send-to-strava`, { method: "POST", signal: ctrl.signal });
+            ok++;
+            break;
+          } catch (err) {
+            if (cancelled || err?.name === "AbortError") break;
+            if (/429|rate/i.test(err.message || "") && attempt < 3) {
+              const waitMs = [5000, 15000, 45000][attempt++];
+              bgTaskUpdate("bulk-send-strava", `Strava rate limit — waiting ${waitMs / 1000}s before retrying ${t.name}...`);
+              await sleep(waitMs);
+              if (cancelled) break;
+              continue;
+            }
+            errs++;
+            lastErr = err.message;
+            break;
+          }
         }
+        if (cancelled) break;
       }
       if (cancelled) {
         toast(`Stopped Strava upload (${ok} uploaded${errs ? `, ${errs} failed` : ""})`, "warn");
@@ -11769,6 +11806,11 @@ function _flushUiStateOnUnload() {
 }
 window.addEventListener("pagehide", _flushUiStateOnUnload);
 window.addEventListener("beforeunload", _flushUiStateOnUnload);
+window.addEventListener("pageshow", (e) => {
+  // bfcache restore: the pagehide flush already ran, but this is a live
+  // page again — allow the next real unload to flush too.
+  if (e.persisted) _uiStateFlushedOnUnload = false;
+});
 
 (async function boot() {
   applyPlatformLabels();

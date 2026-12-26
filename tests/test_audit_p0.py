@@ -107,7 +107,6 @@ def test_external_adapters_reject_malicious_ids(bad_id):
         USGSTrailsAdapter,
     )
     from app.sources.osm_park import OSMParkTrailsAdapter
-    from app.sources.regional_trails import SwissMobilTrailsAdapter
     from app.sources.ridewithgps import RideWithGPSAdapter
     from app.sources.waymarked import WaymarkedAdapter
     from app.strava import download_strava_item_gpx

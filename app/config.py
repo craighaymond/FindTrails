@@ -81,20 +81,37 @@ def ensure_directories(settings: AppSettings | None = None) -> None:
     trails_path.mkdir(parents=True, exist_ok=True)
 
 
+_SETTINGS_LOAD_WARNING = ""
+
+
+def settings_load_warning() -> str:
+    """Non-empty when the last load fell back to defaults (corrupt file)."""
+    return _SETTINGS_LOAD_WARNING
+
+
 def load_settings() -> AppSettings:
+    global _SETTINGS_LOAD_WARNING
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     with _SETTINGS_LOCK:
         if SETTINGS_FILE.exists():
             try:
                 raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
                 settings = AppSettings(**raw)
+                _SETTINGS_LOAD_WARNING = ""
             except Exception:
+                # Keep the LATEST corrupt copy (rotate: overwrite), and
+                # surface a warning — silently loading defaults makes
+                # saved secrets/keys look vanished with no explanation.
+                corrupt_bak = SETTINGS_FILE.with_suffix(".json.corrupt")
                 try:
-                    corrupt_bak = SETTINGS_FILE.with_suffix(".json.corrupt")
-                    if not corrupt_bak.exists():
-                        shutil.copy2(SETTINGS_FILE, corrupt_bak)
+                    shutil.copy2(SETTINGS_FILE, corrupt_bak)
                 except OSError:
                     pass
+                _SETTINGS_LOAD_WARNING = (
+                    "Settings file was corrupt and defaults were loaded. "
+                    f"Your previous settings are backed up at {corrupt_bak} — "
+                    "re-enter any API keys/tokens, or restore that file."
+                )
                 settings = AppSettings()
         else:
             settings = AppSettings()
@@ -134,5 +151,7 @@ def save_settings(settings: AppSettings) -> AppSettings:
         settings.polite_max_delay = settings.polite_min_delay + 1.0
     with _SETTINGS_LOCK:
         _write_settings_atomic(settings)
+    global _SETTINGS_LOAD_WARNING
+    _SETTINGS_LOAD_WARNING = ""
     ensure_directories(settings)
     return settings

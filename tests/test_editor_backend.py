@@ -36,7 +36,7 @@ def ingest_env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(gpx_health.gpx_health_checker, "schedule_check", lambda **_kw: None)
     # Ingesting originals must never hit the DEM in tests.
-    monkeypatch.setattr(organizer, "enrich_gpx_elevation", lambda data: (data, False))
+    monkeypatch.setattr(organizer, "enrich_gpx_elevation_detailed", lambda data: (data, False, 0, 0))
     return AppSettings(trails_dir=str(tmp_path / "trails"))
 
 
@@ -372,8 +372,8 @@ def test_enrich_flag_off_makes_no_dem_call_and_warns(client, ingest_env, monkeyp
     monkeypatch.setattr(main, "enrich_gpx_elevation", dem)
     monkeypatch.setattr(
         organizer,
-        "enrich_gpx_elevation",
-        lambda data: organizer_calls.append(1) or (data, False),
+        "enrich_gpx_elevation_detailed",
+        lambda data: organizer_calls.append(1) or (data, False, 0, 0),
     )
     trail_id = _ingest(MULTI_TRACK_GPX, "multi.gpx", ingest_env)
     body, gpx = _saved_gpx(

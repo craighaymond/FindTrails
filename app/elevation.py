@@ -21,10 +21,19 @@ def _finite_float(val: object) -> float | None:
 
 
 def enrich_gpx_elevation(data: bytes) -> tuple[bytes, bool]:
+    """Back-compat wrapper: (gpx_bytes, was_enriched). See detailed variant."""
+    out, enriched, _holes, _total = enrich_gpx_elevation_detailed(data)
+    return out, enriched
+
+
+def enrich_gpx_elevation_detailed(data: bytes) -> tuple[bytes, bool, int, int]:
     """
     If a GPX file lacks elevation (<ele>) data, enrich it using Open-Meteo's free
     Copernicus DEM elevation API so Garmin Fenix gets real elevation gain & ClimbPro.
-    Returns (gpx_bytes, was_enriched).
+    Returns (gpx_bytes, was_enriched, holes_remaining, total_points) — holes
+    are points still without elevation after enrichment (dropped tiny
+    segments / segment ends past the sample cap), so callers can report
+    partial success honestly instead of a blanket "enriched".
     """
     reject_xml_entities(data)
     try:
@@ -46,11 +55,11 @@ def enrich_gpx_elevation(data: bytes) -> tuple[bytes, bool]:
 
     total_points = sum(len(s) for s in segments)
     if total_points < 2:
-        return data, False
+        return data, False, total_points, total_points
 
     has_ele = sum(1 for seg in segments for p in seg if p.elevation is not None)
     if has_ele >= total_points * 0.5:
-        return data, False
+        return data, False, total_points - has_ele, total_points
 
     # Sample up to 90 points total across all segments (Open-Meteo allows up to 100 per call),
     # keeping track of (seg_idx, pt_idx) so interpolation never bridges disconnected segments.
@@ -96,12 +105,12 @@ def enrich_gpx_elevation(data: bytes) -> tuple[bytes, bool]:
             timeout=12.0,
         )
         if resp.status_code != 200:
-            return data, False
+            return data, False, total_points - has_ele, total_points
         elevations = resp.json().get("elevation")
         if not isinstance(elevations, list) or len(elevations) != len(flat_refs):
-            return data, False
+            return data, False, total_points - has_ele, total_points
     except Exception:
-        return data, False
+        return data, False, total_points - has_ele, total_points
 
     # Validate all returned values before mutating any point
     per_seg_samples: dict[int, list[tuple[int, float]]] = {}
@@ -111,7 +120,7 @@ def enrich_gpx_elevation(data: bytes) -> tuple[bytes, bool]:
             per_seg_samples.setdefault(seg_idx, []).append((pt_idx, val))
 
     if not per_seg_samples:
-        return data, False
+        return data, False, total_points - has_ele, total_points
 
     # Assign sampled elevations and linearly interpolate strictly within each segment
     for seg_idx, samples in per_seg_samples.items():
@@ -128,4 +137,5 @@ def enrich_gpx_elevation(data: bytes) -> tuple[bytes, bool]:
                 frac = (k - i0) / span
                 seg[k].elevation = round(e0 + frac * (e1 - e0), 1)
 
-    return gpx.to_xml().encode("utf-8"), True
+    holes = sum(1 for seg in segments for p in seg if p.elevation is None)
+    return gpx.to_xml().encode("utf-8"), True, holes, total_points
