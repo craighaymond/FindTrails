@@ -101,7 +101,7 @@ def test_toggle_off_passes_through_without_storing(tmp_path):
     transport, calls = make_transport(ok_tile())
     kw = dict(enabled=False, cap_bytes=10_000_000, transport=transport)
     for _ in range(2):
-        status, body, _, state = run(cache.get_tile("opentopo", 5, 1, 2, **kw))
+        status, body, _, state, _ma, _et = run(cache.get_tile("opentopo", 5, 1, 2, **kw))
         assert (status, body, state) == (200, PNG, "passthrough")
     assert len(calls) == 2
     assert cache.stats()["tiles"] == 0
@@ -122,12 +122,12 @@ def test_stale_served_on_upstream_error_and_404_respected(tmp_path):
     _expire(cache)
     down, calls = make_transport(lambda req, n: (_ for _ in ()).throw(
         httpx.ConnectError("offline", request=req)))
-    status, body, _, state = run(cache.get_tile(
+    status, body, _, state, _ma, _et = run(cache.get_tile(
         "osm", 10, 100, 200, enabled=True, cap_bytes=10_000_000, transport=down))
     assert (status, body, state) == (200, PNG, "stale")
     assert calls[0].headers.get("if-none-match") == '"abc"'  # conditional revalidation
     gone, _ = make_transport(lambda req, n: httpx.Response(404))
-    status, _, _, _ = run(cache.get_tile(
+    status, _, _, _, _ma, _et = run(cache.get_tile(
         "osm", 10, 100, 200, enabled=True, cap_bytes=10_000_000, transport=gone))
     assert status == 404
     assert cache.stats()["tiles"] == 0  # upstream deletion respected
@@ -141,12 +141,12 @@ def test_revalidation_304_refreshes(tmp_path):
     _expire(cache)
     not_mod, _ = make_transport(lambda req, n: httpx.Response(
         304, headers={"cache-control": "max-age=86400"}))
-    status, body, _, state = run(cache.get_tile(
+    status, body, _, state, _ma, _et = run(cache.get_tile(
         "osm", 10, 100, 200, enabled=True, cap_bytes=10_000_000, transport=not_mod))
     assert (status, body, state) == (200, PNG, "revalidated")
     # Fresh again: next call is a hit with no upstream.
     boom, calls = make_transport(lambda req, n: httpx.Response(500))
-    _, _, _, state = run(cache.get_tile(
+    _, _, _, state, _ma, _et = run(cache.get_tile(
         "osm", 10, 100, 200, enabled=True, cap_bytes=10_000_000, transport=boom))
     assert state == "hit" and not calls
 
@@ -160,7 +160,7 @@ def test_error_and_non_image_and_oversized_not_cached(tmp_path):
     big = b"\x89PNG\r\n\x1a\n" + b"\x00" * (3 * 1024 * 1024)
     huge, _ = make_transport(lambda req, n: httpx.Response(
         200, content=big, headers={"content-type": "image/png"}))
-    status, _, _, state = run(cache.get_tile("osm", 1, 1, 0, transport=huge, **kw))
+    status, _, _, state, _ma, _et = run(cache.get_tile("osm", 1, 1, 0, transport=huge, **kw))
     assert state == "passthrough"  # served, never stored
     missing, _ = make_transport(lambda req, n: httpx.Response(404))
     assert run(cache.get_tile("osm", 1, 0, 1, transport=missing, **kw))[0] == 404

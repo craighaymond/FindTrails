@@ -4,6 +4,15 @@ Snapshots live under ``data/snapshots/`` as an image file plus a JSON
 sidecar with the metadata collected at capture time. IDs are server
 generated UUIDs; client input never becomes a filesystem path. Images
 are sniffed (PNG/JPEG magic), size-capped, and written atomically.
+
+Each snapshot may also carry a client-generated 400px JPEG thumbnail
+(``<id>.thumb.jpg``) so the gallery grid never downloads full-size
+originals. Legacy snapshots saved before thumbnails existed have no
+thumb file; the thumb endpoint falls back to the original for them and
+the client lazily backfills a thumb when it views one. Image/thumb
+content for a given ID never changes once written (a backfilled thumb
+is a new file, and the client versions its URL by ``hasThumb``), so
+both are served with immutable cache headers.
 """
 from __future__ import annotations
 
@@ -21,6 +30,9 @@ from app.config import DATA_DIR
 
 SNAPSHOTS_DIR = DATA_DIR / "snapshots"
 MAX_SNAPSHOT_BYTES = 20 * 1024 * 1024
+# A 400px JPEG thumb is ~20-40 KB; the cap is generous headroom, not a
+# target. Anything bigger is not a thumbnail and is refused/ignored.
+MAX_THUMB_BYTES = 512 * 1024
 _ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _LOCK = threading.Lock()
 
@@ -92,6 +104,14 @@ def _paths(snapshot_id: str, fmt: str) -> tuple[Path, Path]:
     return base.with_suffix(f".{ext}"), base.with_suffix(".json")
 
 
+def _thumb_path(snapshot_id: str) -> Path:
+    return snapshots_dir() / f"{snapshot_id}.thumb.jpg"
+
+
+def _valid_thumb(thumb: bytes | None) -> bool:
+    return bool(thumb) and len(thumb) <= MAX_THUMB_BYTES and sniff_image_format(thumb) == "jpeg"
+
+
 def _atomic_write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
@@ -109,7 +129,7 @@ def _atomic_write(path: Path, data: bytes) -> None:
         raise
 
 
-def save_snapshot(image: bytes, raw_meta: Any) -> dict[str, Any]:
+def save_snapshot(image: bytes, raw_meta: Any, thumb: bytes | None = None) -> dict[str, Any]:
     if not image:
         raise SnapshotError("Empty image")
     if len(image) > MAX_SNAPSHOT_BYTES:
@@ -117,24 +137,58 @@ def save_snapshot(image: bytes, raw_meta: Any) -> dict[str, Any]:
     fmt = sniff_image_format(image)
     if fmt is None:
         raise SnapshotError("Snapshot must be a PNG or JPEG image")
+    # A bad/oversize thumb never fails the save: the snapshot is stored
+    # without one and the grid falls back to the original (the client
+    # can backfill later). The thumb is an optimization, not the data.
+    has_thumb = _valid_thumb(thumb)
     meta = _clean_meta(raw_meta)
     snapshot_id = uuid.uuid4().hex
     record = {
         "id": snapshot_id,
         "format": fmt,
         "size": len(image),
+        "hasThumb": has_thumb,
+        "thumbSize": len(thumb) if has_thumb and thumb else 0,
         "createdAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         **meta,
     }
     image_path, meta_path = _paths(snapshot_id, fmt)
+    thumb_path = _thumb_path(snapshot_id)
     with _LOCK:
         _atomic_write(image_path, image)
         try:
+            if has_thumb and thumb:
+                _atomic_write(thumb_path, thumb)
             _atomic_write(meta_path, json.dumps(record, ensure_ascii=False).encode("utf-8"))
         except BaseException:
             image_path.unlink(missing_ok=True)
+            thumb_path.unlink(missing_ok=True)
             raise
+    _invalidate_list_cache()
     return record
+
+
+def save_snapshot_thumb(snapshot_id: str, thumb: bytes) -> dict[str, Any] | None:
+    """Store a backfilled thumbnail for an existing (legacy) snapshot.
+
+    Returns the updated record, or None if the snapshot does not exist.
+    Raises SnapshotError for a non-JPEG/oversize thumb. Presence of the
+    thumb file is the source of truth for ``hasThumb`` (see
+    ``_read_record``), so the sidecar is not rewritten here.
+    """
+    found = get_snapshot(snapshot_id)
+    if found is None:
+        return None
+    if not thumb:
+        raise SnapshotError("Empty thumbnail")
+    if len(thumb) > MAX_THUMB_BYTES:
+        raise SnapshotError("Thumbnail too large (512 KB max)")
+    if sniff_image_format(thumb) != "jpeg":
+        raise SnapshotError("Thumbnail must be a JPEG image")
+    with _LOCK:
+        _atomic_write(_thumb_path(snapshot_id), thumb)
+    refreshed = get_snapshot(snapshot_id)
+    return refreshed[0] if refreshed else None
 
 
 def _read_record(meta_path: Path) -> dict[str, Any] | None:
@@ -154,13 +208,27 @@ def _read_record(meta_path: Path) -> dict[str, Any] | None:
     if not image_path.is_file():
         return None
     record["size"] = image_path.stat().st_size
+    # Thumb presence is derived from disk, not the sidecar, so legacy
+    # records (no hasThumb key) and backfilled thumbs both read true.
+    thumb_path = _thumb_path(snapshot_id)
+    record["hasThumb"] = thumb_path.is_file()
+    record["thumbSize"] = thumb_path.stat().st_size if record["hasThumb"] else 0
     return record
 
 
-def list_snapshots(limit: int = 60, offset: int = 0) -> dict[str, Any]:
-    limit = max(1, min(int(limit), 200))
-    offset = max(0, int(offset))
-    directory = snapshots_dir()
+# Full-scan cache for list_snapshots, keyed by (directory, dir mtime,
+# sidecar count). Creating/deleting a snapshot file bumps the directory
+# mtime on POSIX and NTFS, and save/delete also invalidate explicitly.
+# Editing a sidecar in place (outside the app) is the one change this
+# misses until the next add/remove — acceptable for an app-owned dir.
+_LIST_CACHE: dict[str, Any] = {}
+
+
+def _invalidate_list_cache() -> None:
+    _LIST_CACHE.clear()
+
+
+def _scan_snapshots(directory: Path) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     if directory.is_dir():
         for meta_path in directory.glob("*.json"):
@@ -170,10 +238,32 @@ def list_snapshots(limit: int = 60, offset: int = 0) -> dict[str, Any]:
             if record is not None:
                 records.append(record)
     records.sort(key=lambda r: (r.get("createdAt") or "", r["id"]), reverse=True)
+    return records
+
+
+def list_snapshots(limit: int = 60, offset: int = 0) -> dict[str, Any]:
+    limit = max(1, min(int(limit), 200))
+    offset = max(0, int(offset))
+    directory = snapshots_dir()
+    try:
+        dir_mtime = directory.stat().st_mtime_ns
+    except OSError:
+        dir_mtime = None
+    cache_key = (str(directory), dir_mtime)
+    cached = _LIST_CACHE.get("entry")
+    if cached is not None and cached[0] == cache_key and dir_mtime is not None:
+        records = cached[1]
+    else:
+        records = _scan_snapshots(directory)
+        if dir_mtime is not None:
+            _LIST_CACHE["entry"] = (cache_key, records)
     return {
-        "items": records[offset : offset + limit],
+        # Copies: callers must not mutate the cached records.
+        "items": [dict(r) for r in records[offset : offset + limit]],
         "total": len(records),
-        "totalBytes": sum(int(r.get("size") or 0) for r in records),
+        "totalBytes": sum(
+            int(r.get("size") or 0) + int(r.get("thumbSize") or 0) for r in records
+        ),
         "limit": limit,
         "offset": offset,
     }
@@ -192,6 +282,23 @@ def get_snapshot(snapshot_id: str) -> tuple[dict[str, Any], Path] | None:
     return record, image_path
 
 
+def get_snapshot_thumb(snapshot_id: str) -> tuple[dict[str, Any], Path, bool] | None:
+    """(record, path, is_thumb) for the grid thumbnail.
+
+    Falls back to the original image for legacy snapshots without a
+    thumb file (``is_thumb`` False) so the grid always renders; the
+    client backfills a real thumb when it views such an item.
+    """
+    found = get_snapshot(snapshot_id)
+    if found is None:
+        return None
+    record, image_path = found
+    thumb_path = _thumb_path(snapshot_id)
+    if thumb_path.is_file():
+        return record, thumb_path, True
+    return record, image_path, False
+
+
 def delete_snapshot(snapshot_id: str) -> bool:
     found = get_snapshot(snapshot_id)
     if found is None:
@@ -200,5 +307,7 @@ def delete_snapshot(snapshot_id: str) -> bool:
     _, meta_path = _paths(snapshot_id, record["format"])
     with _LOCK:
         image_path.unlink(missing_ok=True)
+        _thumb_path(snapshot_id).unlink(missing_ok=True)
         meta_path.unlink(missing_ok=True)
+    _invalidate_list_cache()
     return True

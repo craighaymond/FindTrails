@@ -1,14 +1,17 @@
-"""Optional gzip response compression (Settings toggle, OFF by default).
+"""Optional gzip response compression (off on localhost, on for LAN).
 
 FindTrails normally serves its UI on localhost, where bandwidth is free
 and gzip is pure CPU cost (level 9 on a multi-MB Explore payload cost
-over a second). Compression only pays when the app is reached over a
-slow network/LAN from another device (``--host 0.0.0.0``), so it is a
-settings opt-in. When enabled we compress at level 1 (nearly all of
-the size win for a fraction of the CPU) and never touch already-
-compressed payloads: map tile images, glyph PBFs, archives, media,
-or the NDJSON explore stream (flushing compressed chunks would add
-latency to a stream whose point is immediacy).
+over a second), so loopback clients are never compressed unless the
+Settings toggle forces it on. A non-loopback client (the app bound
+``--host 0.0.0.0`` and reached from another device) auto-enables it:
+that is exactly the slow-network case compression pays for, and the
+-70% shell/list payload is worth the level-1 CPU there. We never touch
+already-compressed payloads: map tile images, archives, media, or the
+NDJSON explore stream (flushing compressed chunks would add latency
+to a stream whose point is immediacy). Glyph PBFs are the exception:
+protobuf text compresses ~39% and the browser decompresses
+transparently for MapLibre.
 
 The enabled flag is read through a cheap in-memory getter supplied by
 the caller (cached in app.main, invalidated on settings save) — never
@@ -19,6 +22,7 @@ straight pass-through with no compression cost at all.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import zlib
 from typing import Any, Callable
 
@@ -36,13 +40,30 @@ _EXCLUDED_TYPES = {
 }
 
 # Bodies at least this large compress in a worker thread so a multi-MB
-# JSON payload never blocks the event loop.
-_THREAD_MINIMUM = 128 * 1024
+# JSON payload never blocks the event loop. 32 KB (not 128 KB):
+# FileResponse streams in 64 KB chunks, so app.js used to compress
+# chunk-by-chunk ON the event loop.
+_THREAD_MINIMUM = 32 * 1024
 
 
-def _is_excluded(content_type: str) -> bool:
+def _is_excluded(content_type: str, path: str = "") -> bool:
     media = content_type.partition(";")[0].strip().lower()
+    if media == "application/octet-stream" and path.endswith(".pbf"):
+        return False  # glyph protobuf: compressible, see module docstring
     return media in _EXCLUDED_TYPES or media.startswith(_EXCLUDED_PREFIXES)
+
+
+def _client_is_loopback(scope: dict) -> bool:
+    """True for same-machine clients (and unknown/test clients, where
+    the safe default is the historical gzip-off behavior)."""
+    client = scope.get("client")
+    host = client[0] if client else None
+    if not host or host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return True
 
 
 class ConditionalGZipMiddleware:
@@ -61,7 +82,9 @@ class ConditionalGZipMiddleware:
         self.compresslevel = compresslevel
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
-        if scope.get("type") != "http" or not self.enabled_getter():
+        if scope.get("type") != "http" or not (
+            self.enabled_getter() or not _client_is_loopback(scope)
+        ):
             await self.app(scope, receive, send)
             return
         headers = {
@@ -89,7 +112,7 @@ class ConditionalGZipMiddleware:
                 if (
                     "content-encoding" in resp_headers
                     or message.get("status") == 206
-                    or _is_excluded(resp_headers.get("content-type", ""))
+                    or _is_excluded(resp_headers.get("content-type", ""), scope.get("path", ""))
                 ):
                     state["passthrough"] = True
                     state["started"] = True

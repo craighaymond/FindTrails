@@ -82,7 +82,22 @@ def ensure_directories(settings: AppSettings | None = None) -> None:
 
 
 _SETTINGS_LOAD_WARNING = ""
+# Parsed-settings cache keyed by (path, mtime_ns, size): load_settings()
+# is called on hot paths (every /api/summary refresh) and re-reading +
+# re-validating the file each time is pure overhead. Only successful
+# parses are cached (corrupt files keep warning/backing up per load,
+# exactly as before); callers get a deep copy so mutating a returned
+# settings object can never poison the cache. save_settings refreshes
+# the entry; an external edit changes mtime/size and reloads.
+_SETTINGS_CACHE: tuple[tuple[str, int, int], AppSettings] | None = None
 
+
+def _settings_cache_key() -> tuple[str, int, int] | None:
+    try:
+        st = SETTINGS_FILE.stat()
+    except OSError:
+        return None
+    return (str(SETTINGS_FILE), st.st_mtime_ns, st.st_size)
 
 def settings_load_warning() -> str:
     """Non-empty when the last load fell back to defaults (corrupt file)."""
@@ -90,14 +105,23 @@ def settings_load_warning() -> str:
 
 
 def load_settings() -> AppSettings:
-    global _SETTINGS_LOAD_WARNING
+    global _SETTINGS_LOAD_WARNING, _SETTINGS_CACHE
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     with _SETTINGS_LOCK:
+        cache_key = _settings_cache_key()
+        if cache_key is not None and _SETTINGS_CACHE is not None \
+                and _SETTINGS_CACHE[0] == cache_key:
+            settings = _SETTINGS_CACHE[1].model_copy(deep=True)
+            _SETTINGS_LOAD_WARNING = ""
+            ensure_directories(settings)
+            return settings
         if SETTINGS_FILE.exists():
             try:
                 raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
                 settings = AppSettings(**raw)
                 _SETTINGS_LOAD_WARNING = ""
+                if cache_key is not None:
+                    _SETTINGS_CACHE = (cache_key, settings.model_copy(deep=True))
             except Exception:
                 # Keep the LATEST corrupt copy (rotate: overwrite), and
                 # surface a warning — silently loading defaults makes
@@ -116,6 +140,9 @@ def load_settings() -> AppSettings:
         else:
             settings = AppSettings()
             _write_settings_atomic(settings)
+            written_key = _settings_cache_key()
+            if written_key is not None:
+                _SETTINGS_CACHE = (written_key, settings.model_copy(deep=True))
     ensure_directories(settings)
     return settings
 
@@ -149,9 +176,14 @@ def _write_settings_atomic(settings: AppSettings) -> None:
 def save_settings(settings: AppSettings) -> AppSettings:
     if settings.polite_max_delay < settings.polite_min_delay:
         settings.polite_max_delay = settings.polite_min_delay + 1.0
+    global _SETTINGS_LOAD_WARNING, _SETTINGS_CACHE
     with _SETTINGS_LOCK:
         _write_settings_atomic(settings)
-    global _SETTINGS_LOAD_WARNING
+        written_key = _settings_cache_key()
+        _SETTINGS_CACHE = (
+            (written_key, settings.model_copy(deep=True))
+            if written_key is not None else None
+        )
     _SETTINGS_LOAD_WARNING = ""
     ensure_directories(settings)
     return settings

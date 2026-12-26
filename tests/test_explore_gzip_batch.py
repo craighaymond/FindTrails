@@ -213,7 +213,7 @@ def test_gzip_off_by_default(client):
     assert res.headers.get("content-encoding") is None
 
 
-def test_gzip_on_compresses_text_not_pbf_or_images(client):
+def test_gzip_on_compresses_text_and_pbf(client):
     from app import main
 
     main._set_gzip_enabled(True)
@@ -222,13 +222,15 @@ def test_gzip_on_compresses_text_not_pbf_or_images(client):
     assert res.headers.get("content-encoding") == "gzip"
     # TestClient/httpx transparently decodes; body must be intact JS.
     assert len(res.content) > 100_000
-    # Glyph PBF (already-compressed binary) is never gzipped.
+    # Glyph PBF protobuf compresses ~39% and the browser decompresses
+    # transparently for MapLibre, so it IS gzipped (perceived-perf #15).
     pbf = client.get(
         "/static/vendor/fonts/Noto Sans Regular/0-255.pbf",
         headers={"Accept-Encoding": "gzip"},
     )
     assert pbf.status_code == 200
-    assert pbf.headers.get("content-encoding") is None
+    assert pbf.headers.get("content-encoding") == "gzip"
+    assert len(pbf.content) > 10_000  # decoded body intact
 
 
 def test_gzip_middleware_exclusions_and_level():

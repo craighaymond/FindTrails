@@ -1,6 +1,10 @@
 /* GPS Trail Manager Frontend */
 const state = {
   trails: [],
+  libraryLoaded: false, // first /api/trails response landed (vs still loading)
+  libraryLoading: false,
+  libraryTotal: 0,
+  libraryLoadError: null,
   locations: [],
   sources: [],
   prefetchResults: [],
@@ -47,6 +51,47 @@ function escapeHtml(s) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
+}
+
+/* ---- Immediate loading states (perceived perf) ----
+   Every slow open/save/send shows something on the click itself: the
+   trigger disables with a spinner (double-clicks cannot stack) and
+   containers get aria-busy + a skeleton shell. Same pattern the
+   preview modal and Strava list already used, generalized. */
+function _setBtnBusy(btn, busy, label) {
+  if (!btn) return false;
+  if (busy) {
+    if (btn.dataset.busy) return false; // already in flight
+    btn.dataset.busy = "1";
+    btn.dataset.busyHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.setAttribute("aria-busy", "true");
+    btn.innerHTML =
+      `<span class="btn-spinner" aria-hidden="true"></span>${escapeHtml(label || "Working…")}`;
+    return true;
+  }
+  if (!btn.dataset.busy) return false;
+  delete btn.dataset.busy;
+  btn.removeAttribute("aria-busy");
+  if (btn.dataset.busyHtml != null) {
+    btn.innerHTML = btn.dataset.busyHtml;
+    delete btn.dataset.busyHtml;
+  }
+  btn.disabled = false; // callers with state-managed disabled re-apply after
+  return true;
+}
+
+function _loadingShellHtml(label, skeletonClass = "skeleton-row", count = 3) {
+  const bars = Array.from({ length: count }, () =>
+    `<div class="skeleton ${skeletonClass}" aria-hidden="true"></div>`).join("");
+  return `<div class="loading-shell" role="status">` +
+    `<span class="btn-spinner" aria-hidden="true"></span>${escapeHtml(label)}</div>${bars}`;
+}
+
+function _setAriaBusy(el, busy) {
+  if (!el) return;
+  if (busy) el.setAttribute("aria-busy", "true");
+  else el.removeAttribute("aria-busy");
 }
 
 /* Only http(s) URLs from trail/source/search data may become links.
@@ -162,6 +207,16 @@ function prefersReducedMotion() {
 }
 function motionDuration(ms) { return prefersReducedMotion() ? 0 : ms; }
 
+// Coalesce rapid input events into one call per pause. Filter inputs
+// over uncapped lists used to re-render the full list per keystroke.
+function debounce120(fn) {
+  let timer = null;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), 120);
+  };
+}
+
 /* ---- API access token bootstrap ----
    The launcher opens /#ft_token=... once; exchange it for an HttpOnly
    cookie, then strip it from the address bar/history. Reloads and later
@@ -216,7 +271,7 @@ document.addEventListener("click", (event) => {
     case "attention-dismiss": window.dismissGpxHealth(id); break;
     case "attention-delete": window.deleteFromAttention(id); break;
     case "show-all-trails": _libListShowAll = true; renderTrailList(); break;
-    case "retry-library": refreshLibrary(); break;
+    case "retry-library": refreshLibrary({ coalesce: true }); break;
   }
 });
 
@@ -922,9 +977,21 @@ function fmtDuration(mins, activity = "hike") {
   return `~${base} ${noun}`;
 }
 
+/* Opt-in conditional-request cache for big idempotent GET payloads
+   (library list/geojson): repeat fetches send If-None-Match and a 304
+   reuses the last parsed copy instead of re-transferring/re-parsing
+   megabytes. Bounded; entries are the same objects the app already
+   holds in state, so this adds references, not copies. */
+const _etagCache = new Map(); // url -> {etag, data}
+const _ETAG_CACHE_MAX = 12;
+
 async function api(url, opts = {}) {
   await authReady;
-  const { timeoutMs = 120000, signal: callerSignal, ...fetchOpts } = opts;
+  const { timeoutMs = 120000, signal: callerSignal, etagCache = false, ...fetchOpts } = opts;
+  const cachedEntry = etagCache ? _etagCache.get(url) : null;
+  if (cachedEntry) {
+    fetchOpts.headers = { ...(fetchOpts.headers || {}), "If-None-Match": cachedEntry.etag };
+  }
   const ctrl = new AbortController();
   let timedOut = false;
   const timer = timeoutMs > 0
@@ -951,6 +1018,7 @@ async function api(url, opts = {}) {
     if (timer) clearTimeout(timer);
     if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
   }
+  if (res.status === 304 && cachedEntry) return cachedEntry.data;
   if (!res.ok) {
     let detail = null;
     try {
@@ -961,7 +1029,19 @@ async function api(url, opts = {}) {
   }
   const text = await res.text();
   if (!text) return {};
-  try { return JSON.parse(text); } catch { return {}; }
+  let data;
+  try { data = JSON.parse(text); } catch { return {}; }
+  if (etagCache) {
+    const etag = res.headers.get("etag");
+    if (etag) {
+      _etagCache.delete(url);
+      _etagCache.set(url, { etag, data });
+      while (_etagCache.size > _ETAG_CACHE_MAX) {
+        _etagCache.delete(_etagCache.keys().next().value);
+      }
+    }
+  }
+  return data;
 }
 
 /* ==================== TABS ==================== */
@@ -1123,7 +1203,7 @@ function initMap() {
       paint: {
         "line-color": [
           "case",
-          ["==", ["slice", ["coalesce", ["get", "source"], ""], 0, 6], "device"],
+          ["==", ["get", "device"], 1],
           "#a855f7",
           "#ff6b2b",
         ],
@@ -1196,7 +1276,7 @@ function initMap() {
       paint: {
         "circle-color": [
           "case",
-          ["==", ["slice", ["coalesce", ["get", "source"], ""], 0, 6], "device"],
+          ["==", ["get", "device"], 1],
           "#a855f7",
           "#22c55e",
         ],
@@ -1273,7 +1353,9 @@ function initMap() {
     const showHoverTooltip = (e) => {
       const f = e.features?.[0];
       if (!f) return;
-      const p = f.properties;
+      // Geo props are slim (id/name/device); stats resolve from the
+      // list payload, a superset of the rendered (filtered) ids.
+      const p = _libraryTrailById(f.properties?.id) || f.properties;
       const rt = p.route_type || "One-Way";
       const elev =
         Number(p.elevation_gain_m) > 0
@@ -1307,10 +1389,10 @@ function initMap() {
         updateSelectedTrailStyle();
         const cardEl = document.querySelector(`#trail-list .trail-item[data-id="${clickedId}"]`);
         if (cardEl) cardEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        const trailObj = (state.trails || []).find((x) => x.id === clickedId) || {
+        const trailObj = _libraryTrailById(clickedId) || {
           id: clickedId,
-          name: f.properties.name,
-          elevation_gain_m: Number(f.properties.elevation_gain_m || 0),
+          name: f.properties.name || "Trail",
+          elevation_gain_m: 0,
         };
         openMainElevationDrawer(trailObj);
       }
@@ -1339,7 +1421,7 @@ function initMap() {
 
     map.on("moveend", () => {
       if (_libraryGeoCache && _libraryGeoNeedsFetch(_libraryGeoCache.fingerprint)) {
-        refreshLibrary();
+        refreshLibrary({ coalesce: true });
       }
       updateSatelliteDateBadge(map, "sat-date-badge", state.currentBasemap);
       if (state.isWeatherOn) {
@@ -1350,7 +1432,7 @@ function initMap() {
       }
     });
 
-    refreshLibrary();
+    refreshLibrary({ coalesce: true });
     syncMainBasemapLayers();
   });
 
@@ -1582,7 +1664,14 @@ function saveStickyPreference(patch) {
   }).catch(() => {});
 }
 
-function showTrailPopup(props, lngLat) {
+function _libraryTrailById(id) {
+  return (state.trails || []).find((x) => Number(x.id) === Number(id)) || null;
+}
+
+function showTrailPopup(featureProps, lngLat) {
+  // Slim geo props carry id/name/device only; merge the full list row
+  // (country/state/distance/difficulty/activities/start/...) over them.
+  const props = { ...featureProps, ...(_libraryTrailById(featureProps?.id) || {}) };
   const rt = props.route_type || "One-Way";
   const dirLat = props.start_lat ?? lngLat.lat;
   const dirLon = props.start_lon ?? lngLat.lng;
@@ -1899,6 +1988,13 @@ function attachCameraFloorGuard(map, isTerrainActive) {
 
 let _terrainDemSeq = 0;
 
+function setTerrainButtonLoading(btn, loading) {
+  if (!btn) return;
+  btn.classList.toggle("terrain-loading", loading);
+  if (loading) btn.setAttribute("aria-busy", "true");
+  else btn.removeAttribute("aria-busy");
+}
+
 function enable3DTerrainSafely(map, demSourceId, isTerrainActive, opts = {}) {
   if (!map || !isTerrainActive()) return;
   const exaggeration = opts.exaggeration ?? 1.2;
@@ -1931,7 +2027,17 @@ function enable3DTerrainSafely(map, demSourceId, isTerrainActive, opts = {}) {
       map._activeDemSourceId = freshId;
       map.setTerrain({ source: freshId, exaggeration });
       map.triggerRepaint();
-    } catch {}
+      if (opts.onReady) {
+        // Clear the button spinner once DEM tiles settle (idle),
+        // with a hard fallback so it can never spin forever.
+        let cleared = false;
+        const clear = () => { if (!cleared) { cleared = true; opts.onReady(); } };
+        map.once("idle", clear);
+        setTimeout(clear, 2500);
+      }
+    } catch {
+      if (opts.onReady) opts.onReady();
+    }
   };
 
   const runTiltThenTerrain = () => {
@@ -1984,10 +2090,13 @@ document.getElementById("btn-terrain").addEventListener("click", (e) => {
           if (projBtn) projBtn.textContent = "Flat Map";
           try { state.map.setProjection({ type: "mercator" }); } catch {}
         }
+        setTerrainButtonLoading(e.target, true);
         const attachMainTerrain = () => {
           enable3DTerrainSafely(state.map, "terrain-dem", () => state.isTerrain3D, {
             hadGlobe,
             lowZoomToast: "3D Terrain enabled! Zoom into a trail, then right-click + drag to rotate & tilt.",
+            onReady: () => setTerrainButtonLoading(
+              document.getElementById("btn-terrain"), false),
           });
         };
         if (hint) {
@@ -2005,6 +2114,7 @@ document.getElementById("btn-terrain").addEventListener("click", (e) => {
           attachMainTerrain();
         }
       } else {
+        setTerrainButtonLoading(e.target, false);
         state.map.setTerrain(null);
         state.map.easeTo({ pitch: 0, bearing: 0, duration: motionDuration(500) });
         if (helpCard) helpCard.classList.add("hidden");
@@ -2120,9 +2230,85 @@ function _applyLibraryGeometry(listTrails) {
   updateSelectedTrailStyle();
 }
 
-async function refreshLibrary(opts = {}) {
+/* Refresh coalescing + latest-wins sequence guard.
+   Duplicate triggers (boot + map load, moveend, search/filter repeats)
+   pass {coalesce:true} and join an identical in-flight refresh instead
+   of re-fetching summary/list/geojson. Post-mutation callers (import,
+   delete, editor save, reconnect) use the default: always a fresh
+   fetch, because an in-flight refresh may predate their mutation.
+   Either way only the latest sequence applies results, so a slow
+   stale response can never overwrite a newer search/filter state. */
+let _refreshSeq = 0;
+let _refreshInFlight = null; // {key, paramsKey, listOnly, promise}
+
+function refreshLibrary(opts = {}) {
+  const params = getLibraryParams();
+  const paramsKey = params.toString();
+  const listOnly = !!opts.listOnly;
+  const zoom = state.map ? state.map.getZoom() : 8;
+  const zoomBucket = _libraryGeoBucket(zoom);
+  const bbox = !listOnly && zoom >= LIBRARY_GEO_VIEWPORT_MIN_ZOOM
+    ? _libraryViewportBbox(0.5) : null;
+  const geoKey = listOnly
+    ? "list"
+    : `geo:${zoomBucket}:${bbox
+        ? [bbox.south, bbox.north, bbox.west, bbox.east].map((v) => v.toFixed(5)).join(",")
+        : "overview"}`;
+  const key = `${paramsKey}|${geoKey}`;
+  if (opts.coalesce && _refreshInFlight) {
+    // Identical refresh already running, or a full refresh that is a
+    // superset of this list-only one: join it.
+    if (_refreshInFlight.key === key) return _refreshInFlight.promise;
+    if (listOnly && !_refreshInFlight.listOnly
+        && _refreshInFlight.paramsKey === paramsKey) {
+      return _refreshInFlight.promise;
+    }
+  }
+  const seq = ++_refreshSeq;
+  const promise = _refreshLibraryInner({ seq, params, listOnly, zoomBucket, bbox });
+  _refreshInFlight = { key, paramsKey, listOnly, promise };
+  const clear = () => {
+    if (_refreshInFlight && _refreshInFlight.promise === promise) {
+      _refreshInFlight = null;
+    }
+  };
+  promise.then(clear, clear);
+  return promise;
+}
+
+async function _refreshLibraryInner({ seq, params, listOnly, zoomBucket, bbox }) {
+  const isLatest = () => seq === _refreshSeq;
+  const firstLoad = !state.libraryLoaded;
+  if (firstLoad) state.libraryLoadError = null;
+  state.libraryLoading = true;
+  if (firstLoad) renderTrailList(); // skeleton shell, not "No trails yet"
+  // Geometry fetch decision: when the zoom bucket/viewport already
+  // proves a refetch is needed (or there is no cache yet, e.g. boot),
+  // start it immediately in parallel with summary+list instead of
+  // waiting out the waterfall. Only the fingerprint-changed case must
+  // wait for the summary.
+  let geoUrl = null;
+  let geoPromise = null;
+  if (!listOnly) {
+    const geoParams = new URLSearchParams({ zoom: String(zoomBucket) });
+    if (bbox) {
+      geoParams.set("south", bbox.south.toFixed(5));
+      geoParams.set("north", bbox.north.toFixed(5));
+      geoParams.set("west", bbox.west.toFixed(5));
+      geoParams.set("east", bbox.east.toFixed(5));
+    }
+    geoUrl = `/api/trails/geojson?${geoParams.toString()}`;
+    if (_libraryGeoNeedsFetch(_libraryGeoCache?.fingerprint)) {
+      geoPromise = api(geoUrl, { etagCache: true });
+      geoPromise.catch(() => {}); // awaited below; avoid unhandled if summary/list fail first
+    }
+  }
   try {
-    const summary = await api("/api/summary");
+    const [summary, listRes] = await Promise.all([
+      api("/api/summary"),
+      api(`/api/trails?${params.toString()}`, { etagCache: true }),
+    ]);
+    if (!isLatest()) return;
     const totalMi = (Number(summary.total_distance_km || 0) * 0.621371).toFixed(1);
     const tN = Number(summary.total_trails || 0);
     const cN = Number(summary.total_countries || 0);
@@ -2135,11 +2321,10 @@ async function refreshLibrary(opts = {}) {
     updateWatcherUI(summary.watcher);
     populateLocationFilters(summary.locations);
 
-    const params = getLibraryParams();
-    const listRes = await api(`/api/trails?${params.toString()}`);
     state.trails = listRes.trails;
     state.libraryTotal = tN;
     state.libraryLoadError = null;
+    state.libraryLoaded = true;
     renderTrailList();
 
     // Map geometry: fetch zoom-simplified lines only when the library
@@ -2147,18 +2332,9 @@ async function refreshLibrary(opts = {}) {
     // filtering reuses the cached geometry and filters it client-side by
     // the (server-filtered) list IDs, instead of refetching megabytes.
     const fingerprint = summary.library_fingerprint || String(tN);
-    const zoom = state.map ? state.map.getZoom() : 8;
-    const zoomBucket = _libraryGeoBucket(zoom);
-    if (!opts.listOnly && _libraryGeoNeedsFetch(fingerprint)) {
-      const bbox = zoom >= LIBRARY_GEO_VIEWPORT_MIN_ZOOM ? _libraryViewportBbox(0.5) : null;
-      const geoParams = new URLSearchParams({ zoom: String(zoomBucket) });
-      if (bbox) {
-        geoParams.set("south", bbox.south.toFixed(5));
-        geoParams.set("north", bbox.north.toFixed(5));
-        geoParams.set("west", bbox.west.toFixed(5));
-        geoParams.set("east", bbox.east.toFixed(5));
-      }
-      const geoRes = await api(`/api/trails/geojson?${geoParams.toString()}`);
+    if (!listOnly && (geoPromise || _libraryGeoNeedsFetch(fingerprint))) {
+      const geoRes = await (geoPromise || api(geoUrl, { etagCache: true }));
+      if (!isLatest()) return;
       _libraryGeoCache = {
         fingerprint, bucket: zoomBucket, bbox,
         points: geoRes.points, lines: geoRes.lines, meta: geoRes.meta || null,
@@ -2184,11 +2360,18 @@ async function refreshLibrary(opts = {}) {
     }
     _applyLibraryGeometry(getFilteredLibraryTrails());
   } catch (err) {
+    if (!isLatest()) return;
     state.libraryLoadError = err.message;
     const hs = document.getElementById("header-stats");
     if (hs && !state.trails.length) hs.textContent = "Library failed to load";
-    renderTrailList();
     toast(`Failed to load library: ${err.message}`, "err");
+  } finally {
+    state.libraryLoading = false;
+    // Re-render only the empty/loading/error states; a populated list
+    // was already rendered above and rebuilding 300 rows is the cost
+    // this batch exists to avoid.
+    if (!state.trails.length) renderTrailList();
+    else _setAriaBusy(document.getElementById("trail-list"), false);
   }
 }
 
@@ -2204,14 +2387,14 @@ function refreshLibraryProgressive() {
   const wait = 800 - (now - _progressiveRefreshLast);
   if (wait <= 0) {
     _progressiveRefreshLast = now;
-    refreshLibrary({ listOnly: true });
+    refreshLibrary({ listOnly: true, coalesce: true });
     return;
   }
   if (_progressiveRefreshTimer) return;
   _progressiveRefreshTimer = setTimeout(() => {
     _progressiveRefreshTimer = null;
     _progressiveRefreshLast = Date.now();
-    refreshLibrary({ listOnly: true });
+    refreshLibrary({ listOnly: true, coalesce: true });
   }, wait);
 }
 
@@ -2448,10 +2631,16 @@ function renderTrailList() {
   const visibleAll = getFilteredLibraryTrails();
   const visible = _libListShowAll ? visibleAll : visibleAll.slice(0, LIB_LIST_CAP);
   const el = document.getElementById("trail-list");
-  document.getElementById("lib-count").textContent = `${visibleAll.length} trail${visibleAll.length === 1 ? "" : "s"}`;
+  const initialLoading = !state.libraryLoaded && !state.libraryLoadError;
+  _setAriaBusy(el, initialLoading || (state.libraryLoading && !state.trails.length));
+  document.getElementById("lib-count").textContent = initialLoading
+    ? "Loading trails…"
+    : `${visibleAll.length} trail${visibleAll.length === 1 ? "" : "s"}`;
 
   if (!visible.length) {
-    if (state.libraryLoadError && !state.trails.length) {
+    if (initialLoading) {
+      el.innerHTML = _loadingShellHtml("Loading your trails…", "skeleton-row", 5);
+    } else if (state.libraryLoadError && !state.trails.length) {
       el.innerHTML = `<div class="empty-state">Couldn't load your library: ${escapeHtml(state.libraryLoadError)}<br><button type="button" class="btn btn-sm" data-action="retry-library" style="margin-top:8px;">Retry</button></div>`;
     } else if (!state.libraryTotal) {
       el.innerHTML = `<div class="empty-state">No trails yet. Drop a <b>.gpx</b> file above or use <b>Trail Search</b> to find some!</div>`;
@@ -2511,14 +2700,29 @@ function renderTrailList() {
     el.innerHTML += `<div class="empty-state small">Showing ${visible.length} of ${visibleAll.length} trails. <button type="button" class="btn btn-sm" data-action="show-all-trails">Show all</button></div>`;
   }
 
-  el.querySelectorAll(".trail-item").forEach((node) => {
-    node.addEventListener("click", (event) => {
-      if (event.target.closest("button, a, input, select")) return;
-      const id = Number(node.dataset.id);
-      window.zoomToTrail(id);
-    });
-  });
   _restoreFocusKey(el, _libFocusKey);
+}
+
+// Delegated library-row events, registered once: click-to-zoom plus
+// hover/focus profile prefetch. (Per-row listeners used to be attached
+// to up to 300 rows on every render.)
+{
+  const listEl = document.getElementById("trail-list");
+  if (listEl) {
+    listEl.addEventListener("click", (event) => {
+      const node = event.target.closest?.(".trail-item");
+      if (!node || event.target.closest("button, a, input, select")) return;
+      window.zoomToTrail(Number(node.dataset.id));
+    });
+    listEl.addEventListener("mouseover", (event) => {
+      const node = event.target.closest?.(".trail-item");
+      if (node) scheduleProfilePrefetch(Number(node.dataset.id));
+    });
+    listEl.addEventListener("focusin", (event) => {
+      const node = event.target.closest?.(".trail-item");
+      if (node) scheduleProfilePrefetch(Number(node.dataset.id));
+    });
+  }
 }
 
 function updateSelectedTrailStyle() {
@@ -2534,7 +2738,7 @@ function updateSelectedTrailStyle() {
     state.map.setPaintProperty("trail-lines-casing", "line-opacity", 0.75);
     state.map.setPaintProperty("trail-lines-layer", "line-color", [
       "case",
-      ["==", ["slice", ["coalesce", ["get", "source"], ""], 0, 6], "device"],
+      ["==", ["get", "device"], 1],
       "#a855f7",
       "#ff6b2b",
     ]);
@@ -2548,7 +2752,7 @@ function updateSelectedTrailStyle() {
 
   // A specific trail is selected: keep it crisp orange on top; show nearby trails in crisp cyan-blue
   const isSel = ["==", ["get", "id"], sid];
-  const isDev = ["==", ["slice", ["coalesce", ["get", "source"], ""], 0, 6], "device"];
+  const isDev = ["==", ["get", "device"], 1];
   state.map.setLayoutProperty("trail-lines-casing", "line-sort-key", ["case", isSel, 10, 0]);
   state.map.setLayoutProperty("trail-lines-layer", "line-sort-key", ["case", isSel, 10, 0]);
   state.map.setPaintProperty("trail-lines-casing", "line-width", [
@@ -2658,11 +2862,9 @@ window.zoomToTrail = (id) => {
     padding: { top: 108, left: 82, right: 82, bottom: 205 },
     maxZoom: 15.8,
     pitch: state.isTerrain3D ? 58 : 0,
-    duration: motionDuration(850),
+    duration: motionDuration(450),
   });
-  state.map.once("moveend", () => {
-    if (state.selectedTrailId === id) showSelectedTrailCallout(t);
-  });
+  showSelectedTrailCallout(t);
   openMainElevationDrawer(t);
 };
 
@@ -2968,6 +3170,59 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
 
 const autoEnrichAttemptedIds = new Set();
 
+/* Drawer profile cache + intent prefetch: hovering/focusing a library
+   row for a beat fetches its elevation profile (server caches the
+   extraction too), so the drawer opens instantly instead of showing
+   "Loading..." on every open. 5-minute TTL bounds staleness from
+   edits/enrichment done elsewhere; settings save clears it (pace
+   estimates are part of the payload). */
+const _trailProfileCache = new Map(); // id -> {prof, ts}
+const _trailProfileInFlight = new Map(); // id -> Promise
+const _PROFILE_CACHE_TTL_MS = 5 * 60 * 1000;
+
+function _peekTrailProfile(id) {
+  const hit = _trailProfileCache.get(id);
+  if (!hit) return null;
+  if (Date.now() - hit.ts > _PROFILE_CACHE_TTL_MS) {
+    _trailProfileCache.delete(id);
+    return null;
+  }
+  return hit.prof;
+}
+
+function _storeTrailProfile(id, prof) {
+  _trailProfileCache.set(id, { prof, ts: Date.now() });
+  if (_trailProfileCache.size > 100) {
+    _trailProfileCache.delete(_trailProfileCache.keys().next().value);
+  }
+}
+
+function fetchTrailProfile(id) {
+  const cached = _peekTrailProfile(id);
+  if (cached) return Promise.resolve(cached);
+  let pending = _trailProfileInFlight.get(id);
+  if (!pending) {
+    pending = api(`/api/trails/${id}/profile`)
+      .then((prof) => {
+        _storeTrailProfile(id, prof);
+        return prof;
+      })
+      .finally(() => _trailProfileInFlight.delete(id));
+    _trailProfileInFlight.set(id, pending);
+  }
+  return pending;
+}
+
+let _profilePrefetchTimer = null;
+function scheduleProfilePrefetch(id) {
+  if (!id || _peekTrailProfile(id) || _trailProfileInFlight.has(id)) return;
+  clearTimeout(_profilePrefetchTimer);
+  // Debounced intent: only fetch if the pointer/focus settles here.
+  _profilePrefetchTimer = setTimeout(() => {
+    fetchTrailProfile(id).catch(() => {});
+  }, 150);
+}
+
 function _renderMainElevationContent(trail, prof) {
   document.getElementById("elev-trail-name").innerHTML = _elevTitleHtml(
     trail.name,
@@ -3014,13 +3269,16 @@ async function openMainElevationDrawer(trail) {
   document.getElementById("elev-trail-name").innerHTML = _elevTitleHtml(
     trail.name, _normalizeRouteType(trail.route_type), difficultyBadgeHtml(trail.difficulty));
   setGlobeLink(document.getElementById("elev-globe"), trail.name, trail.state, trail.activities);
-  document.getElementById("elev-stats").textContent = "Loading elevation profile...";
-  document.getElementById("elev-chart-container").innerHTML = "";
+  const cachedProf = _peekTrailProfile(trail.id);
+  if (!cachedProf) {
+    document.getElementById("elev-stats").textContent = "Loading elevation profile...";
+    document.getElementById("elev-chart-container").innerHTML = "";
+  }
   drawer.classList.remove("hidden");
   syncTerrainHelpPosition();
 
   try {
-    const prof = await api(`/api/trails/${trail.id}/profile`);
+    const prof = cachedProf || (await fetchTrailProfile(trail.id));
     if (state.selectedTrailId !== trail.id) return;
 
     const elevPts = (prof.profile || []).filter((p) => p.ele_m != null);
@@ -3045,6 +3303,7 @@ async function openMainElevationDrawer(trail) {
         }
         if (state.selectedTrailId !== trail.id) return;
         const freshProf = res.profile || prof;
+        if (res.profile) _storeTrailProfile(trail.id, res.profile);
         const freshPts = (freshProf.profile || []).filter((p) => p.ele_m != null);
         if (freshProf.has_elevation && freshPts.length >= 2) {
           _renderMainElevationContent(trail, freshProf);
@@ -3106,18 +3365,43 @@ window.deleteTrail = (id) => {
   window.openDeleteTrailModal(id);
 };
 
+const _ratingSeqByTrail = new Map();
+function _paintStars(id, rating) {
+  const r = Number(rating || 0);
+  document.querySelectorAll(`.star-btn[data-action="rate-trail"][data-id="${Number(id)}"]`)
+    .forEach((btn, i) => {
+      const n = i + 1;
+      btn.classList.toggle("lit", n <= r);
+      btn.dataset.rating = n === r ? 0 : n;
+      btn.setAttribute("aria-pressed", String(n <= r));
+      btn.setAttribute("aria-label",
+        `Rate ${n} star${n === 1 ? "" : "s"}${n === r ? " (click to clear rating)" : ""}`);
+      const bar = btn.closest(".star-bar");
+      if (bar) bar.setAttribute("aria-label",
+        `Your rating${r ? `, ${r} of 5 stars` : ", not rated"}`);
+    });
+}
+
 window.rateTrail = async (id, rating) => {
+  const t = state.trails.find((x) => x.id === id);
+  const prev = t ? t.user_rating : null;
+  const seq = (_ratingSeqByTrail.get(id) || 0) + 1;
+  _ratingSeqByTrail.set(id, seq);
+  if (t) t.user_rating = rating || null;
+  _paintStars(id, rating);
+  if (libFilterState.mode === "rated") renderTrailList();
   try {
     await api(`/api/trails/${id}/meta`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ user_rating: rating }),
     });
-    const t = state.trails.find((x) => x.id === id);
-    if (t) t.user_rating = rating || null;
-    renderTrailList();
   } catch (err) {
-    toast(err.message, "err");
+    if (_ratingSeqByTrail.get(id) !== seq) return; // newer click owns it
+    if (t) t.user_rating = prev;
+    _paintStars(id, prev);
+    if (libFilterState.mode === "rated") renderTrailList();
+    toast(`Rating not saved: ${err.message}`, "err");
   }
 };
 
@@ -3140,13 +3424,13 @@ document.getElementById("btn-fit-all").addEventListener("click", () => {
 let searchTimer = null;
 document.getElementById("lib-search").addEventListener("input", () => {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(refreshLibrary, 220);
+  searchTimer = setTimeout(() => refreshLibrary({ coalesce: true }), 220);
 });
 document.getElementById("filter-country").addEventListener("change", () => {
   document.getElementById("filter-state").value = "";
-  refreshLibrary();
+  refreshLibrary({ coalesce: true });
 });
-document.getElementById("filter-state").addEventListener("change", refreshLibrary);
+document.getElementById("filter-state").addEventListener("change", () => refreshLibrary({ coalesce: true }));
 
 /* ==================== DRAG & DROP GPX UPLOAD ==================== */
 const dropzone = document.getElementById("dropzone");
@@ -3527,7 +3811,7 @@ function updateSortIndicators() {
   });
 }
 
-function renderPrefetchResults() {
+function renderPrefetchResults({ fitMap = false } = {}) {
   _updateDifficultyCounts("#discover-diff-chips", state.prefetchResults.map((i) => i.difficulty));
   const _focusKey = _captureFocusKey(document.getElementById("results-tbody"));
   updateSortIndicators();
@@ -3553,13 +3837,14 @@ function renderPrefetchResults() {
     tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">${
       total ? "No pre-fetched trails match your current filter." : "No trails found for that search."
     }</td></tr>`;
-    syncDiscoverMap(visible);
+    syncDiscoverMap(visible, null, fitMap);
     _restoreFocusKey(tbody, _focusKey);
     return;
   }
 
   const groupBy = document.getElementById("results-group-by").value;
   if (groupBy === "none") {
+    _discoverGroupArrays = [];
     tbody.innerHTML = visible.map(renderResultRowHtml).join("");
   } else {
     const groups = new Map();
@@ -3605,22 +3890,26 @@ function renderPrefetchResults() {
       gIdx++;
     }
     tbody.innerHTML = htmlParts.join("");
+    // Group membership for the delegated toggle handler below.
+    _discoverGroupArrays = sortedEntries.map(([, items]) => items);
+  }
 
-    tbody.querySelectorAll(".group-header-row").forEach((hdr) => {
-      hdr.addEventListener("click", (event) => {
-        if (event.target.closest("button")) return;
-        const lbl = hdr.dataset.glabel;
-        if (state.expandedGroups.has(lbl)) state.expandedGroups.delete(lbl);
-        else state.expandedGroups.add(lbl);
-        renderPrefetchResults();
-      });
-    });
+  syncDiscoverMap(visible, null, fitMap);
+  _restoreFocusKey(tbody, _focusKey);
+  syncPressedStates();
+  labelIconOnlyButtons(tbody);
+}
 
-    const groupArrays = sortedEntries.map(([, items]) => items);
-    tbody.querySelectorAll(".group-toggle-btn").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const items = groupArrays[Number(btn.dataset.gidx)] || [];
+// Delegated Discover row events: registered once instead of attaching
+// 3 listeners x up to 250 rows on every render.
+let _discoverGroupArrays = [];
+{
+  const tbody = document.getElementById("results-tbody");
+  if (tbody) {
+    tbody.addEventListener("click", (event) => {
+      const toggleBtn = event.target.closest(".group-toggle-btn");
+      if (toggleBtn) {
+        const items = _discoverGroupArrays[Number(toggleBtn.dataset.gidx)] || [];
         const keys = items.map(itemKey);
         const allSelected = keys.every((k) => state.selectedIds.has(k));
         for (const k of keys) {
@@ -3628,33 +3917,46 @@ function renderPrefetchResults() {
           else state.selectedIds.add(k);
         }
         renderPrefetchResults();
-      });
-    });
-  }
-
-  tbody.querySelectorAll("tr[data-key]").forEach((row) => {
-    row.addEventListener("click", (event) => {
-      if (event.target.closest("button, a, input, select")) return;
+        return;
+      }
+      const hdr = event.target.closest(".group-header-row");
+      if (hdr) {
+        if (event.target.closest("button")) return;
+        const lbl = hdr.dataset.glabel;
+        if (state.expandedGroups.has(lbl)) state.expandedGroups.delete(lbl);
+        else state.expandedGroups.add(lbl);
+        renderPrefetchResults();
+        return;
+      }
+      const row = event.target.closest("tr[data-key]");
+      if (!row || event.target.closest("button, a, input, select")) return;
       const k = row.dataset.key;
       if (state.selectedIds.has(k)) state.selectedIds.delete(k);
       else state.selectedIds.add(k);
       renderPrefetchResults();
     });
-    const check = row.querySelector(".result-row-check");
-    if (check) check.addEventListener("change", () => {
-      const k = row.dataset.key;
+    tbody.addEventListener("keydown", (event) => {
+      const hdr = event.target.closest?.(".group-header-row");
+      if (hdr && (event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        hdr.click();
+      }
+    });
+    tbody.addEventListener("change", (event) => {
+      const check = event.target.closest?.(".result-row-check");
+      if (!check) return;
+      const k = check.closest("tr[data-key]")?.dataset.key;
+      if (!k) return;
       if (check.checked) state.selectedIds.add(k);
       else state.selectedIds.delete(k);
       renderPrefetchResults();
     });
-    row.addEventListener("mouseenter", () => highlightDiscoverPin(row.dataset.key));
-    row.addEventListener("mouseleave", () => highlightDiscoverPin(null));
-  });
-
-  syncDiscoverMap(visible);
-  _restoreFocusKey(tbody, _focusKey);
-  syncPressedStates();
-  labelIconOnlyButtons(tbody);
+    tbody.addEventListener("mouseover", (event) => {
+      const row = event.target.closest?.("tr[data-key]");
+      if (row) highlightDiscoverPin(row.dataset.key);
+    });
+    tbody.addEventListener("mouseleave", () => highlightDiscoverPin(null));
+  }
 }
 
 _wireTriStateChipBar("#discover-chips", discoverFilterState, renderPrefetchResults);
@@ -3739,13 +4041,13 @@ function ensureDiscoverMap() {
         .addTo(discoverMap);
     });
 
-    syncDiscoverMap(getVisiblePrefetchResults());
+    syncDiscoverMap(getVisiblePrefetchResults(), null, true);
   });
 }
 
 let currentDiscoverVisible = [];
 
-function syncDiscoverMap(visible, hoveredKey = null) {
+function syncDiscoverMap(visible, hoveredKey = null, fitMap = false) {
   currentDiscoverVisible = visible;
   if (!state.discoverMapOpen || !discoverMap || !discoverMapLoaded) return;
   const pts = visible.filter((it) => it.lat != null && it.lon != null);
@@ -3766,7 +4068,7 @@ function syncDiscoverMap(visible, hoveredKey = null) {
   });
   discoverMap.getSource("discover-pins").setData({ type: "FeatureCollection", features: feats });
 
-  if (hoveredKey === null && pts.length) {
+  if (fitMap && hoveredKey === null && pts.length) {
     let minLon = 180, maxLon = -180, minLat = 90, maxLat = -90;
     for (const p of pts) {
       minLon = Math.min(minLon, Number(p.lon));
@@ -3775,9 +4077,9 @@ function syncDiscoverMap(visible, hoveredKey = null) {
       maxLat = Math.max(maxLat, Number(p.lat));
     }
     if (minLon === maxLon && minLat === maxLat) {
-      discoverMap.easeTo({ center: [minLon, minLat], zoom: 12, duration: motionDuration(500) });
+      discoverMap.easeTo({ center: [minLon, minLat], zoom: 12, duration: motionDuration(450) });
     } else {
-      discoverMap.fitBounds([[minLon, minLat], [maxLon, maxLat]], { padding: 45, maxZoom: 13, duration: motionDuration(500) });
+      discoverMap.fitBounds([[minLon, minLat], [maxLon, maxLat]], { padding: 45, maxZoom: 13, duration: motionDuration(450) });
     }
   }
 }
@@ -3796,7 +4098,7 @@ document.getElementById("btn-toggle-discover-map").addEventListener("click", (e)
     ensureDiscoverMap();
     setTimeout(() => {
       discoverMap && discoverMap.resize();
-      syncDiscoverMap(getVisiblePrefetchResults());
+      syncDiscoverMap(getVisiblePrefetchResults(), null, true);
     }, 60);
   }
 });
@@ -3860,7 +4162,7 @@ async function runPrefetch() {
     state.expandedGroups.clear();
     state.selectedIds.clear();
     document.getElementById("results-filter").value = "";
-    renderPrefetchResults();
+    renderPrefetchResults({ fitMap: true });
     const failedSources = (res.source_summary || []).filter((x) => x.error);
     if (!res.count && failedSources.length && failedSources.length === (res.source_summary || []).length) {
       toast(`All trail sources failed (${failedSources[0].error}) — check your connection and try again.`, "err");
@@ -3911,7 +4213,7 @@ document.querySelectorAll(".quick-open-btn").forEach((btn) => {
 document.getElementById("discover-query").addEventListener("keydown", (e) => {
   if (e.key === "Enter") runPrefetch();
 });
-document.getElementById("results-filter").addEventListener("input", renderPrefetchResults);
+document.getElementById("results-filter").addEventListener("input", debounce120(renderPrefetchResults));
 document.getElementById("results-group-by").addEventListener("change", (e) => {
   state.expandedGroups.clear();
   saveStickyPreference({ default_group_by: e.target.value });
@@ -4254,20 +4556,33 @@ document.getElementById("btn-shutdown").addEventListener("click", async () => {
 });
 
 let _pollQueueInFlight = false;
+let _queueActive = false;
+let _pollsSinceSettings = 0;
 async function pollQueue() {
   if (!serverIsOnline || _pollQueueInFlight || userInitiatedShutdown) return;
   _pollQueueInFlight = true;
   try {
-    const [q, settingsRes] = await Promise.all([
-      api("/api/downloads/status", { timeoutMs: 10000 }),
-      api("/api/settings", { timeoutMs: 10000 }),
-    ]);
+    // One request: watcher status rides in the queue payload now.
+    // Full settings refresh only every ~60s of polling (it used to
+    // ride every 2.5s poll); the watcher toast path stays timely.
+    const q = await api("/api/downloads/status", { timeoutMs: 10000 });
     _applyServerHealth(serverHealth.record(true));
+    const watcher = q.watcher;
+    delete q.watcher;
     renderQueueStatus(q);
-    state.currentSettings = settingsRes.settings;
-    updateWatcherUI(settingsRes.watcher);
+    _queueActive = !q.paused
+      && ((q.counts?.pending || 0) + (q.counts?.downloading || 0)) > 0;
+    if (watcher) updateWatcherUI(watcher);
+    _pollsSinceSettings += 1;
+    if (!state.currentSettings || _pollsSinceSettings >= 24) {
+      _pollsSinceSettings = 0;
+      try {
+        const settingsRes = await api("/api/settings", { timeoutMs: 10000 });
+        state.currentSettings = settingsRes.settings;
+      } catch { /* queue poll already proved the server is up */ }
+    }
 
-    const events = settingsRes.watcher?.recent_events || [];
+    const events = watcher?.recent_events || [];
     if (events.length) {
       const latest = events[0];
       if (state.lastWatcherEventTs && latest.timestamp !== state.lastWatcherEventTs) {
@@ -4450,6 +4765,8 @@ async function saveSettingsFromForm() {
     strava_client_id: (document.getElementById("set-strava-client-id")?.value || "").trim(),
     strava_client_secret: (document.getElementById("set-strava-client-secret")?.value || "").trim(),
   };
+  const saveBtn = document.getElementById("btn-save-settings");
+  if (!_setBtnBusy(saveBtn, true, "Saving…")) return false;
   try {
     const res = await api("/api/settings", {
       method: "PUT",
@@ -4458,6 +4775,7 @@ async function saveSettingsFromForm() {
     });
     updateWatcherUI(res.watcher);
     state.currentSettings = res.settings;
+    _trailProfileCache.clear(); // pace settings feed profile estimates
     applySecretInputs(res.settings);
     updateStravaStatusUI(res.settings);
     document.getElementById("discover-max").value = res.settings.max_prefetch_results;
@@ -4467,6 +4785,8 @@ async function saveSettingsFromForm() {
   } catch (err) {
     toast(`Save failed: ${err.message}`, "err");
     return false;
+  } finally {
+    _setBtnBusy(saveBtn, false);
   }
 }
 document.getElementById("btn-save-settings").addEventListener("click", () => saveSettingsFromForm());
@@ -5055,7 +5375,7 @@ async function openExploreElevationDrawer(feature) {
   try {
     let data;
     if (p.library_id) {
-      data = await api(`/api/trails/${p.library_id}/profile`, { signal: ctrl.signal });
+      data = await fetchTrailProfile(p.library_id);
       const libTrail = state.trails.find((x) => x.id === p.library_id);
       if (libTrail && data.elevation_gain_m == null) data.elevation_gain_m = libTrail.elevation_gain_m;
     } else {
@@ -5123,12 +5443,12 @@ window.focusExploreTrail = (key) => {
     exploreMap.fitBounds(bounds, {
       padding: { top: 130, left: 70, right: 70, bottom: 90 },
       maxZoom: 15.2,
-      duration: motionDuration(600),
+      duration: motionDuration(450),
     });
   } else {
     const mid = _exploreFeatureMidpoint(f.geometry);
     if (mid && mid.length >= 2) {
-      exploreMap.easeTo({ center: [mid[0], mid[1]], zoom: Math.max(exploreMap.getZoom(), 13.8), duration: motionDuration(600) });
+      exploreMap.easeTo({ center: [mid[0], mid[1]], zoom: Math.max(exploreMap.getZoom(), 13.8), duration: motionDuration(450) });
     }
   }
 
@@ -5985,12 +6305,12 @@ function ensureExploreMap() {
         try {
           const expZoom = await exploreMap.getSource("explore-cluster-pts").getClusterExpansionZoom(cid);
           const targetZoom = Math.min(12.2, Math.max(expZoom + 1.0, exploreMap.getZoom() + 2.5));
-          exploreMap.easeTo({ center: coords, zoom: targetZoom, duration: motionDuration(650) });
+          exploreMap.easeTo({ center: coords, zoom: targetZoom, duration: motionDuration(500) });
         } catch {
-          exploreMap.easeTo({ center: coords, zoom: Math.min(12.2, exploreMap.getZoom() + 2.5), duration: motionDuration(650) });
+          exploreMap.easeTo({ center: coords, zoom: Math.min(12.2, exploreMap.getZoom() + 2.5), duration: motionDuration(500) });
         }
       } else {
-        exploreMap.easeTo({ center: coords, zoom: 12.2, duration: motionDuration(650) });
+        exploreMap.easeTo({ center: coords, zoom: 12.2, duration: motionDuration(500) });
       }
     });
 
@@ -6343,7 +6663,7 @@ document.getElementById("explore-hide-saved").addEventListener("change", () => {
       try { exploreMap.stop(); } catch {}
       exploreMap.fitBounds(
         [[west, south], [east, north]],
-        { padding: { top: 145, left: 45, right: 45, bottom: 55 }, maxZoom: 12.6, duration: motionDuration(750) }
+        { padding: { top: 145, left: 45, right: 45, bottom: 55 }, maxZoom: 12.6, duration: motionDuration(500) }
       );
       toast(`Jumped to ${place.name || "location"}`, "ok");
     };
@@ -6484,10 +6804,13 @@ document.getElementById("btn-explore-terrain").addEventListener("click", (e) => 
         if (projBtn) projBtn.textContent = "Flat Map";
         try { exploreMap.setProjection({ type: "mercator" }); } catch {}
       }
+      setTerrainButtonLoading(e.target, true);
       const attachExploreTerrain = () => {
         enable3DTerrainSafely(exploreMap, "explore-terrain-dem", () => exploreIsTerrain, {
           hadGlobe,
           onBeforeMove: () => { exploreSuppressNextAutoScan = true; },
+          onReady: () => setTerrainButtonLoading(
+            document.getElementById("btn-explore-terrain"), false),
         });
       };
       if (hadGlobe) {
@@ -6496,6 +6819,7 @@ document.getElementById("btn-explore-terrain").addEventListener("click", (e) => 
         attachExploreTerrain();
       }
     } else {
+      setTerrainButtonLoading(e.target, false);
       exploreMap.setTerrain(null);
       exploreSuppressNextAutoScan = true;
       exploreMap.easeTo({ pitch: 0, bearing: 0, duration: motionDuration(500) });
@@ -6727,9 +7051,10 @@ document.addEventListener("change", (e) => {
   updateSendModalState();
 });
 
-async function sendTrailsToUsb(trails, targetDir, devName) {
+async function sendTrailsToUsb(trails, targetDir, devName, btn = null) {
   if (!trails.length) return;
   if (trails.length === 1) {
+    if (btn && !_setBtnBusy(btn, true, "Sending…")) return;
     try {
       const out = await api(`/api/trails/${trails[0].id}/send-to-usb`, {
         method: "POST",
@@ -6740,6 +7065,9 @@ async function sendTrailsToUsb(trails, targetDir, devName) {
       closeSendModal();
     } catch (err) {
       toast(err.message, "err");
+    } finally {
+      _setBtnBusy(btn, false);
+      updateSendModalState();
     }
     return;
   }
@@ -6828,7 +7156,7 @@ async function refreshUsbDevices() {
       btn.addEventListener("click", () => {
         const chosen = getSelectedSendTrails();
         if (!chosen.length) return;
-        sendTrailsToUsb(chosen, btn.dataset.target, btn.dataset.devName || "Garmin");
+        sendTrailsToUsb(chosen, btn.dataset.target, btn.dataset.devName || "Garmin", btn);
       });
     });
   } catch (err) {
@@ -6940,72 +7268,101 @@ if (_btnSendOpenDeviceSync) {
   });
 }
 
-document.getElementById("btn-send-garmin-connect").addEventListener("click", async () => {
+const _SEND_ACTION_IDS = [
+  "btn-send-garmin-connect", "btn-send-garmin-explore", "btn-send-apple-phone",
+  "btn-send-export-files", "btn-send-strava-upload", "btn-send-strava-route",
+];
+async function _runSendAction(btnId, label, fn) {
+  const btn = document.getElementById(btnId);
+  if (!_setBtnBusy(btn, true, label)) return;
+  for (const id of _SEND_ACTION_IDS) {
+    const el = document.getElementById(id);
+    if (el && el !== btn) el.disabled = true;
+  }
+  document.querySelectorAll("#usb-devices-list button[data-target]")
+    .forEach((b) => { b.disabled = true; });
+  try {
+    await fn(); // fn runs synchronously to its first await (window.open stays in-gesture)
+  } finally {
+    _setBtnBusy(btn, false);
+    updateSendModalState();
+  }
+}
+
+document.getElementById("btn-send-garmin-connect").addEventListener("click", () => {
   const chosen = getSelectedSendTrails();
   if (!chosen.length) return;
-  window.open("https://connect.garmin.com/modern/courses", "_blank", "noopener");
-  try {
-    const out = await exportSelectedTrails(chosen, { forceGpx: true });
-    toast(
-      out.isZip
-        ? `Exported ${out.count} GPX files from My Trails as a .zip in your Downloads folder and opened Garmin Connect Courses. Unzip it, then click 'Import' there to sync wirelessly.`
-        : "Exported GPX from My Trails to your Downloads folder and opened Garmin Connect Courses. Click 'Import' there and choose the file to sync wirelessly to your watch."
-    );
-    closeSendModal();
-  } catch (err) {
-    toast(err.message, "err");
-  }
-});
-
-document.getElementById("btn-send-garmin-explore").addEventListener("click", async () => {
-  const chosen = getSelectedSendTrails();
-  if (!chosen.length) return;
-  window.open("https://explore.garmin.com/Map", "_blank", "noopener");
-  try {
-    const out = await exportSelectedTrails(chosen, { forceGpx: true });
-    toast(
-      out.isZip
-        ? `Exported ${out.count} GPX files from My Trails as a .zip in your Downloads folder and opened Garmin Explore. Unzip and import them there to sync wirelessly.`
-        : "Exported GPX from My Trails to your Downloads folder and opened Garmin Explore. Import the file there to sync wirelessly to your watch."
-    );
-    closeSendModal();
-  } catch (err) {
-    toast(err.message, "err");
-  }
-});
-
-document.getElementById("btn-send-apple-phone").addEventListener("click", async () => {
-  const chosen = getSelectedSendTrails();
-  if (!chosen.length) return;
-  try {
-    const out = await exportSelectedTrails(chosen, { forceGpx: true });
-    toast(
-      out.isZip
-        ? `Exported ${out.count} GPX files from My Trails as a .zip in your Downloads folder. Share it to your phone (AirDrop, iCloud/Drive, or email) to open in Garmin Connect Mobile, WorkOutDoors, or Gaia GPS.`
-        : "Exported GPX from My Trails to your Downloads folder. Share it to your phone (AirDrop, iCloud/Drive, or email) to open in Garmin Connect Mobile, WorkOutDoors, or Gaia GPS."
-    );
-    closeSendModal();
-  } catch (err) {
-    toast(err.message, "err");
-  }
-});
-
-const _btnSendExportFiles = document.getElementById("btn-send-export-files");
-if (_btnSendExportFiles) {
-  _btnSendExportFiles.addEventListener("click", async () => {
-    const chosen = getSelectedSendTrails();
-    if (!chosen.length) return;
+  _runSendAction("btn-send-garmin-connect", "Exporting…", async () => {
+    window.open("https://connect.garmin.com/modern/courses", "_blank", "noopener");
     try {
-      const out = await exportSelectedTrails(chosen, { forceGpx: false });
+      const out = await exportSelectedTrails(chosen, { forceGpx: true });
       toast(
         out.isZip
-          ? `Exported ${out.count} trail files from My Trails as a .zip in your Downloads folder.`
-          : `Exported "${chosen[0].name}" from My Trails to your Downloads folder.`
+          ? `Exported ${out.count} GPX files from My Trails as a .zip in your Downloads folder and opened Garmin Connect Courses. Unzip it, then click 'Import' there to sync wirelessly.`
+          : "Exported GPX from My Trails to your Downloads folder and opened Garmin Connect Courses. Click 'Import' there and choose the file to sync wirelessly to your watch."
       );
       closeSendModal();
     } catch (err) {
       toast(err.message, "err");
     }
+  });
+});
+
+document.getElementById("btn-send-garmin-explore").addEventListener("click", () => {
+  const chosen = getSelectedSendTrails();
+  if (!chosen.length) return;
+  _runSendAction("btn-send-garmin-explore", "Exporting…", async () => {
+    window.open("https://explore.garmin.com/Map", "_blank", "noopener");
+    try {
+      const out = await exportSelectedTrails(chosen, { forceGpx: true });
+      toast(
+        out.isZip
+          ? `Exported ${out.count} GPX files from My Trails as a .zip in your Downloads folder and opened Garmin Explore. Unzip and import them there to sync wirelessly.`
+          : "Exported GPX from My Trails to your Downloads folder and opened Garmin Explore. Import the file there to sync wirelessly to your watch."
+      );
+      closeSendModal();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+});
+
+document.getElementById("btn-send-apple-phone").addEventListener("click", () => {
+  const chosen = getSelectedSendTrails();
+  if (!chosen.length) return;
+  _runSendAction("btn-send-apple-phone", "Exporting…", async () => {
+    try {
+      const out = await exportSelectedTrails(chosen, { forceGpx: true });
+      toast(
+        out.isZip
+          ? `Exported ${out.count} GPX files from My Trails as a .zip in your Downloads folder. Share it to your phone (AirDrop, iCloud/Drive, or email) to open in Garmin Connect Mobile, WorkOutDoors, or Gaia GPS.`
+          : "Exported GPX from My Trails to your Downloads folder. Share it to your phone (AirDrop, iCloud/Drive, or email) to open in Garmin Connect Mobile, WorkOutDoors, or Gaia GPS."
+      );
+      closeSendModal();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+});
+
+const _btnSendExportFiles = document.getElementById("btn-send-export-files");
+if (_btnSendExportFiles) {
+  _btnSendExportFiles.addEventListener("click", () => {
+    const chosen = getSelectedSendTrails();
+    if (!chosen.length) return;
+    _runSendAction("btn-send-export-files", "Exporting…", async () => {
+      try {
+        const out = await exportSelectedTrails(chosen, { forceGpx: false });
+        toast(
+          out.isZip
+            ? `Exported ${out.count} trail files from My Trails as a .zip in your Downloads folder.`
+            : `Exported "${chosen[0].name}" from My Trails to your Downloads folder.`
+        );
+        closeSendModal();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
   });
 }
 
@@ -7545,7 +7902,7 @@ document.getElementById("btn-ideas-search").addEventListener("click", runIdeasSe
 document.getElementById("ideas-query").addEventListener("keydown", (e) => {
   if (e.key === "Enter") runIdeasSearch();
 });
-document.getElementById("ideas-filter").addEventListener("input", renderIdeasResults);
+document.getElementById("ideas-filter").addEventListener("input", debounce120(renderIdeasResults));
 document.getElementById("ideas-group-by").addEventListener("change", () => {
   ideasExpandedGroups.clear();
   renderIdeasResults();
@@ -9304,9 +9661,41 @@ function fitEditorBounds() {
   }
 }
 
+let _editorOpenSeq = 0;
 window.openGpxEditor = async (trailId) => {
+  // Immediate shell: the modal opens on the click with a loading
+  // overlay; the editable payload (a full GPX re-parse server-side)
+  // fills it in. A sequence token drops stale responses if the user
+  // closes/reopens or opens another trail meanwhile.
+  const seq = ++_editorOpenSeq;
+  const known = (state.trails || []).find((t) => t.id === trailId);
+  editorOriginal = null;
+  editorSegments = [];
+  editorSegmentOrigins = [];
+  editorWaypoints = [];
+  editorDraftSeg = [];
+  editorSelectedVertex = null;
+  editorUndoStack = [];
+  editorRedoStack = [];
+  editorSelectedSegment = -1;
+  editorSegmentTrims = [];
+  _editorCleanSnapshot = null;
+  closeEditorWaypointPopover();
+  document.getElementById("editor-subtitle").textContent =
+    known ? `Loading ${known.name}…` : "Loading trail…";
+  document.getElementById("editor-loading-text").textContent =
+    known ? `Loading ${known.name}…` : "Loading trail…";
+  document.getElementById("editor-loading").classList.remove("hidden");
+  document.getElementById("editor-new-name").value = "";
+  document.getElementById("btn-ed-save").disabled = true;
+  _setAriaBusy(document.querySelector("#editor-modal .modal-card"), true);
+  document.getElementById("editor-modal").classList.remove("hidden");
+  ensureEditorMap();
+  if (editorMap && editorMapLoaded) renderEditorGeometry();
+  setTimeout(() => { if (editorMap) editorMap.resize(); }, 60);
   try {
     const data = await api(`/api/trails/${trailId}/editable`);
+    if (seq !== _editorOpenSeq) return; // superseded / closed meanwhile
     editorOriginal = data;
     editorSegments = data.segments.map((seg) => seg.map((p) => ({ ...p })));
     editorSegmentOrigins = (data.segment_origins && data.segment_origins.length === data.segments.length)
@@ -9335,7 +9724,8 @@ window.openGpxEditor = async (trailId) => {
     validateEditorNewName();
     _editorCleanSnapshot = _editorSnapshot();
 
-    document.getElementById("editor-modal").classList.remove("hidden");
+    document.getElementById("editor-loading").classList.add("hidden");
+    _setAriaBusy(document.querySelector("#editor-modal .modal-card"), false);
     ensureEditorMap();
     setEditorMode("move");
     setEditorView("2d-topo");
@@ -9349,6 +9739,10 @@ window.openGpxEditor = async (trailId) => {
       }
     }, 60);
   } catch (err) {
+    if (seq !== _editorOpenSeq) return;
+    document.getElementById("editor-loading").classList.add("hidden");
+    _setAriaBusy(document.querySelector("#editor-modal .modal-card"), false);
+    document.getElementById("editor-modal").classList.add("hidden");
     toast(`Could not open GPX Editor: ${err.message}`, "err");
   }
 };
@@ -9365,6 +9759,9 @@ function _editorIsDirty() {
   return _editorCleanSnapshot !== null && _editorSnapshot() !== _editorCleanSnapshot;
 }
 function closeEditorModal() {
+  _editorOpenSeq += 1; // a load still in flight must not reopen the modal
+  document.getElementById("editor-loading")?.classList.add("hidden");
+  _setAriaBusy(document.querySelector("#editor-modal .modal-card"), false);
   if (_editorIsDirty() &&
       !confirm("Discard unsaved GPX edits? The original trail file is untouched either way.")) {
     return;
@@ -9831,9 +10228,9 @@ document.getElementById("btn-ed-save").addEventListener("click", async () => {
     }
   }
   const btn = document.getElementById("btn-ed-save");
-  btn.disabled = true;
-  btn.textContent = document.getElementById("ed-enrich-elevation")?.checked
-    ? "Saving & Enriching..." : "Saving...";
+  if (!_setBtnBusy(btn, true,
+    document.getElementById("ed-enrich-elevation")?.checked
+      ? "Saving & Enriching…" : "Saving…")) return;
   try {
     const res = await api(`/api/trails/${editorOriginal.trail_id}/save-edit`, {
       method: "POST",
@@ -9866,8 +10263,7 @@ document.getElementById("btn-ed-save").addEventListener("click", async () => {
   } catch (err) {
     toast(`Save failed: ${err.message}`, "err");
   } finally {
-    btn.disabled = false;
-    btn.textContent = "💾 Save as New GPX";
+    _setBtnBusy(btn, false);
     validateEditorNewName();
   }
 });
@@ -10048,7 +10444,7 @@ async function runDeviceScan() {
 
 const _devFilterInput = document.getElementById("device-filter-input");
 if (_devFilterInput) {
-  _devFilterInput.addEventListener("input", () => renderDeviceTrailsList());
+  _devFilterInput.addEventListener("input", debounce120(() => renderDeviceTrailsList()));
 }
 const _devSortBy = document.getElementById("device-sort-by");
 if (_devSortBy) {
@@ -10757,7 +11153,7 @@ if (_stravaModal) {
 const _btnRefreshStrava = document.getElementById("btn-refresh-strava");
 if (_btnRefreshStrava) _btnRefreshStrava.addEventListener("click", loadStravaItems);
 const _stravaFilterIn = document.getElementById("strava-filter-input");
-if (_stravaFilterIn) _stravaFilterIn.addEventListener("input", renderStravaList);
+if (_stravaFilterIn) _stravaFilterIn.addEventListener("input", debounce120(renderStravaList));
 const _stravaSortSel = document.getElementById("strava-sort-by");
 if (_stravaSortSel) _stravaSortSel.addEventListener("change", renderStravaList);
 const _btnStravaSelAll = document.getElementById("btn-strava-select-all");
@@ -10829,13 +11225,15 @@ if (_btnSendStravaUpload) {
     if (!chosen.length) return;
     if (chosen.length === 1) {
       const t = chosen[0];
-      try {
-        const res = await api(`/api/trails/${t.id}/send-to-strava`, { method: "POST" });
-        toast(`Uploaded "${t.name}" to Strava (${res.status || "processing"})`);
-        closeSendModal();
-      } catch (err) {
-        toast(err.message, "err");
-      }
+      await _runSendAction("btn-send-strava-upload", "Uploading…", async () => {
+        try {
+          const res = await api(`/api/trails/${t.id}/send-to-strava`, { method: "POST" });
+          toast(`Uploaded "${t.name}" to Strava (${res.status || "processing"})`);
+          closeSendModal();
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      });
       return;
     }
 
@@ -10896,21 +11294,23 @@ if (_btnSendStravaUpload) {
 }
 const _btnSendStravaRoute = document.getElementById("btn-send-strava-route");
 if (_btnSendStravaRoute) {
-  _btnSendStravaRoute.addEventListener("click", async () => {
+  _btnSendStravaRoute.addEventListener("click", () => {
     const chosen = getSelectedSendTrails();
     if (!chosen.length) return;
-    window.open("https://www.strava.com/routes/new", "_blank", "noopener");
-    try {
-      const out = await exportSelectedTrails(chosen, { forceGpx: true });
-      toast(
-        out.isZip
-          ? `Exported ${out.count} GPX files from My Trails as a .zip in your Downloads folder and opened Strava Route Builder. Unzip and import them there.`
-          : "Exported GPX from My Trails to your Downloads folder and opened Strava Route Builder. Upload the file there to create a route."
-      );
-      closeSendModal();
-    } catch (err) {
-      toast(err.message, "err");
-    }
+    _runSendAction("btn-send-strava-route", "Exporting…", async () => {
+      window.open("https://www.strava.com/routes/new", "_blank", "noopener");
+      try {
+        const out = await exportSelectedTrails(chosen, { forceGpx: true });
+        toast(
+          out.isZip
+            ? `Exported ${out.count} GPX files from My Trails as a .zip in your Downloads folder and opened Strava Route Builder. Unzip and import them there.`
+            : "Exported GPX from My Trails to your Downloads folder and opened Strava Route Builder. Upload the file there to create a route."
+        );
+        closeSendModal();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
   });
 }
 
@@ -11136,7 +11536,7 @@ if (_btnCheckHealth) _btnCheckHealth.addEventListener("click", _triggerHealthSca
 // Gentle background polling (starts 8s after load, every 30s)
 setTimeout(() => {
   pollGpxHealth();
-  setInterval(pollGpxHealth, 30000);
+  setInterval(() => { if (!document.hidden) pollGpxHealth(); }, 30000);
 }, 8000);
 
 /* ==================== DELETE TRAIL MODAL ==================== */
@@ -11425,13 +11825,147 @@ function _snapshotIncludeGps() {
 
 /* ==================== MAP SNAPSHOT ==================== */
 const snapshotState = {
-  rawMapDataUrl: null,
+  rawCanvas: null, // 2D copy of the WebGL canvas; no base64 dataURL retained
   rawWidth: 0,
   rawHeight: 0,
   meta: null,
   elevSvgDataUrl: null,
+  elevImg: null,
   compositeCanvas: null,
+  compositeKey: null, // "footer" | "plain" for the current capture
+  previewUrl: null, // objectURL currently shown in the preview <img>
+  previewKey: null, // compositeKey the preview encodes, null = raw capture
+  taggedCache: new Map(), // `${compositeKey}|${fmt}|gps|nogps` -> Promise<Blob>
+  thumbCache: new Map(), // compositeKey -> Promise<Blob|null>
+  renderSeq: 0,
+  opening: false,
 };
+const SNAPSHOT_THUMB_MAX_PX = 400;
+
+function _snapshotFormat() {
+  return document.getElementById("snapshot-format")?.value || "png";
+}
+
+function _setSnapshotActionsEnabled(enabled) {
+  for (const id of [
+    "btn-snapshot-copy", "btn-snapshot-download", "btn-snapshot-share",
+    "btn-snapshot-print", "btn-snapshot-gallery-save",
+  ]) {
+    const btn = document.getElementById(id);
+    if (btn && !btn.dataset.busy) btn.disabled = !enabled;
+  }
+}
+
+function _showSnapshotLoading(text) {
+  const el = document.getElementById("snapshot-loading");
+  document.getElementById("snapshot-loading-text").textContent = text;
+  el.classList.remove("hidden");
+  _setAriaBusy(document.getElementById("snapshot-preview-wrap"), true);
+}
+
+function _hideSnapshotLoading() {
+  document.getElementById("snapshot-loading").classList.add("hidden");
+  _setAriaBusy(document.getElementById("snapshot-preview-wrap"), false);
+}
+
+function _setSnapshotPreview(blob, previewKey) {
+  if (!blob) return;
+  if (snapshotState.previewUrl) URL.revokeObjectURL(snapshotState.previewUrl);
+  snapshotState.previewUrl = URL.createObjectURL(blob);
+  snapshotState.previewKey = previewKey;
+  document.getElementById("snapshot-preview-img").src = snapshotState.previewUrl;
+}
+
+function _resetSnapshotCapture() {
+  snapshotState.renderSeq += 1; // invalidate any in-flight capture/render
+  if (snapshotState.previewUrl) URL.revokeObjectURL(snapshotState.previewUrl);
+  snapshotState.previewUrl = null;
+  snapshotState.previewKey = null;
+  snapshotState.rawCanvas = null;
+  snapshotState.compositeCanvas = null;
+  snapshotState.compositeKey = null;
+  snapshotState.meta = null;
+  snapshotState.elevSvgDataUrl = null;
+  snapshotState.elevImg = null;
+  snapshotState.taggedCache.clear();
+  snapshotState.thumbCache.clear();
+  document.getElementById("snapshot-preview-img").removeAttribute("src");
+}
+
+/* Tagged (EXIF/PNG-text) blob per format + GPS toggle + footer state,
+   encoded once and reused by Download/Share/Save-to-Gallery. Toggling
+   format or GPS back and forth never re-encodes an unchanged combo. */
+function _taggedSnapshotBlob(fmt, includeGps) {
+  const key = `${snapshotState.compositeKey}|${fmt}|${includeGps ? "gps" : "nogps"}`;
+  let pending = snapshotState.taggedCache.get(key);
+  if (!pending) {
+    pending = _snapshotBlobWithMetadata(
+      snapshotState.compositeCanvas, fmt, snapshotState.meta, includeGps
+    ).then((blob) => {
+      if (!blob) throw new Error("Image encoding failed");
+      return blob;
+    }).catch((err) => {
+      snapshotState.taggedCache.delete(key);
+      throw err;
+    });
+    snapshotState.taggedCache.set(key, pending);
+  }
+  return pending;
+}
+
+function _copySnapshotBlob() {
+  const key = `${snapshotState.compositeKey}|copy-png`;
+  let pending = snapshotState.taggedCache.get(key);
+  if (!pending) {
+    pending = _canvasToBlob(snapshotState.compositeCanvas, "image/png")
+      .then((blob) => {
+        if (!blob) throw new Error("Image encoding failed");
+        return blob;
+      }).catch((err) => {
+        snapshotState.taggedCache.delete(key);
+        throw err;
+      });
+    snapshotState.taggedCache.set(key, pending);
+  }
+  return pending;
+}
+
+/* Encode the currently-selected tagged combo in the background so
+   Download/Share/Save are instant (and Share keeps its user gesture). */
+function _preencodeSnapshotBlob() {
+  if (!snapshotState.compositeCanvas) return;
+  _taggedSnapshotBlob(_snapshotFormat(), _snapshotIncludeGps()).catch(() => {});
+}
+
+/* 400px JPEG thumbnail from any drawable source (composite canvas at
+   save time, or a loaded gallery <img> when backfilling a legacy
+   item). Returns null if encoding is unavailable/tainted. */
+async function _makeThumbBlob(source, srcWidth, srcHeight) {
+  if (!source || !srcWidth || !srcHeight) return null;
+  const scale = Math.min(1, SNAPSHOT_THUMB_MAX_PX / srcWidth);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(srcWidth * scale));
+  canvas.height = Math.max(1, Math.round(srcHeight * scale));
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#0f1419"; // JPEG has no alpha
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+  return _canvasToBlob(canvas, "image/jpeg", 0.8);
+}
+
+function _snapshotThumbBlob() {
+  const key = snapshotState.compositeKey;
+  let pending = snapshotState.thumbCache.get(key);
+  if (!pending) {
+    pending = _makeThumbBlob(
+      snapshotState.compositeCanvas,
+      snapshotState.compositeCanvas?.width,
+      snapshotState.compositeCanvas?.height
+    ).catch(() => null);
+    snapshotState.thumbCache.set(key, pending);
+  }
+  return pending;
+}
 
 function _getActiveBasemapLabel(switcherId) {
   const active = document.querySelector(`#${switcherId} .map-btn.active`);
@@ -11550,123 +12084,175 @@ function _captureElevSvgDataUrl() {
 }
 
 async function _renderSnapshotComposite() {
-  if (!snapshotState.rawMapDataUrl) return;
+  if (!snapshotState.rawCanvas) return;
+  const seq = ++snapshotState.renderSeq;
   const includeFooter = document.getElementById("snapshot-include-footer").checked;
-  const fmt = document.getElementById("snapshot-format").value || "png";
+  const key = includeFooter ? "footer" : "plain";
   const meta = snapshotState.meta;
+  _setSnapshotActionsEnabled(false);
+  _showSnapshotLoading("Preparing snapshot…");
+  try {
+    if (snapshotState.compositeKey !== key || !snapshotState.compositeCanvas) {
+      const w = snapshotState.rawCanvas.width;
+      const h = snapshotState.rawCanvas.height;
+      const scale = Math.max(1, Math.min(2, w / 1200));
 
-  const mapImg = await _loadImage(snapshotState.rawMapDataUrl);
-  const w = mapImg.width;
-  const h = mapImg.height;
-  const scale = Math.max(1, Math.min(2, w / 1200));
+      let elevImg = null;
+      if (includeFooter && snapshotState.elevSvgDataUrl) {
+        if (!snapshotState.elevImg) {
+          try {
+            snapshotState.elevImg = await _loadImage(snapshotState.elevSvgDataUrl);
+          } catch { snapshotState.elevImg = null; }
+        }
+        elevImg = snapshotState.elevImg;
+      }
+      if (seq !== snapshotState.renderSeq) return;
 
-  let elevImg = null;
-  if (includeFooter && snapshotState.elevSvgDataUrl) {
-    try {
-      elevImg = await _loadImage(snapshotState.elevSvgDataUrl);
-    } catch {}
-  }
+      const footerH = includeFooter ? Math.round((elevImg ? 156 : 74) * scale) : 0;
+      const out = document.createElement("canvas");
+      out.width = w;
+      out.height = h + footerH;
+      const ctx = out.getContext("2d");
 
-  const footerH = includeFooter ? Math.round((elevImg ? 156 : 74) * scale) : 0;
-  const out = document.createElement("canvas");
-  out.width = w;
-  out.height = h + footerH;
-  const ctx = out.getContext("2d");
+      ctx.fillStyle = "#0f1419";
+      ctx.fillRect(0, 0, out.width, out.height);
+      ctx.drawImage(snapshotState.rawCanvas, 0, 0, w, h);
 
-  ctx.fillStyle = "#0f1419";
-  ctx.fillRect(0, 0, out.width, out.height);
-  ctx.drawImage(mapImg, 0, 0, w, h);
+      if (includeFooter && meta) {
+        const padX = Math.round(20 * scale);
+        const topY = h;
+        ctx.fillStyle = "#121820";
+        ctx.fillRect(0, topY, w, footerH);
+        ctx.fillStyle = "#2a3642";
+        ctx.fillRect(0, topY, w, Math.max(1, Math.round(scale)));
 
-  if (includeFooter && meta) {
-    const padX = Math.round(20 * scale);
-    const topY = h;
-    ctx.fillStyle = "#121820";
-    ctx.fillRect(0, topY, w, footerH);
-    ctx.fillStyle = "#2a3642";
-    ctx.fillRect(0, topY, w, Math.max(1, Math.round(scale)));
+        // Left: Title & stats
+        ctx.fillStyle = "#f1f5f9";
+        ctx.font = `700 ${Math.round(18 * scale)}px system-ui, -apple-system, Segoe UI, sans-serif`;
+        ctx.fillText(meta.title, padX, topY + Math.round(28 * scale));
 
-    // Left: Title & stats
-    ctx.fillStyle = "#f1f5f9";
-    ctx.font = `700 ${Math.round(18 * scale)}px system-ui, -apple-system, Segoe UI, sans-serif`;
-    ctx.fillText(meta.title, padX, topY + Math.round(28 * scale));
+        const subText = [meta.locationLine, meta.statsLine].filter(Boolean).join("   |   ");
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = `500 ${Math.round(12.5 * scale)}px system-ui, -apple-system, Segoe UI, sans-serif`;
+        ctx.fillText(subText, padX, topY + Math.round(50 * scale));
 
-    const subText = [meta.locationLine, meta.statsLine].filter(Boolean).join("   |   ");
-    ctx.fillStyle = "#94a3b8";
-    ctx.font = `500 ${Math.round(12.5 * scale)}px system-ui, -apple-system, Segoe UI, sans-serif`;
-    ctx.fillText(subText, padX, topY + Math.round(50 * scale));
+        // Right: Active overlays & date
+        ctx.textAlign = "right";
+        ctx.fillStyle = "#cbd5e1";
+        ctx.font = `600 ${Math.round(12 * scale)}px system-ui, -apple-system, Segoe UI, sans-serif`;
+        ctx.fillText(meta.overlaysText, w - padX, topY + Math.round(26 * scale));
 
-    // Right: Active overlays & date
-    ctx.textAlign = "right";
-    ctx.fillStyle = "#cbd5e1";
-    ctx.font = `600 ${Math.round(12 * scale)}px system-ui, -apple-system, Segoe UI, sans-serif`;
-    ctx.fillText(meta.overlaysText, w - padX, topY + Math.round(26 * scale));
+        const rightSub = [meta.satNote, meta.dateStr, "FindTrails"].filter(Boolean).join("  •  ");
+        ctx.fillStyle = "#64748b";
+        ctx.font = `500 ${Math.round(11 * scale)}px system-ui, -apple-system, Segoe UI, sans-serif`;
+        ctx.fillText(rightSub, w - padX, topY + Math.round(46 * scale));
+        ctx.textAlign = "left";
 
-    const rightSub = [meta.satNote, meta.dateStr, "FindTrails"].filter(Boolean).join("  •  ");
-    ctx.fillStyle = "#64748b";
-    ctx.font = `500 ${Math.round(11 * scale)}px system-ui, -apple-system, Segoe UI, sans-serif`;
-    ctx.fillText(rightSub, w - padX, topY + Math.round(46 * scale));
-    ctx.textAlign = "left";
-
-    // Optional elevation chart strip
-    if (elevImg) {
-      const chartY = topY + Math.round(62 * scale);
-      const chartH = Math.round(82 * scale);
-      const chartW = w - padX * 2;
-      ctx.fillStyle = "#0b1016";
-      ctx.fillRect(padX, chartY, chartW, chartH);
-      ctx.drawImage(elevImg, padX, chartY, chartW, chartH);
+        // Optional elevation chart strip
+        if (elevImg) {
+          const chartY = topY + Math.round(62 * scale);
+          const chartH = Math.round(82 * scale);
+          const chartW = w - padX * 2;
+          ctx.fillStyle = "#0b1016";
+          ctx.fillRect(padX, chartY, chartW, chartH);
+          ctx.drawImage(elevImg, padX, chartY, chartW, chartH);
+        }
+      }
+      snapshotState.compositeCanvas = out;
+      snapshotState.compositeKey = key;
     }
-  }
 
-  snapshotState.compositeCanvas = out;
-  const mime = fmt === "jpeg" ? "image/jpeg" : "image/png";
-  const previewUrl = out.toDataURL(mime, 0.92);
-  document.getElementById("snapshot-preview-img").src = previewUrl;
+    // Preview is a JPEG objectURL, re-encoded only when the composite
+    // itself changes — format/GPS toggles never touch it.
+    if (snapshotState.previewKey !== key || !snapshotState.previewUrl) {
+      const previewBlob = await _canvasToBlob(snapshotState.compositeCanvas, "image/jpeg", 0.9);
+      if (seq !== snapshotState.renderSeq) return;
+      _setSnapshotPreview(previewBlob, key);
+    }
+    _hideSnapshotLoading();
+    _setSnapshotActionsEnabled(true);
+    _preencodeSnapshotBlob();
+  } catch (err) {
+    if (seq !== snapshotState.renderSeq) return;
+    _showSnapshotLoading(`Could not prepare snapshot: ${err.message}`);
+    toast(`Could not prepare snapshot: ${err.message}`, "err");
+  }
 }
 
 async function openMapSnapshot(mode) {
+  if (snapshotState.opening) return;
   const isExplore = mode === "explore";
   const targetMap = isExplore ? exploreMap : state.map;
   if (!targetMap) {
     toast("Map is still loading — try again in a second.", "warn");
     return;
   }
+  snapshotState.opening = true;
+  const triggerBtn = document.getElementById(
+    isExplore ? "btn-explore-snapshot" : "btn-map-snapshot");
+  _setBtnBusy(triggerBtn, true, "Capturing…");
+  _resetSnapshotCapture();
+  const seq = snapshotState.renderSeq;
+
+  // Immediate shell: modal + loading state on the click, before the
+  // WebGL capture (render callback) and composite encode.
+  document.getElementById("snapshot-subtitle").textContent = "Capturing map…";
+  _setSnapshotActionsEnabled(false);
+  const shareBtn = document.getElementById("btn-snapshot-share");
+  shareBtn.classList.toggle(
+    "hidden", !(navigator.canShare && typeof File !== "undefined"));
+  document.getElementById("snapshot-modal").classList.remove("hidden");
+  _showSnapshotLoading("Capturing map…");
 
   try {
-    // Capture synchronously inside the WebGL render callback (works with preserveDrawingBuffer: false!)
+    // Copy the WebGL canvas into a 2D canvas synchronously inside the
+    // render callback (works with preserveDrawingBuffer: false). The
+    // raw capture stays a canvas bitmap — no base64 dataURL is kept.
     const canvas = targetMap.getCanvas();
-    const rawDataUrl = await new Promise((resolve) => {
+    const rawCanvas = await new Promise((resolve) => {
       let done = false;
       const finish = () => {
         if (done) return;
         done = true;
-        resolve(canvas.toDataURL("image/png"));
+        const copy = document.createElement("canvas");
+        copy.width = canvas.width;
+        copy.height = canvas.height;
+        copy.getContext("2d").drawImage(canvas, 0, 0);
+        resolve(copy);
       };
       targetMap.once("render", finish);
       targetMap.triggerRepaint();
       setTimeout(finish, 400);
     });
+    if (seq !== snapshotState.renderSeq) return; // closed meanwhile
 
-    snapshotState.rawMapDataUrl = rawDataUrl;
-    snapshotState.rawWidth = canvas.width;
-    snapshotState.rawHeight = canvas.height;
+    snapshotState.rawCanvas = rawCanvas;
+    snapshotState.rawWidth = rawCanvas.width;
+    snapshotState.rawHeight = rawCanvas.height;
     snapshotState.meta = _collectSnapshotMeta(mode);
     snapshotState.elevSvgDataUrl = isExplore ? null : _captureElevSvgDataUrl();
-
     document.getElementById("snapshot-subtitle").textContent =
       `${snapshotState.meta.title} — ${snapshotState.meta.overlaysText}`;
 
+    // Raw capture shows first; the footer composite swaps in async.
+    const rawBlob = await _canvasToBlob(rawCanvas, "image/jpeg", 0.85);
+    if (seq !== snapshotState.renderSeq) return;
+    _setSnapshotPreview(rawBlob, null);
     await _renderSnapshotComposite();
-
-    // Show Web Share button only if browser supports sharing image files
-    const shareBtn = document.getElementById("btn-snapshot-share");
-    const canShareFiles = !!(navigator.canShare && typeof File !== "undefined");
-    shareBtn.classList.toggle("hidden", !canShareFiles);
-
-    document.getElementById("snapshot-modal").classList.remove("hidden");
   } catch (err) {
+    if (seq !== snapshotState.renderSeq) return;
+    _showSnapshotLoading(`Could not capture map snapshot: ${err.message}`);
     toast(`Could not capture map snapshot: ${err.message}`, "err");
+  } finally {
+    snapshotState.opening = false;
+    _setBtnBusy(triggerBtn, false);
   }
+}
+
+function _closeSnapshotModal() {
+  _resetSnapshotCapture();
+  _hideSnapshotLoading();
+  document.getElementById("snapshot-modal").classList.add("hidden");
 }
 
 function _canvasToBlob(canvas, mime, quality = 0.92) {
@@ -11681,56 +12267,65 @@ document.getElementById("btn-explore-from-map").addEventListener("click", () => 
   window.jumpToExploreAt(c.lat, c.lng, z);
 });
 document.getElementById("btn-explore-snapshot").addEventListener("click", () => openMapSnapshot("explore"));
-document.getElementById("btn-close-snapshot").addEventListener("click", () => {
-  document.getElementById("snapshot-modal").classList.add("hidden");
-});
+document.getElementById("btn-close-snapshot").addEventListener("click", _closeSnapshotModal);
 document.getElementById("snapshot-modal").addEventListener("click", (e) => {
-  if (e.target.id === "snapshot-modal") document.getElementById("snapshot-modal").classList.add("hidden");
+  if (e.target.id === "snapshot-modal") _closeSnapshotModal();
 });
 document.getElementById("snapshot-include-footer").addEventListener("change", _renderSnapshotComposite);
-document.getElementById("snapshot-format").addEventListener("change", _renderSnapshotComposite);
+// Format/GPS changes only affect the tagged encode, which is cached
+// per combo — no composite rebuild, no preview re-encode.
+document.getElementById("snapshot-format").addEventListener("change", _preencodeSnapshotBlob);
 
 document.getElementById("btn-snapshot-copy").addEventListener("click", async () => {
   if (!snapshotState.compositeCanvas) return;
   const btn = document.getElementById("btn-snapshot-copy");
+  if (!_setBtnBusy(btn, true, "Copying…")) return;
   try {
-    const blob = await _canvasToBlob(snapshotState.compositeCanvas, "image/png");
+    const blob = await _copySnapshotBlob();
     await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-    const orig = btn.textContent;
-    btn.textContent = "✓ Copied!";
     toast("Snapshot copied to clipboard — paste into email, chat, or docs!", "ok");
-    setTimeout(() => { btn.textContent = orig; }, 1800);
+    _setBtnBusy(btn, false);
+    btn.textContent = "✓ Copied!";
+    setTimeout(() => { btn.textContent = "📋 Copy Image"; }, 1800);
   } catch (err) {
+    _setBtnBusy(btn, false);
     toast(`Clipboard copy blocked by browser (${err.message}). Use Download instead.`, "warn");
   }
 });
 
 document.getElementById("btn-snapshot-download").addEventListener("click", async () => {
   if (!snapshotState.compositeCanvas) return;
-  const fmt = document.getElementById("snapshot-format").value || "png";
-  const mime = fmt === "jpeg" ? "image/jpeg" : "image/png";
-  const ext = fmt === "jpeg" ? "jpg" : "png";
-  const blob = await _snapshotBlobWithMetadata(
-    snapshotState.compositeCanvas, fmt, snapshotState.meta, _snapshotIncludeGps());
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${snapshotState.meta?.fileBase || "findtrails-map"}-snapshot.${ext}`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  toast(`Saved ${a.download}`, "ok");
+  const btn = document.getElementById("btn-snapshot-download");
+  if (!_setBtnBusy(btn, true, "Downloading…")) return;
+  try {
+    const fmt = _snapshotFormat();
+    const ext = fmt === "jpeg" ? "jpg" : "png";
+    const blob = await _taggedSnapshotBlob(fmt, _snapshotIncludeGps());
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${snapshotState.meta?.fileBase || "findtrails-map"}-snapshot.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`Saved ${a.download}`, "ok");
+  } catch (err) {
+    toast(`Download failed: ${err.message}`, "err");
+  } finally {
+    _setBtnBusy(btn, false);
+  }
 });
 
 document.getElementById("btn-snapshot-share").addEventListener("click", async () => {
   if (!snapshotState.compositeCanvas) return;
+  const btn = document.getElementById("btn-snapshot-share");
+  if (!_setBtnBusy(btn, true, "Sharing…")) return;
   try {
-    const fmt = document.getElementById("snapshot-format").value || "png";
+    const fmt = _snapshotFormat();
     const mime = fmt === "jpeg" ? "image/jpeg" : "image/png";
     const ext = fmt === "jpeg" ? "jpg" : "png";
-    const blob = await _snapshotBlobWithMetadata(
-      snapshotState.compositeCanvas, fmt, snapshotState.meta, _snapshotIncludeGps());
+    const blob = await _taggedSnapshotBlob(fmt, _snapshotIncludeGps());
     const filename = `${snapshotState.meta?.fileBase || "findtrails-map"}-snapshot.${ext}`;
     const file = new File([blob], filename, { type: mime });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -11744,20 +12339,29 @@ document.getElementById("btn-snapshot-share").addEventListener("click", async ()
     }
   } catch (err) {
     if (err.name !== "AbortError") toast(`Share failed: ${err.message}`, "warn");
+  } finally {
+    _setBtnBusy(btn, false);
   }
 });
 
-document.getElementById("btn-snapshot-print").addEventListener("click", () => {
+document.getElementById("btn-snapshot-print").addEventListener("click", async () => {
   if (!snapshotState.compositeCanvas) return;
-  const dataUrl = snapshotState.compositeCanvas.toDataURL("image/png");
-  const m = snapshotState.meta || {};
-  const gmapsUrl = `https://www.google.com/maps/search/?api=1&query=${m.coordLat?.toFixed(5) || 0},${m.coordLon?.toFixed(5) || 0}`;
+  const btn = document.getElementById("btn-snapshot-print");
+  // Open the print window synchronously so popup blockers allow it,
+  // then fill it once the (cached) PNG blob is ready.
   const win = window.open("", "_blank");
   if (!win) {
     toast("Pop-up blocked — allow pop-ups to print or save PDF.", "warn");
     return;
   }
-  win.document.write(`<!DOCTYPE html>
+  if (!_setBtnBusy(btn, true, "Preparing…")) { win.close(); return; }
+  try {
+    const blob = await _copySnapshotBlob();
+    const url = URL.createObjectURL(blob);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    const m = snapshotState.meta || {};
+    const gmapsUrl = `https://www.google.com/maps/search/?api=1&query=${m.coordLat?.toFixed(5) || 0},${m.coordLon?.toFixed(5) || 0}`;
+    win.document.write(`<!DOCTYPE html>
 <html><head><title>${escapeHtml(m.title || "FindTrails Map")}</title>
 <style>
   body { font-family: system-ui, -apple-system, Segoe UI, sans-serif; margin: 18px; color: #111827; }
@@ -11769,18 +12373,28 @@ document.getElementById("btn-snapshot-print").addEventListener("click", () => {
 </style></head><body>
   <h1>${escapeHtml(m.title || "FindTrails Map Snapshot")}</h1>
   <div class="meta">${escapeHtml([m.locationLine, m.statsLine, m.overlaysText].filter(Boolean).join("  •  "))}</div>
-  <img src="${dataUrl}" />
+  <img src="${url}" />
   <div class="foot">
     <span>Coordinates: ${m.coordLat?.toFixed(5) || ""}, ${m.coordLon?.toFixed(5) || ""} • Directions: ${gmapsUrl}</span>
     <span>Generated by FindTrails on ${escapeHtml(m.dateStr || "")} — Verify conditions &amp; carry backup navigation.</span>
   </div>
   <script>window.onload = () => { setTimeout(() => window.print(), 250); };<\/script>
 </body></html>`);
-  win.document.close();
+    win.document.close();
+  } catch (err) {
+    win.close();
+    toast(`Print failed: ${err.message}`, "err");
+  } finally {
+    _setBtnBusy(btn, false);
+  }
 });
 
 /* ==================== SNAPSHOT GALLERY ==================== */
-const galleryState = { items: [], total: 0, totalBytes: 0, offset: 0, current: null };
+const galleryState = {
+  items: [], total: 0, totalBytes: 0, offset: 0, current: null,
+  loading: false, loadSeq: 0,
+  backfillAttempted: new Set(), backfillQueue: [], backfillActive: 0,
+};
 const GALLERY_PAGE = 60;
 
 function _fmtBytes(n) {
@@ -11793,35 +12407,95 @@ function _fmtBytes(n) {
 async function saveSnapshotToGallery() {
   if (!snapshotState.compositeCanvas) return;
   const btn = document.getElementById("btn-snapshot-gallery-save");
-  const fmt = document.getElementById("snapshot-format").value || "png";
+  if (!_setBtnBusy(btn, true, "Saving…")) return;
+  const fmt = _snapshotFormat();
   const meta = { ...snapshotState.meta, includeGps: _snapshotIncludeGps() };
-  btn.disabled = true;
   try {
-    const blob = await _snapshotBlobWithMetadata(
-      snapshotState.compositeCanvas, fmt, meta, meta.includeGps);
+    // Tagged blob is cached per format/GPS/footer; the 400px JPEG
+    // thumb rides along so the grid never downloads the original.
+    const [blob, thumb] = await Promise.all([
+      _taggedSnapshotBlob(fmt, meta.includeGps),
+      _snapshotThumbBlob(),
+    ]);
     const form = new FormData();
     form.append("file", blob, `snapshot.${fmt === "jpeg" ? "jpg" : "png"}`);
+    if (thumb) form.append("thumb", thumb, "thumb.jpg");
     form.append("meta", JSON.stringify(meta));
     await api("/api/snapshots", { method: "POST", body: form });
     toast("Saved to snapshot gallery 🖼", "ok");
   } catch (err) {
     toast(`Could not save to gallery: ${err.message}`, "err");
   } finally {
-    btn.disabled = false;
+    _setBtnBusy(btn, false);
   }
 }
 
 function _galleryCardHtml(item) {
   const title = escapeHtml(item.title || "Map Snapshot");
   const when = escapeHtml(item.dateStr || (item.createdAt || "").slice(0, 10));
+  // Grid always uses the thumb endpoint. ?v=1 versions the URL once a
+  // real thumb exists, so an immutable-cached legacy fallback (the
+  // original served at the unversioned URL) is never mistaken for it.
+  const thumbSrc = `/api/snapshots/${escapeHtml(item.id)}/thumb${item.hasThumb ? "?v=1" : ""}`;
+  const legacy = item.hasThumb ? "" : ` data-legacy-thumb="${escapeHtml(item.id)}"`;
   return `<button type="button" class="gallery-card" data-gallery-id="${escapeHtml(item.id)}" aria-label="View snapshot: ${title}">
-    <img class="gallery-thumb" loading="lazy" alt="" src="/api/snapshots/${escapeHtml(item.id)}/image" />
+    <img class="gallery-thumb" loading="lazy" decoding="async" alt="" src="${thumbSrc}"${legacy} />
     <span class="gallery-card-title">${title}</span>
     <span class="gallery-card-meta muted small">${when}${item.locationLine ? ` • ${escapeHtml(item.locationLine)}` : ""}</span>
   </button>`;
 }
 
+/* Legacy backfill: a pre-thumbnail snapshot's grid img is the original
+   (thumb endpoint fallback). Once it has loaded for viewing, generate
+   the 400px thumb from that already-decoded img and upload it, so the
+   next grid view is thumb-sized. Same-origin, so the canvas is clean;
+   any failure (taint, encode, upload) leaves the fallback in place
+   and is not retried this session. Concurrency-capped. */
+function _queueThumbBackfill(item, img) {
+  if (item.hasThumb || galleryState.backfillAttempted.has(item.id)) return;
+  galleryState.backfillAttempted.add(item.id);
+  galleryState.backfillQueue.push({ item, img });
+  _pumpThumbBackfill();
+}
+
+function _pumpThumbBackfill() {
+  while (galleryState.backfillActive < 3 && galleryState.backfillQueue.length) {
+    const { item, img } = galleryState.backfillQueue.shift();
+    galleryState.backfillActive += 1;
+    _backfillThumb(item, img).finally(() => {
+      galleryState.backfillActive -= 1;
+      _pumpThumbBackfill();
+    });
+  }
+}
+
+async function _backfillThumb(item, img) {
+  try {
+    if (!img.naturalWidth || !img.naturalHeight) return;
+    const thumb = await _makeThumbBlob(img, img.naturalWidth, img.naturalHeight);
+    if (!thumb) return;
+    const form = new FormData();
+    form.append("file", thumb, "thumb.jpg");
+    const data = await api(`/api/snapshots/${item.id}/thumb`, { method: "POST", body: form });
+    item.hasThumb = true;
+    item.thumbSize = data.snapshot?.thumbSize || thumb.size;
+    if (img.isConnected) img.src = `/api/snapshots/${item.id}/thumb?v=1`;
+  } catch { /* fallback original stays; no retry loop */ }
+}
+
+function _wireLegacyThumbBackfill() {
+  document.querySelectorAll("#gallery-grid img[data-legacy-thumb]").forEach((img) => {
+    const item = galleryState.items.find((i) => i.id === img.dataset.legacyThumb);
+    if (!item || item.hasThumb) return;
+    if (img.complete && img.naturalWidth) _queueThumbBackfill(item, img);
+    else img.addEventListener("load", () => _queueThumbBackfill(item, img), { once: true });
+  });
+}
+
 async function loadGalleryPage(reset) {
+  if (galleryState.loading && !reset) return; // Load-more double-click
+  const seq = ++galleryState.loadSeq;
+  galleryState.loading = true;
   if (reset) {
     galleryState.items = [];
     galleryState.offset = 0;
@@ -11829,8 +12503,20 @@ async function loadGalleryPage(reset) {
   const grid = document.getElementById("gallery-grid");
   const empty = document.getElementById("gallery-empty");
   const moreBtn = document.getElementById("btn-gallery-more");
+  _setAriaBusy(grid, true);
+  if (reset) {
+    // Skeleton grid on the click, not a blank modal.
+    _setBtnBusy(moreBtn, false);
+    empty.classList.add("hidden");
+    grid.classList.remove("hidden");
+    grid.innerHTML = _loadingShellHtml("Loading snapshots…", "skeleton-gallery-card", 6);
+    document.getElementById("gallery-subtitle").textContent = "Loading snapshots…";
+  } else {
+    _setBtnBusy(moreBtn, true, "Loading…");
+  }
   try {
     const data = await api(`/api/snapshots?limit=${GALLERY_PAGE}&offset=${galleryState.offset}`);
+    if (seq !== galleryState.loadSeq) return;
     galleryState.items = galleryState.items.concat(data.items || []);
     galleryState.total = data.total || 0;
     galleryState.totalBytes = data.totalBytes || 0;
@@ -11843,9 +12529,23 @@ async function loadGalleryPage(reset) {
       galleryState.total
         ? `${galleryState.total} snapshot${galleryState.total === 1 ? "" : "s"} • ${_fmtBytes(galleryState.totalBytes)} stored in the app`
         : "Snapshots you save from the Snapshot dialog live here";
+    _wireLegacyThumbBackfill();
   } catch (err) {
-    grid.innerHTML = `<div class="empty-state">Couldn't load the gallery: ${escapeHtml(err.message)}</div>`;
-    empty.classList.add("hidden");
+    if (seq !== galleryState.loadSeq) return;
+    if (reset) {
+      grid.innerHTML = `<div class="empty-state">Couldn't load the gallery: ${escapeHtml(err.message)}</div>`;
+      empty.classList.add("hidden");
+      document.getElementById("gallery-subtitle").textContent =
+        "Snapshots you save from the Snapshot dialog live here";
+    } else {
+      toast(`Couldn't load more snapshots: ${err.message}`, "err");
+    }
+  } finally {
+    if (seq === galleryState.loadSeq) {
+      galleryState.loading = false;
+      _setAriaBusy(grid, false);
+      if (!reset) _setBtnBusy(moreBtn, false);
+    }
   }
 }
 
@@ -11860,7 +12560,10 @@ function openGalleryItem(id) {
   const item = galleryState.items.find((i) => i.id === id);
   if (!item) return;
   galleryState.current = item;
-  document.getElementById("gallery-viewer-img").src = `/api/snapshots/${item.id}/image`;
+  const viewer = document.getElementById("gallery-viewer");
+  const img = document.getElementById("gallery-viewer-img");
+  _setAriaBusy(viewer, true); // cleared on img load/error (wiring below)
+  img.src = `/api/snapshots/${item.id}/image`;
   document.getElementById("gallery-viewer-title").textContent = item.title || "Map Snapshot";
   const lines = [item.locationLine, item.statsLine, item.overlaysText, item.dateStr]
     .filter(Boolean).join("  •  ");
@@ -11873,12 +12576,14 @@ function openGalleryItem(id) {
     coordsEl.textContent = "";
   }
   document.getElementById("gallery-list-wrap").classList.add("hidden");
-  document.getElementById("gallery-viewer").classList.remove("hidden");
+  viewer.classList.remove("hidden");
 }
 
 async function downloadGalleryItem() {
   const item = galleryState.current;
   if (!item) return;
+  const btn = document.getElementById("btn-gallery-download");
+  if (!_setBtnBusy(btn, true, "Downloading…")) return;
   try {
     await authReady;
     const res = await fetch(`/api/snapshots/${item.id}/image`);
@@ -11895,12 +12600,16 @@ async function downloadGalleryItem() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch (err) {
     toast(`Download failed: ${err.message}`, "err");
+  } finally {
+    _setBtnBusy(btn, false);
   }
 }
 
 async function copyGalleryItem() {
   const item = galleryState.current;
   if (!item) return;
+  const btn = document.getElementById("btn-gallery-copy");
+  if (!_setBtnBusy(btn, true, "Copying…")) return;
   try {
     await authReady;
     const res = await fetch(`/api/snapshots/${item.id}/image`);
@@ -11923,6 +12632,8 @@ async function copyGalleryItem() {
     toast("Snapshot copied to clipboard!", "ok");
   } catch (err) {
     toast(`Clipboard copy blocked by browser (${err.message}). Use Download instead.`, "warn");
+  } finally {
+    _setBtnBusy(btn, false);
   }
 }
 
@@ -11930,6 +12641,8 @@ async function deleteGalleryItem() {
   const item = galleryState.current;
   if (!item) return;
   if (!confirm(`Delete this snapshot from the gallery?\n\n${item.title || "Map Snapshot"}`)) return;
+  const btn = document.getElementById("btn-gallery-delete");
+  if (!_setBtnBusy(btn, true, "Deleting…")) return;
   try {
     await api(`/api/snapshots/${item.id}`, { method: "DELETE" });
     toast("Snapshot deleted", "ok");
@@ -11939,6 +12652,8 @@ async function deleteGalleryItem() {
     loadGalleryPage(true);
   } catch (err) {
     toast(`Delete failed: ${err.message}`, "err");
+  } finally {
+    _setBtnBusy(btn, false);
   }
 }
 
@@ -11962,7 +12677,15 @@ document.getElementById("btn-gallery-download").addEventListener("click", downlo
 document.getElementById("btn-gallery-copy").addEventListener("click", copyGalleryItem);
 document.getElementById("btn-gallery-delete").addEventListener("click", deleteGalleryItem);
 document.getElementById("btn-snapshot-gallery-save").addEventListener("click", saveSnapshotToGallery);
-document.getElementById("snapshot-include-gps").addEventListener("change", scheduleSaveUiState);
+document.getElementById("snapshot-include-gps").addEventListener("change", () => {
+  scheduleSaveUiState();
+  _preencodeSnapshotBlob(); // cached per GPS combo; preview untouched
+});
+for (const evt of ["load", "error"]) {
+  document.getElementById("gallery-viewer-img").addEventListener(evt, () => {
+    _setAriaBusy(document.getElementById("gallery-viewer"), false);
+  });
+}
 
 /* ==================== MAP RIGHT-CLICK CONTEXT MENU & KEYBOARD NAV ==================== */
 let ctxMenuTarget = null;
@@ -12514,6 +13237,10 @@ window.addEventListener("pageshow", (e) => {
    trails are never copied or deleted by trip actions. */
 const tripsState = {
   trips: [],
+  loaded: false, // first /api/trips response landed
+  loading: false,
+  loadError: null,
+  openSeq: 0,
   current: null, // full trip detail incl. trails[]
   showArchived: false,
   editingTripId: null, // null = create
@@ -12557,14 +13284,24 @@ function _tripDayLabel(trip, member) {
 }
 
 async function loadTrips() {
+  tripsState.loading = true;
+  // First load: skeleton shell immediately, never "No trips yet"
+  // while the request is in flight. Later loads keep the current
+  // list on screen (aria-busy only) instead of blanking it.
+  renderTripsList();
   try {
     const data = await api(`/api/trips?include_archived=${tripsState.showArchived ? "true" : "false"}`);
     tripsState.trips = data.trips || [];
+    tripsState.loadError = null;
+    tripsState.loaded = true;
   } catch (err) {
     toast(`Could not load trips: ${err.message}`, "err");
-    tripsState.trips = [];
+    tripsState.loadError = err.message;
+    if (!tripsState.loaded) tripsState.trips = [];
+  } finally {
+    tripsState.loading = false;
+    renderTripsList();
   }
-  renderTripsList();
 }
 
 async function loadTripMemberships() {
@@ -12578,6 +13315,18 @@ async function loadTripMemberships() {
 function renderTripsList() {
   const el = document.getElementById("trips-list");
   if (!el) return;
+  _setAriaBusy(el, tripsState.loading);
+  if (!tripsState.loaded && tripsState.loading) {
+    el.innerHTML = _loadingShellHtml("Loading your trips…", "skeleton-card", 3);
+    return;
+  }
+  if (!tripsState.loaded && tripsState.loadError) {
+    el.innerHTML = `<div class="empty-state trips-empty">
+      Couldn't load your trips: ${escapeHtml(tripsState.loadError)}
+      <br/><button class="btn btn-sm" type="button" data-trip-action="retry-trips" style="margin-top:8px;">Retry</button>
+    </div>`;
+    return;
+  }
   if (!tripsState.trips.length) {
     el.innerHTML = `<div class="empty-state trips-empty">
       <strong>No trips yet.</strong><br/>
@@ -12601,14 +13350,43 @@ function renderTripsList() {
 }
 
 async function openTrip(tripId, { preserveSelection = false, fitMap = true } = {}) {
+  const seq = ++tripsState.openSeq;
+  // Immediate shell when opening a different trip: detail view with
+  // the known name + skeleton rows on the click. Refetches of the
+  // already-open trip (member edits) keep the current detail/focus.
+  const showShell = tripsState.current?.id !== tripId;
+  if (showShell) {
+    const known = tripsState.trips.find((t) => t.id === tripId);
+    document.getElementById("trip-detail-name").textContent =
+      known ? `🧳 ${known.name}` : "🧳 Loading trip…";
+    document.getElementById("trip-detail-meta").textContent = "Loading trip…";
+    document.getElementById("trip-detail-notes").classList.add("hidden");
+    document.getElementById("trip-trails-list").innerHTML =
+      _loadingShellHtml("Loading trip trails…", "skeleton-row", 3);
+    document.getElementById("btn-trip-send").disabled = true;
+    document.getElementById("btn-trip-export").disabled = true;
+    tripsState.map?.getSource("trip-lines")
+      ?.setData({ type: "FeatureCollection", features: [] });
+    _setAriaBusy(document.getElementById("trip-detail-view"), true);
+    document.getElementById("trips-list-view").classList.add("hidden");
+    document.getElementById("trip-detail-view").classList.remove("hidden");
+  }
   try {
     const data = await api(`/api/trips/${tripId}`);
+    if (seq !== tripsState.openSeq) return;
     tripsState.current = data.trip;
     if (!preserveSelection) tripsState.selectedTrailId = null;
     document.getElementById("trips-list-view").classList.add("hidden");
     document.getElementById("trip-detail-view").classList.remove("hidden");
+    _setAriaBusy(document.getElementById("trip-detail-view"), false);
     renderTripDetail(fitMap);
   } catch (err) {
+    if (seq !== tripsState.openSeq) return;
+    _setAriaBusy(document.getElementById("trip-detail-view"), false);
+    if (showShell) {
+      document.getElementById("trip-detail-view").classList.add("hidden");
+      document.getElementById("trips-list-view").classList.remove("hidden");
+    }
     toast(`Could not open trip: ${err.message}`, "err");
   }
 }
@@ -12796,7 +13574,7 @@ function renderTripMap(fit = true) {
       }
     }
     if (!bounds.isEmpty()) {
-      tripsState.map.fitBounds(bounds, { padding: 36, maxZoom: 14, duration: motionDuration(600) });
+      tripsState.map.fitBounds(bounds, { padding: 36, maxZoom: 14, duration: motionDuration(450) });
     }
   }
 }
@@ -12811,7 +13589,7 @@ function _focusTripTrail(trailId) {
     const maxLon = member.min_lon <= member.max_lon ? member.max_lon : member.max_lon + 360;
     tripsState.map.fitBounds(
       [[member.min_lon, member.min_lat], [maxLon, member.max_lat]],
-      { padding: 48, maxZoom: 15, duration: motionDuration(650) }
+      { padding: 48, maxZoom: 15, duration: motionDuration(450) }
     );
   }
 }
@@ -12840,6 +13618,8 @@ async function saveTripForm() {
     document.getElementById("trip-form-name").focus();
     return;
   }
+  const saveBtn = document.getElementById("btn-trip-form-save");
+  if (!_setBtnBusy(saveBtn, true, "Saving…")) return;
   try {
     if (tripsState.editingTripId) {
       const data = await api(`/api/trips/${tripsState.editingTripId}`, {
@@ -12869,6 +13649,8 @@ async function saveTripForm() {
     loadTripMemberships();
   } catch (err) {
     toast(err.message, "err");
+  } finally {
+    _setBtnBusy(saveBtn, false);
   }
 }
 
@@ -12951,6 +13733,8 @@ async function addPickedTrails() {
   const trip = tripsState.current;
   const ids = [...tripsState.pickerSelected];
   if (!trip || !ids.length) return;
+  const addBtn = document.getElementById("btn-trip-picker-add");
+  if (!_setBtnBusy(addBtn, true, "Adding…")) return;
   try {
     const data = await api(`/api/trips/${trip.id}/trails`, {
       method: "POST",
@@ -12963,44 +13747,96 @@ async function addPickedTrails() {
     loadTripMemberships();
   } catch (err) {
     toast(err.message, "err");
+  } finally {
+    _setBtnBusy(addBtn, false);
+    renderTripPickerList(); // restore Add (n) label/disabled state
   }
 }
 
-/* ---- Member edits / reorder ---- */
+/* ---- Member edits / reorder (optimistic) ---- */
+function _recomputeTripTotals(trip) {
+  const members = trip.trails || [];
+  trip.trail_count = members.length;
+  trip.total_distance_km = Math.round(
+    members.reduce((sum, m) => sum + Number(m.distance_km || 0), 0) * 1000) / 1000;
+  trip.total_elevation_gain_m = Math.round(
+    members.reduce((sum, m) => sum + Number(m.elevation_gain_m || 0), 0) * 10) / 10;
+}
+
 async function _patchTripMember(trailId, fields) {
   const trip = tripsState.current;
   if (!trip) return;
+  const member = (trip.trails || []).find((x) => x.id === trailId);
+  if (!member) return;
   const isNoteOnly = Object.keys(fields).length === 1 && "note" in fields;
+  // Apply locally first: day changes regroup/recolor in place, notes
+  // are already showing in their input. No trip refetch, no map refit.
+  const prev = {
+    day_date: member.day_date, day_label: member.day_label,
+    trip_note: member.trip_note,
+  };
+  if ("day_date" in fields) member.day_date = fields.day_date;
+  if ("day_label" in fields) member.day_label = fields.day_label;
+  if ("note" in fields) member.trip_note = fields.note;
+  if (!isNoteOnly) {
+    renderTripDetail(false);
+    // The re-render rebuilt the day input; put focus back on it.
+    document.querySelector(
+      `[data-trip-member-day="${trailId}"], [data-trip-member-daylabel="${trailId}"]`
+    )?.focus();
+  }
   try {
     await api(`/api/trips/${trip.id}/trails/${trailId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(fields),
     });
-    if (isNoteOnly) {
-      const m = (trip.trails || []).find((x) => x.id === trailId);
-      if (m) m.trip_note = fields.note;
-      return;
-    }
-    await openTrip(trip.id, { preserveSelection: true, fitMap: false });
   } catch (err) {
-    toast(err.message, "err");
-    await openTrip(trip.id, { preserveSelection: true, fitMap: false });
+    Object.assign(member, prev);
+    renderTripDetail(false);
+    toast(`Change not saved: ${err.message}`, "err");
   }
 }
 
 async function _reorderTripTrails(orderedIds) {
   const trip = tripsState.current;
   if (!trip) return;
+  const prevOrder = [...(trip.trails || [])];
+  const byId = new Map(prevOrder.map((m) => [m.id, m]));
+  // Optimistic: the dropped row stays where the user put it instead
+  // of snapping back while the server round-trips.
+  trip.trails = orderedIds.map((id) => byId.get(id)).filter(Boolean);
+  renderTripDetail(false);
   try {
     await api(`/api/trips/${trip.id}/reorder`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ trail_ids: orderedIds }),
     });
-    await openTrip(trip.id, { preserveSelection: true, fitMap: false });
   } catch (err) {
-    toast(err.message, "err");
+    trip.trails = prevOrder;
+    renderTripDetail(false);
+    toast(`Reorder not saved: ${err.message}`, "err");
+  }
+}
+
+async function _removeTripTrail(trailId) {
+  const trip = tripsState.current;
+  if (!trip) return;
+  const prevMembers = [...(trip.trails || [])];
+  trip.trails = prevMembers.filter((m) => m.id !== trailId);
+  if (tripsState.selectedTrailId === trailId) tripsState.selectedTrailId = null;
+  _recomputeTripTotals(trip);
+  renderTripDetail(false); // member edit: never refit the map
+  try {
+    await api(`/api/trips/${trip.id}/trails/${trailId}`, { method: "DELETE" });
+    toast("Removed from trip (still in My Trails)");
+    loadTripMemberships();
+  } catch (err) {
+    trip.trails = prevMembers;
+    _recomputeTripTotals(trip);
+    renderTripDetail(false);
+    toast(`Remove not saved: ${err.message}`, "err");
   }
 }
 
@@ -13021,7 +13857,7 @@ async function sendTripToDevice() {
   const datePrefix = document.getElementById("trip-date-prefix").checked;
   const btn = document.getElementById("btn-trip-send");
   _tripSendInFlight = true;
-  if (btn) btn.disabled = true;
+  _setBtnBusy(btn, true, "Sending…");
   try {
     toast(`Sending "${trip.name}" to your Garmin…`);
     const out = await api(`/api/trips/${trip.id}/send-to-usb`, {
@@ -13040,6 +13876,7 @@ async function sendTripToDevice() {
     toast(err.message, "err");
   } finally {
     _tripSendInFlight = false;
+    _setBtnBusy(btn, false);
     if (btn) btn.disabled = !(tripsState.current?.trails || []).length;
   }
 }
@@ -13047,6 +13884,8 @@ async function sendTripToDevice() {
 async function exportTripZip() {
   const trip = tripsState.current;
   if (!trip) return;
+  const btn = document.getElementById("btn-trip-export");
+  if (!_setBtnBusy(btn, true, "Exporting…")) return;
   const datePrefix = document.getElementById("trip-date-prefix").checked;
   try {
     await authReady;
@@ -13074,6 +13913,9 @@ async function exportTripZip() {
     toast(`Exported "${trip.name}" as a .zip of GPX files`);
   } catch (err) {
     toast(err.message, "err");
+  } finally {
+    _setBtnBusy(btn, false);
+    if (btn) btn.disabled = !(tripsState.current?.trails || []).length;
   }
 }
 
@@ -13096,19 +13938,20 @@ document.getElementById("btn-trip-add-trails")?.addEventListener("click", openTr
 document.getElementById("btn-trip-send")?.addEventListener("click", sendTripToDevice);
 document.getElementById("btn-trip-export")?.addEventListener("click", exportTripZip);
 document.getElementById("btn-trip-edit")?.addEventListener("click", () => openTripForm(tripsState.current));
-document.getElementById("btn-trip-duplicate")?.addEventListener("click", async () => {
+document.getElementById("btn-trip-duplicate")?.addEventListener("click", async (e) => {
   const trip = tripsState.current;
-  if (!trip) return;
+  if (!trip || !_setBtnBusy(e.currentTarget, true, "Duplicating…")) return;
   try {
     const data = await api(`/api/trips/${trip.id}/duplicate`, { method: "POST" });
     toast(`Duplicated as "${data.trip.name}"`);
     await openTrip(data.trip.id);
     loadTripMemberships();
   } catch (err) { toast(err.message, "err"); }
+  finally { _setBtnBusy(e.currentTarget, false); }
 });
-document.getElementById("btn-trip-archive")?.addEventListener("click", async () => {
+document.getElementById("btn-trip-archive")?.addEventListener("click", async (e) => {
   const trip = tripsState.current;
-  if (!trip) return;
+  if (!trip || !_setBtnBusy(e.currentTarget, true, trip.archived ? "Unarchiving…" : "Archiving…")) return;
   try {
     await api(`/api/trips/${trip.id}`, {
       method: "PATCH",
@@ -13119,17 +13962,20 @@ document.getElementById("btn-trip-archive")?.addEventListener("click", async () 
     loadTripMemberships();
     closeTripDetail();
   } catch (err) { toast(err.message, "err"); }
+  finally { _setBtnBusy(e.currentTarget, false); }
 });
-document.getElementById("btn-trip-delete")?.addEventListener("click", async () => {
+document.getElementById("btn-trip-delete")?.addEventListener("click", async (e) => {
   const trip = tripsState.current;
   if (!trip) return;
   if (!confirm(`Delete trip "${trip.name}"? The trails stay in My Trails — only the trip is removed.`)) return;
+  if (!_setBtnBusy(e.currentTarget, true, "Deleting…")) return;
   try {
     await api(`/api/trips/${trip.id}`, { method: "DELETE" });
     toast(`Trip "${trip.name}" deleted`);
     loadTripMemberships();
     closeTripDetail();
   } catch (err) { toast(err.message, "err"); }
+  finally { _setBtnBusy(e.currentTarget, false); }
 });
 document.getElementById("btn-close-trip-edit")?.addEventListener("click", () =>
   document.getElementById("trip-edit-modal").classList.add("hidden"));
@@ -13183,16 +14029,13 @@ document.addEventListener("click", (e) => {
   const action = el.dataset.tripAction;
   const id = Number(el.dataset.id);
   if (action === "create") openTripForm();
+  else if (action === "retry-trips") loadTrips();
   else if (action === "add-trails") openTripPicker();
   else if (action === "focus-trail") _focusTripTrail(id);
   else if (action === "move-up") _moveTripTrail(id, -1);
   else if (action === "move-down") _moveTripTrail(id, 1);
   else if (action === "remove-trail") {
-    const trip = tripsState.current;
-    if (!trip) return;
-    api(`/api/trips/${trip.id}/trails/${id}`, { method: "DELETE" })
-      .then(async () => { toast("Removed from trip (still in My Trails)"); await openTrip(trip.id); loadTripMemberships(); })
-      .catch((err) => toast(err.message, "err"));
+    _removeTripTrail(id);
   } else if (action === "open-elevation") {
     // Elevation drawer lives on the My Trails tab — jump there seamless.
     document.querySelector('.tab-btn[data-tab="map"]')?.click();
@@ -13244,6 +14087,58 @@ document.addEventListener("drop", (e) => {
   _reorderTripTrails(ids);
 });
 
+/* ---- Polling loops with hidden/idle backoff ----
+   Visible + active: heartbeat 2s, queue 2.5s (unchanged feel).
+   Visible + idle 3min: 10s / 15s (queue stays 2.5s while downloads
+   run, so progress never stalls). Hidden: 15s / 30s (10s while
+   downloads run). Returning to the tab polls both immediately. */
+let _lastUserActivity = Date.now();
+for (const evt of ["pointerdown", "keydown", "wheel", "touchstart"]) {
+  window.addEventListener(evt, () => { _lastUserActivity = Date.now(); },
+    { passive: true });
+}
+let _heartbeatTimer = null;
+let _queueTimer = null;
+
+function _pollDelay(kind) {
+  const idle = Date.now() - _lastUserActivity > 180000;
+  if (document.hidden) {
+    if (kind === "heartbeat") return 15000;
+    return _queueActive ? 10000 : 30000;
+  }
+  if (kind === "heartbeat") return idle ? 10000 : 2000;
+  return _queueActive || !idle ? 2500 : 15000;
+}
+
+function _scheduleHeartbeat() {
+  clearTimeout(_heartbeatTimer);
+  _heartbeatTimer = setTimeout(async () => {
+    await checkServerHeartbeat();
+    _scheduleHeartbeat();
+  }, _pollDelay("heartbeat"));
+}
+
+function _scheduleQueuePoll() {
+  clearTimeout(_queueTimer);
+  _queueTimer = setTimeout(async () => {
+    await pollQueue();
+    _scheduleQueuePoll();
+  }, _pollDelay("queue"));
+}
+
+function startPollingLoops() {
+  _scheduleHeartbeat();
+  _scheduleQueuePoll();
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    _lastUserActivity = Date.now();
+    checkServerHeartbeat();
+    pollQueue();
+    _scheduleHeartbeat();
+    _scheduleQueuePoll();
+  });
+}
+
 (async function boot() {
   applyPlatformLabels();
   hydrateTrailTypeChipIcons();
@@ -13253,8 +14148,9 @@ document.addEventListener("drop", (e) => {
   syncPressedStates();
   initMap();
   // Library loads independently of the map so a CDN failure can't
-  // strand the app on "Loading library...".
-  refreshLibrary();
+  // strand the app on "Loading library...". The map-load refresh
+  // coalesces into this one instead of re-fetching everything.
+  refreshLibrary({ coalesce: true });
   api("/api/health", { timeoutMs: 5000 }).then((h) => {
     if (h && h.version) {
       const verEl = document.getElementById("app-version-label");
@@ -13263,8 +14159,7 @@ document.addEventListener("drop", (e) => {
       if (cornerVer) cornerVer.textContent = `FindTrails v${h.version}`;
     }
   }).catch(() => {});
-  setInterval(checkServerHeartbeat, 2000);
-  setInterval(pollQueue, 2500);
+  startPollingLoops();
   try {
     const [, , savedUi] = await Promise.all([
       loadSources(),

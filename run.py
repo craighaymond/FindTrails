@@ -80,9 +80,18 @@ def _cleanup_runtime(expected_pid: int) -> None:
         pass
 
 
-def _open_browser_later(url: str) -> None:
-    time.sleep(1.2)
-    webbrowser.open(url)
+def _open_browser_when_ready(base_url: str, launch_url: str, timeout: float = 30.0) -> None:
+    """Open the browser once /api/health answers, not after a fixed sleep.
+
+    A fixed delay opened a dead tab whenever server import/boot ran long
+    (and wasted the delay when boot was fast). Poll briefly; on timeout
+    open anyway so the user still gets a tab to retry from."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _is_our_server(base_url):
+            break
+        time.sleep(0.15)
+    webbrowser.open(launch_url)
 
 
 def main() -> None:
@@ -123,7 +132,7 @@ def main() -> None:
         print(f"Open this link on the other device: {launch_url}")
     print('Keep this window open while using FindTrails, or click "Exit App" in your browser to stop.')
     if not args.no_browser:
-        threading.Thread(target=_open_browser_later, args=(launch_url,), daemon=True).start()
+        threading.Thread(target=_open_browser_when_ready, args=(url, launch_url), daemon=True).start()
 
     from app.main import app as fastapi_app
 

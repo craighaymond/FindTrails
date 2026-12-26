@@ -67,8 +67,8 @@ def test_export_zip_over_500_trails(tmp_path: Path):
     client = TestClient(app, base_url="http://127.0.0.1:8765")
     with (
         patch.dict(os.environ, {"FINDTRAILS_API_TOKEN": token}),
-        patch("app.main.get_trail_by_id",
-              side_effect=lambda tid, include_geojson=False: trails.get(tid)),
+        patch("app.main.get_trails_by_ids",
+              side_effect=lambda ids, include_geojson=False: {i: trails[i] for i in ids if i in trails}),
     ):
         resp = client.post("/api/trails/export-zip", headers=headers,
                            json={"trail_ids": list(range(1, 602)), "fmt": "gpx"})

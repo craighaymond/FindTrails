@@ -239,7 +239,7 @@ def test_boot_guard_maplibre():
     assert 'typeof maplibregl !== "undefined"' in JS
     assert "showMapUnavailable" in JS
     boot = JS[JS.index("async function boot()"):]
-    assert "refreshLibrary();" in boot  # independent of map load
+    assert "refreshLibrary({ coalesce: true });" in boot  # independent of map load; map-load refresh joins it
     for fn in ["initMap", "ensureExploreMap", "ensureDiscoverMap",
                "ensurePreviewMap", "ensureEditorMap"]:
         body = JS[JS.index(f"function {fn}()"):]

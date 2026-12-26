@@ -3132,3 +3132,103 @@ input[type="checkbox"] { width: 16px; height: 16px; flex-shrink: 0; }
   .trip-trail-controls { justify-content: flex-start; }
   .trip-map { height: 260px; }
 }
+
+/* ==================== LOADING STATES (perceived perf) =============   Spinner + skeleton shells shown on the click itself for slow opens
+   (library first load, editor, trips, gallery, snapshot) and busy
+   save/send buttons. Reduced-motion already collapses animations
+   globally above, so skeletons become static blocks there. */
+.btn-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid rgba(56, 189, 248, 0.25);
+  border-top-color: #38bdf8;
+  border-radius: 50%;
+  display: inline-block;
+  vertical-align: -2px;
+  margin-right: 6px;
+  animation: bgSpin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+.loading-shell {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 14px 10px 8px;
+}
+.skeleton {
+  border-radius: 8px;
+  background: linear-gradient(100deg, rgba(148, 163, 184, 0.10) 40%,
+    rgba(148, 163, 184, 0.22) 50%, rgba(148, 163, 184, 0.10) 60%);
+  background-size: 200% 100%;
+  animation: skeletonShimmer 1.2s ease-in-out infinite;
+}
+@keyframes skeletonShimmer {
+  from { background-position: 120% 0; }
+  to { background-position: -80% 0; }
+}
+.skeleton-row { height: 64px; margin: 8px 0; }
+.skeleton-card { height: 150px; }
+.skeleton-gallery-card { aspect-ratio: 16 / 10; }
+.trips-grid .loading-shell, .gallery-grid .loading-shell { grid-column: 1 / -1; }
+.map-loading-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  background: rgba(10, 14, 19, 0.72);
+  color: #e2e8f0;
+  font-size: 14px;
+  border-radius: 8px;
+  z-index: 5;
+}
+.map-loading-overlay.hidden { display: none; }
+.snapshot-preview-wrap { position: relative; }
+.snapshot-preview-wrap .loading-shell { padding: 28px 10px; }
+[aria-busy="true"] { cursor: progress; }
+.snapshot-preview-wrap { min-height: 200px; }
+.snapshot-preview-wrap .loading-shell {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(10, 14, 19, 0.82);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 6px 14px 6px 10px;
+  z-index: 2;
+  white-space: nowrap;
+=======
+/* Terrain toggle progress: DEM attach + tile load takes ~1s; the
+   spinner rides the button so the click never feels dead. */
+.map-btn.terrain-loading::after {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-left: 6px;
+  vertical-align: -1px;
+  border: 2px solid rgba(56, 189, 248, 0.3);
+  border-top-color: #38bdf8;
+  border-radius: 50%;
+  animation: bgSpin 0.8s linear infinite;
+}
+
+/* Long uncapped lists: skip layout/paint for off-screen rows.
+   `auto` intrinsic size remembers each row's rendered height, so
+   the scrollbar stays honest after first paint. */
+.trail-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 118px;
+}
+.explore-trail-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 54px;
+}
+.idea-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}

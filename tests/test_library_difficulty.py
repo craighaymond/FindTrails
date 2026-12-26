@@ -148,7 +148,11 @@ def test_downloader_passes_cached_metadata():
     assert 'cached_meta.get("difficulty")' in src
     assert 'cached_meta.get("activities")' in src
     main = (ROOT / "app/main.py").read_text(encoding="utf-8")
-    assert '"difficulty": t.get("difficulty") or ""' in main  # geojson props
+    # Geojson props are slim (id/name/device); popup difficulty resolves
+    # from the list payload, whose column set carries difficulty.
+    assert 'column_set="geo"' in main
+    db_src = (ROOT / "app/database.py").read_text(encoding="utf-8")
+    assert "difficulty, activities, gpx_date" in db_src  # list column set
     assert 'difficulty=orig.get("difficulty")' in main  # editor copy inherits
 
 

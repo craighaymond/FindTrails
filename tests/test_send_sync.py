@@ -122,7 +122,7 @@ def test_export_trails_zip_endpoint(tmp_path: Path):
     client = TestClient(app, base_url="http://127.0.0.1:8765")
     with (
         patch.dict(os.environ, {"FINDTRAILS_API_TOKEN": token}),
-        patch("app.main.get_trail_by_id", side_effect=lambda tid, include_geojson=False: trails.get(tid)),
+        patch("app.main.get_trails_by_ids", side_effect=lambda ids, include_geojson=False: {i: trails[i] for i in ids if i in trails}),
     ):
         # Bulk GPX export with duplicate stem collision + duplicate ID dedup
         resp = client.post("/api/trails/export-zip", headers=headers, json={"trail_ids": [1, 2, 3, 1], "fmt": "gpx"})
@@ -164,8 +164,9 @@ def test_unified_compass_icons():
     import struct
 
     # Browser favicon + top-left brand header both use favicon.svg
-    assert 'href="/static/favicon.svg?v=2"' in HTML
-    assert 'class="brand-icon" src="/static/favicon.svg?v=2"' in HTML
+    # Versioned with the asset token (substituted at serve time).
+    assert 'href="/static/favicon.svg?v=__FT_ASSET_TOKEN__"' in HTML
+    assert 'class="brand-icon" src="/static/favicon.svg?v=__FT_ASSET_TOKEN__"' in HTML
 
     # Windows .ico & macOS .icns binaries exist and have valid headers
     ico_path = ROOT / "packaging" / "findtrails.ico"

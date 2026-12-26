@@ -64,6 +64,11 @@ EXPLORE_LIBRARY_CAP = 300
 # bucket + data fingerprint (any ingest/delete/upsert/clear changes the
 # fingerprint), bounded and short-TTL as a backstop.
 _EXPLORE_BUNDLE_CACHE: BoundedTTLCache = BoundedTTLCache(maxsize=32, ttl_seconds=120.0)
+# Pre-serialized bundle JSON, keyed by (bundle cache key, response_cache
+# flag): a repeat pan returns bytes instead of re-serializing a
+# multi-MB dict on the event loop (FastAPI would do it there). Same
+# fingerprint invalidation as the dict cache above.
+_EXPLORE_BUNDLE_BYTES_CACHE: BoundedTTLCache = BoundedTTLCache(maxsize=64, ttl_seconds=120.0)
 
 
 def _zoom_bucket(zoom: float | None) -> int:
@@ -891,6 +896,40 @@ def get_cached_explore_bbox(
     east: float,
     zoom: float | None = None,
 ) -> dict[str, Any]:
+    return _cached_bundle(south, north, west, east, zoom=zoom)[1]
+
+
+def get_cached_explore_bbox_bytes(
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    zoom: float | None = None,
+) -> bytes:
+    """Bundle as pre-serialized JSON bytes for the HTTP endpoint.
+
+    Serialization happens once per (bbox, zoom, fingerprint) in the
+    worker thread that builds the bundle; repeat pans are a bytes
+    lookup, never a multi-MB json.dumps on the event loop."""
+    cache_key, bundle = _cached_bundle(south, north, west, east, zoom=zoom)
+    if cache_key is None:
+        return json.dumps(bundle, separators=(",", ":")).encode("utf-8")
+    bytes_key = (cache_key, bool(bundle.get("response_cache")))
+    cached = _EXPLORE_BUNDLE_BYTES_CACHE.get(bytes_key)
+    if cached is not None:
+        return cached
+    body = json.dumps(bundle, separators=(",", ":")).encode("utf-8")
+    _EXPLORE_BUNDLE_BYTES_CACHE[bytes_key] = body
+    return body
+
+
+def _cached_bundle(
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    zoom: float | None = None,
+) -> tuple[tuple | None, dict[str, Any]]:
     """Cached discovered + library trails for a viewport, decimated by zoom.
 
     Repeat pans hit a bounded response cache keyed by bbox + zoom bucket
@@ -921,11 +960,12 @@ def get_cached_explore_bbox(
     if fingerprint:
         cached = _EXPLORE_BUNDLE_CACHE.get(cache_key)
         if cached is not None:
-            return {**cached, "response_cache": True}
+            return cache_key, {**cached, "response_cache": True}
     bundle = _build_cached_bundle(south, north, west, east, zoom=zoom)
     if fingerprint:
         _EXPLORE_BUNDLE_CACHE[cache_key] = bundle
-    return {**bundle, "response_cache": False}
+        return cache_key, {**bundle, "response_cache": False}
+    return None, {**bundle, "response_cache": False}
 
 
 def plan_explore_tiles(

@@ -20,6 +20,7 @@ never scan the tree. Writes are atomic (temp file + rename).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from contextlib import contextmanager
 import os
 import re
@@ -132,6 +133,25 @@ def compute_ttl(source: TileSource, headers: httpx.Headers, now: float) -> int:
     # Stricter upstream headers cap the default, but a policy floor (OSM
     # 7 days) wins over a shorter upstream max-age.
     return max(ttl, source.min_ttl, 0)
+
+
+def browser_cache_headers(
+    source_name: str, z: int, x: int, y: int,
+    *, expires_at: float, size: int, upstream_etag: str | None, now: float,
+) -> tuple[int, str]:
+    """(max-age, ETag) for the browser, mirroring the server entry.
+
+    The browser may keep the tile until the server entry itself
+    expires (source TTLs run 7-90 days; the old flat 1-day header
+    forced a revalidation round-trip per tile per day). The ETag is
+    the upstream one when known, else synthesized from coordinates +
+    expiry + size so a refreshed tile never matches a stale copy."""
+    max_age = max(0, int(expires_at - now))
+    if upstream_etag:
+        etag = upstream_etag if upstream_etag.startswith(('"', "W/")) else f'"{upstream_etag}"'
+    else:
+        etag = f'"ft-{source_name}-{z}-{x}-{y}-{int(expires_at)}-{size}"'
+    return max_age, etag
 
 
 class TileCache:
@@ -373,8 +393,8 @@ class TileCache:
     async def get_tile(self, source_name: str, z: int, x: int, y: int, *,
                        enabled: bool, cap_bytes: int,
                        transport: httpx.AsyncBaseTransport | None = None,
-                       ) -> tuple[int, bytes, str, str]:
-        """Return (status, body, content_type, cache_state).
+                       ) -> tuple[int, bytes, str, str, int, str]:
+        """Return (status, body, content_type, cache_state, max_age, etag).
 
         cache_state: hit | miss | stale | revalidated | passthrough | error
         Concurrent requests for the same tile share one upstream fetch.
@@ -393,7 +413,7 @@ class TileCache:
     async def _get_tile(self, source_name: str, z: int, x: int, y: int, *,
                         enabled: bool, cap_bytes: int,
                         transport: httpx.AsyncBaseTransport | None = None,
-                        ) -> tuple[int, bytes, str, str]:
+                        ) -> tuple[int, bytes, str, str, int, str]:
         source = TILE_SOURCES[source_name]
         now = time.time()
         # All cache disk/SQLite work runs off the event loop.
@@ -403,7 +423,10 @@ class TileCache:
             await asyncio.to_thread(
                 self._touch, source_name, z, x, y, entry["last_access"])
             data = await asyncio.to_thread(entry["path"].read_bytes)
-            return 200, data, entry["content_type"], "hit"
+            max_age, etag = browser_cache_headers(
+                source_name, z, x, y, expires_at=entry["expires_at"],
+                size=entry["size"], upstream_etag=entry["etag"], now=now)
+            return 200, data, entry["content_type"], "hit", max_age, etag
 
         headers = {"User-Agent": USER_AGENT, "Accept": "image/png,image/*"}
         if entry:  # expired: conditional revalidation, never no-cache
@@ -412,11 +435,16 @@ class TileCache:
             if entry["last_modified"]:
                 headers["If-Modified-Since"] = entry["last_modified"]
 
-        async def stale() -> tuple[int, bytes, str, str]:
+        async def stale() -> tuple[int, bytes, str, str, int, str]:
             await asyncio.to_thread(
                 self._touch, source_name, z, x, y, entry["last_access"])
             data = await asyncio.to_thread(entry["path"].read_bytes)
-            return 200, data, entry["content_type"], "stale"
+            # Offline grace only: short browser max-age so the map
+            # retries upstream soon instead of pinning a stale tile.
+            _ma, etag = browser_cache_headers(
+                source_name, z, x, y, expires_at=entry["expires_at"],
+                size=entry["size"], upstream_etag=entry["etag"], now=now)
+            return 200, data, entry["content_type"], "stale", 300, etag
 
         try:
             async with self._semaphore(source):
@@ -425,22 +453,27 @@ class TileCache:
         except Exception:
             if entry:  # offline grace: stale beats blank
                 return await stale()
-            return 502, b"", "text/plain", "error"
+            return 502, b"", "text/plain", "error", 0, ""
 
         if resp.status_code == 304 and entry:
             await asyncio.to_thread(
                 self._refresh_expiry, source, z, x, y, resp.headers, now)
             data = await asyncio.to_thread(entry["path"].read_bytes)
-            return 200, data, entry["content_type"], "revalidated"
+            ttl = compute_ttl(source, resp.headers, now)
+            max_age, etag = browser_cache_headers(
+                source_name, z, x, y, expires_at=now + ttl,
+                size=entry["size"],
+                upstream_etag=resp.headers.get("etag") or entry["etag"], now=now)
+            return 200, data, entry["content_type"], "revalidated", max_age, etag
         if resp.status_code == 404:
             if entry:
                 # respect upstream deletion
                 await asyncio.to_thread(self._drop, source_name, z, x, y)
-            return 404, b"", "text/plain", "error"
+            return 404, b"", "text/plain", "error", 0, ""
         if resp.status_code != 200:
             if entry:
                 return await stale()
-            return 502, b"", "text/plain", "error"
+            return 502, b"", "text/plain", "error", 0, ""
 
         data = resp.content
         ctype_header = (resp.headers.get("content-type") or "").split(";")[0].strip()
@@ -450,18 +483,24 @@ class TileCache:
             # Never cache error bodies/HTML/oversized payloads. Serve a
             # valid image through uncached; reject non-images outright.
             if detected is not None and len(data) <= MAX_TILE_BYTES * 4:
-                return 200, data, detected[0], "passthrough"
+                etag = '"' + hashlib.sha1(data).hexdigest()[:20] + '"'
+                return 200, data, detected[0], "passthrough", 86400, etag
             if entry:
                 return await stale()
-            return 502, b"", "text/plain", "error"
+            return 502, b"", "text/plain", "error", 0, ""
 
         ctype, ext = detected
         if not enabled:
-            return 200, data, ctype, "passthrough"
+            etag = '"' + hashlib.sha1(data).hexdigest()[:20] + '"'
+            return 200, data, ctype, "passthrough", 86400, etag
         await asyncio.to_thread(
             self._store, source, z, x, y, data, ctype, ext, resp.headers, now)
         self._schedule_eviction(cap_bytes)
-        return 200, data, ctype, "miss"
+        ttl = compute_ttl(source, resp.headers, now)
+        max_age, etag = browser_cache_headers(
+            source_name, z, x, y, expires_at=now + ttl, size=len(data),
+            upstream_etag=resp.headers.get("etag"), now=now)
+        return 200, data, ctype, "miss", max_age, etag
 
 
 tile_cache = TileCache()

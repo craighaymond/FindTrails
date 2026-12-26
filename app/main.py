@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import os
 import subprocess
@@ -19,8 +21,10 @@ from app.config import AppSettings, BUNDLE_ROOT, DATA_DIR, IS_FROZEN, load_setti
 from app.database import (
     count_trails,
     get_existing_source_ids,
+    get_library_fingerprint,
     get_library_summary,
     get_trail_by_id,
+    get_trails_by_ids,
     init_db,
     list_trails,
     update_trail_meta,
@@ -66,7 +70,17 @@ from app.url_safety import (
     fetch_public_url_capped,
     validate_public_url,
 )
-from app.snapshots import MAX_SNAPSHOT_BYTES, SnapshotError, delete_snapshot, get_snapshot, list_snapshots, save_snapshot
+from app.snapshots import (
+    MAX_SNAPSHOT_BYTES,
+    MAX_THUMB_BYTES,
+    SnapshotError,
+    delete_snapshot,
+    get_snapshot,
+    get_snapshot_thumb,
+    list_snapshots,
+    save_snapshot,
+    save_snapshot_thumb,
+)
 from app.sources import get_source, list_sources
 from app.threading_pool import MAX_WORKERS, get_worker_pool, shutdown_worker_pool
 from app.tile_cache import TILE_SOURCES, tile_cache, validate_tile_coords
@@ -75,6 +89,58 @@ from app.version import APP_VERSION
 from app.watcher import downloads_watcher
 
 STATIC_DIR = (BUNDLE_ROOT / "app" / "static") if IS_FROZEN else (Path(__file__).resolve().parent / "static")
+
+# Versioned immutable shell assets. index.html references app.js/css/
+# maplibre/favicon as ?v=<token>; the token is APP_VERSION plus a hash
+# of each shell file's (mtime_ns, size), so it changes on every release
+# AND on any same-version rebuild/dev edit — a browser can cache the
+# versioned URL immutably without ever serving a stale app.js after an
+# update. The index itself stays no-cache with an ETag, so a repeat
+# load is one tiny 304 and zero asset revalidations.
+_SHELL_ASSETS = (
+    "app.js",
+    "styles.css",
+    "favicon.svg",
+    "vendor/maplibre/maplibre-gl.js",
+    "vendor/maplibre/maplibre-gl.css",
+)
+_ASSET_TOKEN_CACHE: dict[str, Any] = {}
+
+
+def _asset_token() -> str:
+    stats = []
+    for rel in _SHELL_ASSETS:
+        try:
+            st = (STATIC_DIR / rel).stat()
+            stats.append((rel, st.st_mtime_ns, st.st_size))
+        except OSError:
+            stats.append((rel, 0, 0))
+    key = tuple(stats)
+    cached = _ASSET_TOKEN_CACHE.get("entry")
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    digest = hashlib.sha256(repr(key).encode()).hexdigest()[:12]
+    token = f"{APP_VERSION}-{digest}"
+    _ASSET_TOKEN_CACHE["entry"] = (key, token)
+    return token
+
+
+_INDEX_CACHE: dict[str, Any] = {}
+
+
+def _index_body_and_etag() -> tuple[bytes, str]:
+    index_path = STATIC_DIR / "index.html"
+    st = index_path.stat()
+    token = _asset_token()
+    key = (st.st_mtime_ns, st.st_size, token)
+    cached = _INDEX_CACHE.get("entry")
+    if cached is not None and cached[0] == key:
+        return cached[1], cached[2]
+    body = index_path.read_bytes().replace(
+        b"__FT_ASSET_TOKEN__", token.encode("ascii"))
+    etag = '"' + hashlib.sha256(body).hexdigest()[:24] + '"'
+    _INDEX_CACHE["entry"] = (key, body, etag)
+    return body, etag
 
 
 @asynccontextmanager
@@ -302,11 +368,25 @@ async def _api_trust_boundary(request, call_next):
                 },
             )
     response = await call_next(request)
-    if path == "/" or path.startswith("/static/"):
-        # no-cache = revalidate every load; StaticFiles/FileResponse ETags
-        # turn unchanged assets into tiny 304s instead of full refetches,
-        # while app updates are still picked up immediately.
-        response.headers["Cache-Control"] = "no-cache"
+    if path == "/":
+        response.headers.setdefault("Cache-Control", "no-cache")
+    elif path.startswith("/static/"):
+        v_param = request.query_params.get("v")
+        if v_param is not None and v_param == _asset_token():
+            # Versioned shell asset: the URL changes whenever the file
+            # does (see _asset_token), so the browser never needs to
+            # revalidate this copy.
+            response.headers["Cache-Control"] = (
+                "private, max-age=31536000, immutable")
+        elif path.endswith(".pbf"):
+            # Glyph ranges only change with a vendored-font update;
+            # a month of browser cache + ETag revalidation after.
+            response.headers["Cache-Control"] = "private, max-age=2592000"
+        else:
+            # Unversioned: revalidate every load; StaticFiles ETags
+            # turn unchanged assets into tiny 304s, while app updates
+            # are still picked up immediately.
+            response.headers["Cache-Control"] = "no-cache"
     return response
 
 
@@ -335,8 +415,15 @@ async def api_auth_bootstrap(request: Request) -> Response:
 
 
 @app.get("/")
-def serve_index() -> FileResponse:
-    return FileResponse(str(STATIC_DIR / "index.html"))
+def serve_index(request: Request) -> Response:
+    # Conditional GET: FileResponse ignored If-None-Match and resent
+    # the full 99 KB index on every load. The body embeds the current
+    # asset token, so its ETag changes exactly when the shell does.
+    body, etag = _index_body_and_etag()
+    headers = {"Cache-Control": "no-cache", "ETag": etag}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return Response(content=body, media_type="text/html", headers=headers)
 
 
 @app.get("/favicon.ico")
@@ -716,15 +803,59 @@ def api_summary() -> dict[str, Any]:
     return summary
 
 
+# Pre-serialized list bytes, keyed by the exact library fingerprint
+# (trigger-maintained version) + filters: repeat refreshes/searches
+# skip the DB scan + serialization, and If-None-Match turns an
+# unchanged library into a 304 the client answers from its last copy.
+_LIST_RESPONSE_CACHE: BoundedTTLCache = BoundedTTLCache(maxsize=16, ttl_seconds=300.0)
+
+
+def _etag_for(key: tuple) -> str:
+    # Weak validator: the same payload may be served identity or gzip.
+    digest = hashlib.sha256(repr(key).encode("utf-8")).hexdigest()[:32]
+    return f'W/"{digest}"'
+
+
+def _if_none_match(request: Request | None, etag: str) -> bool:
+    if request is None:
+        return False
+    header = request.headers.get("if-none-match") or ""
+    for candidate in header.split(","):
+        candidate = candidate.strip()
+        if candidate == "*" or candidate.removeprefix("W/") == etag.removeprefix("W/"):
+            return True
+    return False
+
+
+def _conditional_headers(etag: str) -> dict[str, str]:
+    return {"ETag": etag, "Cache-Control": "private, no-cache"}
+
+
 @app.get("/api/trails")
 def api_list_trails(
+    request: Request = None,  # type: ignore[assignment]  # injected by FastAPI; None in direct calls
     q: str | None = Query(default=None),
     country: str | None = Query(default=None),
     state: str | None = Query(default=None),
     source: str | None = Query(default=None),
-) -> dict[str, Any]:
-    trails = list_trails(q=q, country=country, state=state, source=source, include_geojson=False)
-    return {"count": len(trails), "trails": trails}
+) -> Response:
+    cache_key = (get_library_fingerprint(), q, country, state, source)
+    etag = _etag_for(("list",) + cache_key)
+    if _if_none_match(request, etag):
+        return Response(status_code=304, headers=_conditional_headers(etag))
+    cached = _LIST_RESPONSE_CACHE.get(cache_key)
+    if cached is None:
+        trails = list_trails(
+            q=q, country=country, state=state, source=source, column_set="list"
+        )
+        cached = json.dumps(
+            {"count": len(trails), "trails": trails}, separators=(",", ":")
+        ).encode("utf-8")
+        _LIST_RESPONSE_CACHE[cache_key] = cached
+    return Response(
+        content=cached, media_type="application/json",
+        headers=_conditional_headers(etag),
+    )
 
 
 # Pre-serialized bytes: a dict cache still paid full json.dumps on every
@@ -743,6 +874,7 @@ LIBRARY_GEO_UNSCOPED_MAX_ZOOM = 10.0
 
 @app.get("/api/trails/geojson")
 def api_trails_geojson(
+    request: Request = None,  # type: ignore[assignment]  # injected by FastAPI; None in direct calls
     q: str | None = Query(default=None),
     country: str | None = Query(default=None),
     state: str | None = Query(default=None),
@@ -769,15 +901,21 @@ def api_trails_geojson(
             if zoom is not None
             else LIBRARY_GEO_UNSCOPED_MAX_ZOOM
         )
-    fingerprint = get_library_summary().get("library_fingerprint", "")
+    fingerprint = get_library_fingerprint()
     cache_key = (
         fingerprint, q, country, state, source,
         tuple(round(v, 5) for v in bbox) if bbox else None,
         round(effective_zoom, 2) if effective_zoom is not None else None,
     )
+    etag = _etag_for(("geojson",) + cache_key)
+    if _if_none_match(request, etag):
+        return Response(status_code=304, headers=_conditional_headers(etag))
     cached = _GEOJSON_RESPONSE_CACHE.get(cache_key)
     if cached is not None:
-        return Response(content=cached, media_type="application/json")
+        return Response(
+            content=cached, media_type="application/json",
+            headers=_conditional_headers(etag),
+        )
     total = count_trails(q=q, country=country, state=state, source=source, bbox=bbox)
     cap = LIBRARY_GEO_VIEWPORT_CAP if bbox is not None else None
     center = None
@@ -785,37 +923,28 @@ def api_trails_geojson(
         center = ((bbox[0] + bbox[1]) / 2.0, (bbox[2] + bbox[3]) / 2.0)
     trails = list_trails(
         q=q, country=country, state=state, source=source,
-        include_geojson=True, bbox=bbox, limit=cap, order_center=center,
+        bbox=bbox, limit=cap, order_center=center, column_set="geo",
     )
     tolerance = tolerance_for_zoom(effective_zoom)
     point_features: list[dict[str, Any]] = []
     line_features: list[dict[str, Any]] = []
     for t in trails:
-        props = {
-            "id": t["id"], "name": t["name"], "country": t["country"],
-            "state": t["state"], "source": t["source"],
-            "distance_km": t["distance_km"],
-            "elevation_gain_m": t["elevation_gain_m"],
-            "route_type": t.get("route_type") or "One-Way",
-            "difficulty": t.get("difficulty") or "",
-            "activities": t.get("activities") or [],
-            "gpx_date": t.get("gpx_date") or "",
-            "user_rating": t.get("user_rating"),
-            "filename": t["filename"], "file_path": t["file_path"],
-            "min_lat": t["min_lat"], "max_lat": t["max_lat"],
-            "min_lon": t["min_lon"], "max_lon": t["max_lon"],
-            "start_lat": t["start_lat"], "start_lon": t["start_lon"],
-        }
+        # Slim props (audited consumers): paint needs the device flag,
+        # labels need name, selection/filtering need id. Popup/hover
+        # stats (country/state/distance/elevation/route_type/difficulty/
+        # activities/gpx_date/start) resolve client-side from the list
+        # payload, which is a superset of the rendered (filtered) ids.
+        device = {"device": 1} if str(t["source"] or "").startswith("device") else {}
         point_features.append({
             "type": "Feature", "id": t["id"],
             "geometry": {"type": "Point",
                          "coordinates": [t["center_lon"], t["center_lat"]]},
-            "properties": props,
+            "properties": {"id": t["id"], **device},
         })
         line_features.append({
             "type": "Feature", "id": t["id"],
             "geometry": simplify_geojson(t["geojson"], tolerance),
-            "properties": props,
+            "properties": {"id": t["id"], "name": t["name"], **device},
         })
     result = {
         "points": {"type": "FeatureCollection", "features": point_features},
@@ -829,7 +958,10 @@ def api_trails_geojson(
     }
     body = json.dumps(result, separators=(",", ":")).encode("utf-8")
     _GEOJSON_RESPONSE_CACHE[cache_key] = body
-    return Response(content=body, media_type="application/json")
+    return Response(
+        content=body, media_type="application/json",
+        headers=_conditional_headers(etag),
+    )
 
 
 @app.get("/api/trails/{trail_id}")
@@ -840,6 +972,34 @@ def api_get_trail(trail_id: int) -> dict[str, Any]:
     return trail
 
 
+# Profile/editable extraction caches keyed by (path, mtime_ns, size):
+# re-parsing a 20k-point GPX cost 0.35-1.2 s on EVERY drawer/editor
+# open. Any file rewrite (enrich, re-ingest) changes mtime/size and
+# misses cleanly. Bounded; a miss only means "recompute".
+_PROFILE_CACHE: BoundedTTLCache = BoundedTTLCache(maxsize=64, ttl_seconds=None)
+_EDITABLE_CACHE: BoundedTTLCache = BoundedTTLCache(maxsize=32, ttl_seconds=None)
+
+
+def _file_stat_key(path: Path) -> tuple[str, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (str(path), st.st_mtime_ns, st.st_size)
+
+
+def _pace_settings_key(settings: AppSettings) -> tuple:
+    """The settings fields extract_elevation_profile reads for its
+    duration estimates; part of the profile cache key so a pace change
+    in Settings never serves stale estimates."""
+    return (
+        settings.hike_pace_mph, settings.hike_climb_ft_per_hr,
+        settings.bike_pace_mph, settings.bike_climb_ft_per_hr,
+        settings.horse_pace_mph, settings.ohv_pace_mph,
+        settings.ski_pace_mph,
+    )
+
+
 @app.get("/api/trails/{trail_id}/profile")
 def api_get_trail_profile(trail_id: int) -> dict[str, Any]:
     from app.gpx_utils import extract_elevation_profile
@@ -848,15 +1008,24 @@ def api_get_trail_profile(trail_id: int) -> dict[str, Any]:
     if not trail:
         raise HTTPException(status_code=404, detail="Trail not found")
     path = Path(trail["file_path"])
-    if not path.exists():
+    stat_key = _file_stat_key(path)
+    if stat_key is None:
         raise HTTPException(status_code=404, detail="GPX file missing on disk")
-    prof = extract_elevation_profile(
-        path.read_bytes(),
-        settings=load_settings(),
-        trail_name=trail["name"],
-        source=trail.get("source") or "",
-        notes=trail.get("notes") or "",
+    settings = load_settings()
+    cache_key = (
+        stat_key, _pace_settings_key(settings),
+        trail["name"], trail.get("source") or "", trail.get("notes") or "",
     )
+    prof = _PROFILE_CACHE.get(cache_key)
+    if prof is None:
+        prof = extract_elevation_profile(
+            path.read_bytes(),
+            settings=settings,
+            trail_name=trail["name"],
+            source=trail.get("source") or "",
+            notes=trail.get("notes") or "",
+        )
+        _PROFILE_CACHE[cache_key] = prof
     return {"trail_id": trail_id, "name": trail["name"], **prof}
 
 
@@ -1057,14 +1226,31 @@ def _restamp_segment_times(times: list[Any]) -> list[Any]:
 
 @app.get("/api/trails/{trail_id}/editable")
 def api_get_editable_trail(trail_id: int) -> dict[str, Any]:
-    import gpxpy
-
     trail = get_trail_by_id(trail_id, include_geojson=False)
     if not trail:
         raise HTTPException(status_code=404, detail="Trail not found")
     path = Path(trail["file_path"])
-    if not path.exists():
+    stat_key = _file_stat_key(path)
+    if stat_key is None:
         raise HTTPException(status_code=404, detail="GPX file missing on disk")
+    # Payload also carries DB-row fields (name/filename/country/...),
+    # so they join the file stat in the key.
+    cache_key = (
+        stat_key, trail_id, trail["name"], trail["filename"],
+        trail["country"], trail["state"], trail.get("gpx_date") or "",
+    )
+    cached = _EDITABLE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    payload = _build_editable_payload(trail_id, trail, path)
+    _EDITABLE_CACHE[cache_key] = payload
+    return payload
+
+
+def _build_editable_payload(
+    trail_id: int, trail: dict[str, Any], path: Path
+) -> dict[str, Any]:
+    import gpxpy
 
     raw = path.read_bytes()
     try:
@@ -1612,8 +1798,9 @@ def api_export_trails_zip(req: ExportZipRequest) -> Response:
         with zipfile.ZipFile(
             tmp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1
         ) as zf:
+            trails_by_id = get_trails_by_ids(ordered_ids, include_geojson=False)
             for tid in ordered_ids:
-                trail = get_trail_by_id(tid, include_geojson=False)
+                trail = trails_by_id.get(tid)
                 if not trail:
                     continue
                 path = Path(trail["file_path"])
@@ -2418,7 +2605,7 @@ async def api_explore_cached(
     west: float = Query(...),
     east: float = Query(...),
     zoom: float | None = Query(default=None),
-) -> dict[str, Any]:
+) -> Response:
     """Cached discovered + library bundle, decimated by zoom.
 
     Split from /api/explore/plan (tiles only) so scanning starts without
@@ -2426,16 +2613,18 @@ async def api_explore_cached(
     Aborted pans (client disconnected) skip the build entirely instead
     of stacking zombie work on the worker pool.
     """
-    import asyncio
-
-    from app.explore import get_cached_explore_bbox
+    from app.explore import get_cached_explore_bbox_bytes
 
     if await request.is_disconnected():
         raise HTTPException(status_code=499, detail="Client disconnected")
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(
-        get_worker_pool(), get_cached_explore_bbox, south, north, west, east, zoom
+    # Pre-serialized bytes: repeat pans never re-dump multi-MB JSON on
+    # the event loop (see explore.get_cached_explore_bbox_bytes).
+    body = await loop.run_in_executor(
+        get_worker_pool(), get_cached_explore_bbox_bytes,
+        south, north, west, east, zoom,
     )
+    return Response(content=body, media_type="application/json")
 
 
 @app.get("/api/explore/clusters")
@@ -2502,7 +2691,7 @@ def api_clear_tile_cache() -> dict[str, Any]:
 
 
 @app.get("/api/tiles/{source}/{z}/{x}/{y}.png")
-async def api_tile(source: str, z: int, x: int, y: int) -> Response:
+async def api_tile(source: str, z: int, x: int, y: int, request: Request) -> Response:
     """Passive tile proxy/cache for permitted sources only.
 
     Esri satellite and RainViewer radar are not in TILE_SOURCES and are
@@ -2512,17 +2701,25 @@ async def api_tile(source: str, z: int, x: int, y: int) -> Response:
     if src is None or not validate_tile_coords(src, z, x, y):
         raise HTTPException(status_code=400, detail="Unknown tile source or coordinates")
     tc_enabled, tc_max_mb = _get_tile_cache_settings()
-    status, body, ctype, state = await tile_cache.get_tile(
+    status, body, ctype, state, max_age, etag = await tile_cache.get_tile(
         source, z, x, y,
         enabled=tc_enabled,
         cap_bytes=tc_max_mb * 1024 * 1024,
     )
     if status != 200:
         raise HTTPException(status_code=status, detail="Tile unavailable")
-    return Response(content=body, media_type=ctype, headers={
-        "Cache-Control": "private, max-age=86400",
+    # Browser max-age mirrors the server entry's remaining TTL (source
+    # TTLs 7-90 days, not a flat day); ETag lets the eventual
+    # revalidation answer 304 with no body.
+    headers = {
+        "Cache-Control": f"private, max-age={max_age}",
         "X-FindTrails-Tile-Cache": state,
-    })
+    }
+    if etag:
+        headers["ETag"] = etag
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers=headers)
+    return Response(content=body, media_type=ctype, headers=headers)
 
 
 @app.get("/api/discover/search")
@@ -2701,7 +2898,10 @@ async def api_downloads_enqueue(req: EnqueueRequest) -> dict[str, Any]:
 
 @app.get("/api/downloads/status")
 def api_downloads_status() -> dict[str, Any]:
-    return download_manager.get_status()
+    # Watcher status rides along (cheap in-memory read) so the queue
+    # poll doesn't also fetch the full settings payload every 2.5 s.
+    return {**download_manager.get_status(),
+            "watcher": downloads_watcher.get_status()}
 
 
 @app.post("/api/downloads/pause")
@@ -3161,14 +3361,22 @@ def api_send_trip_to_usb(trip_id: int, req: TripSendRequest) -> dict[str, Any]:
 # client input never becomes a path (see app/snapshots.py).
 
 @app.post("/api/snapshots")
-async def api_save_snapshot(file: UploadFile = File(...), meta: str = Form("{}")) -> dict[str, Any]:
+async def api_save_snapshot(
+    file: UploadFile = File(...),
+    meta: str = Form("{}"),
+    thumb: UploadFile | None = File(None),
+) -> dict[str, Any]:
     try:
         raw_meta = json.loads(meta) if meta else {}
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid snapshot metadata")
     image = await file.read(MAX_SNAPSHOT_BYTES + 1)
+    # Optional client-generated 400px JPEG thumbnail for the gallery
+    # grid. Read capped; save_snapshot ignores an invalid/oversize
+    # thumb rather than failing the whole save.
+    thumb_bytes = await thumb.read(MAX_THUMB_BYTES + 1) if thumb is not None else None
     try:
-        record = save_snapshot(image, raw_meta)
+        record = await asyncio.to_thread(save_snapshot, image, raw_meta, thumb_bytes)
     except SnapshotError as exc:
         status = 413 if "too large" in str(exc) else 400
         raise HTTPException(status_code=status, detail=str(exc))
@@ -3188,14 +3396,63 @@ def api_get_snapshot(snapshot_id: str) -> dict[str, Any]:
     return {"snapshot": found[0]}
 
 
+# Snapshot IDs are server UUIDs and the bytes behind an ID never change
+# (a backfilled thumb is a new file; the client versions the thumb URL
+# by hasThumb), so image/thumb responses are immutable for a year.
+# "private" because the gallery is the user's own data behind auth.
+_SNAPSHOT_CACHE_CONTROL = "private, max-age=31536000, immutable"
+
+
+def _snapshot_file_response(
+    request: Request, snapshot_id: str, kind: str, path: Path, media: str
+) -> Response:
+    stat = path.stat()
+    etag = f'"{snapshot_id}-{kind}-{stat.st_size}-{stat.st_mtime_ns}"'
+    headers = {"Cache-Control": _SNAPSHOT_CACHE_CONTROL, "ETag": etag}
+    if_none_match = request.headers.get("if-none-match", "")
+    candidates = [tag.strip().removeprefix("W/") for tag in if_none_match.split(",")]
+    if etag in candidates or "*" in candidates:
+        return Response(status_code=304, headers=headers)
+    return FileResponse(path, media_type=media, headers=headers)
+
+
 @app.get("/api/snapshots/{snapshot_id}/image")
-def api_snapshot_image(snapshot_id: str) -> FileResponse:
+def api_snapshot_image(snapshot_id: str, request: Request) -> Response:
     found = get_snapshot(snapshot_id)
     if found is None:
         raise HTTPException(status_code=404, detail="Snapshot not found")
     record, image_path = found
     media = "image/jpeg" if record["format"] == "jpeg" else "image/png"
-    return FileResponse(image_path, media_type=media)
+    return _snapshot_file_response(request, snapshot_id, "image", image_path, media)
+
+
+@app.get("/api/snapshots/{snapshot_id}/thumb")
+def api_snapshot_thumb(snapshot_id: str, request: Request) -> Response:
+    found = get_snapshot_thumb(snapshot_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    record, path, is_thumb = found
+    if is_thumb:
+        return _snapshot_file_response(request, snapshot_id, "thumb", path, "image/jpeg")
+    # Legacy snapshot without a thumb: serve the original so the grid
+    # still renders; the client backfills a thumb from the loaded img.
+    media = "image/jpeg" if record["format"] == "jpeg" else "image/png"
+    return _snapshot_file_response(request, snapshot_id, "image", path, media)
+
+
+@app.post("/api/snapshots/{snapshot_id}/thumb")
+async def api_backfill_snapshot_thumb(
+    snapshot_id: str, file: UploadFile = File(...)
+) -> dict[str, Any]:
+    thumb_bytes = await file.read(MAX_THUMB_BYTES + 1)
+    try:
+        record = save_snapshot_thumb(snapshot_id, thumb_bytes)
+    except SnapshotError as exc:
+        status = 413 if "too large" in str(exc) else 400
+        raise HTTPException(status_code=status, detail=str(exc))
+    if record is None:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    return {"snapshot": record}
 
 
 @app.delete("/api/snapshots/{snapshot_id}")

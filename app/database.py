@@ -206,6 +206,31 @@ def init_db() -> None:
             """
         )
 
+        # Monotonic library version, bumped by trigger on ANY trails
+        # mutation (insert/update/delete, including direct SQL). The
+        # aggregate fingerprint alone misses same-stat edits (rename,
+        # notes), which would make ETag/bytes-cache invalidation serve
+        # stale list/geojson payloads; version makes it exact.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS library_meta (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                version INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        conn.execute("INSERT OR IGNORE INTO library_meta (id, version) VALUES (1, 0)")
+        for event in ("INSERT", "UPDATE", "DELETE"):
+            conn.execute(
+                f"""
+                CREATE TRIGGER IF NOT EXISTS trails_version_{event.lower()}
+                AFTER {event} ON trails
+                BEGIN
+                    UPDATE library_meta SET version = version + 1 WHERE id = 1;
+                END
+                """
+            )
+
         # Backfill difficulty/activities for library trails saved before
         # those columns existed, from the discovered cache (same
         # source::source_id key). Idempotent: only empty fields fill, so
@@ -264,6 +289,30 @@ def get_trail_by_id(trail_id: int, include_geojson: bool = True) -> dict[str, An
     with get_db() as conn:
         row = conn.execute("SELECT * FROM trails WHERE id = ?", (trail_id,)).fetchone()
         return _row_to_dict(row, include_geojson=include_geojson) if row else None
+
+
+def get_trails_by_ids(
+    trail_ids: list[int], include_geojson: bool = False
+) -> dict[int, dict[str, Any]]:
+    """Batch fetch by id in one connection / one IN query (export-zip
+    used to open a fresh connection per trail). Missing ids are absent
+    from the result; callers keep their own ordering."""
+    if not trail_ids:
+        return {}
+    result: dict[int, dict[str, Any]] = {}
+    with get_db() as conn:
+        # Chunked: export-zip accepts up to 100k ids, far past
+        # SQLite's bound-variable limit for a single IN (...).
+        for start in range(0, len(trail_ids), 500):
+            chunk = trail_ids[start : start + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"SELECT * FROM trails WHERE id IN ({placeholders})", chunk
+            ).fetchall()
+            for row in rows:
+                result[row["id"]] = _row_to_dict(
+                    row, include_geojson=include_geojson)
+    return result
 
 
 def get_existing_source_ids(source: str) -> set[str]:
@@ -352,6 +401,27 @@ _TRAIL_COLUMNS = (
     "start_lat, start_lon, end_lat, end_lon, point_count, created_at"
 )
 _TRAIL_COLUMNS_GEOJSON = _TRAIL_COLUMNS + ", geojson"
+# API list payload: only fields the frontend list consumers read (audited
+# in app.js: rows/filters/drawer/send/trip-picker/snapshot). Dropped:
+# filename, file_path, source_id, source_url, sha256, end_lat/lon,
+# center_lat/lon, point_count, created_at -- full record stays available
+# at GET /api/trails/{id}; internal list_trails callers keep "full".
+_TRAIL_COLUMNS_LIST = (
+    "id, name, country, state, source, distance_km, elevation_gain_m, "
+    "elevation_loss_m, route_type, difficulty, activities, gpx_date, "
+    "user_rating, notes, min_lat, max_lat, min_lon, max_lon, "
+    "start_lat, start_lon"
+)
+# Map geometry payload: point features need id (+device flag derived
+# from source), line features id/name/device; popup/hover stats resolve
+# from the list payload client-side.
+_TRAIL_COLUMNS_GEO = "id, name, source, center_lat, center_lon, geojson"
+_TRAIL_COLUMN_SETS = {
+    "full": _TRAIL_COLUMNS,
+    "full_geojson": _TRAIL_COLUMNS_GEOJSON,
+    "list": _TRAIL_COLUMNS_LIST,
+    "geo": _TRAIL_COLUMNS_GEO,
+}
 
 
 def _bbox_clause(
@@ -455,9 +525,15 @@ def list_trails(
     limit: int | None = None,
     offset: int = 0,
     order_center: tuple[float, float] | None = None,
+    column_set: str = "full",
 ) -> list[dict[str, Any]]:
     where, params = _trail_where(q, country, state, source, bbox)
-    columns = _TRAIL_COLUMNS_GEOJSON if include_geojson else _TRAIL_COLUMNS
+    if include_geojson and column_set == "full":
+        column_set = "full_geojson"
+    if column_set not in _TRAIL_COLUMN_SETS:
+        raise ValueError(f"unknown column_set: {column_set!r}")
+    columns = _TRAIL_COLUMN_SETS[column_set]
+    parse_geojson = include_geojson or column_set in ("full_geojson", "geo")
     if order_center is not None:
         expr, center_params = _center_order_clause(order_center, "center_lat", "center_lon")
         order = f"ORDER BY {expr} ASC, name ASC, id ASC"
@@ -470,7 +546,7 @@ def list_trails(
         params.extend([int(limit), int(offset)])
     with get_db() as conn:
         rows = conn.execute(sql, params).fetchall()
-        return [_row_to_dict(r, include_geojson=include_geojson) for r in rows]
+        return [_row_to_dict(r, include_geojson=parse_geojson) for r in rows]
 
 
 def list_trails_in_bbox(
@@ -614,6 +690,24 @@ def update_trail_from_scan(trail_id: int, record: dict[str, Any]) -> None:
         )
 
 
+def get_library_fingerprint() -> str:
+    """Cheap exact change token for ETag/bytes-cache keys.
+
+    One indexed query (trigger-maintained version + count/max-id belt
+    and braces) instead of get_library_summary()'s aggregate scans."""
+    with get_db() as conn:
+        row = conn.execute(
+            """
+            SELECT
+                (SELECT version FROM library_meta WHERE id = 1) AS version,
+                COUNT(*) AS total,
+                COALESCE(MAX(id), 0) AS max_id
+            FROM trails
+            """
+        ).fetchone()
+        return f"{row['version'] or 0}:{row['total']}:{row['max_id']}"
+
+
 def get_library_summary() -> dict[str, Any]:
     with get_db() as conn:
         totals = conn.execute(
@@ -640,6 +734,9 @@ def get_library_summary() -> dict[str, Any]:
             """
         ).fetchall()
         cache_row = conn.execute("SELECT COUNT(*) AS cnt FROM discovered_cache").fetchone()
+        version_row = conn.execute(
+            "SELECT version FROM library_meta WHERE id = 1"
+        ).fetchone()
         return {
             "total_trails": totals["total_trails"],
             "total_countries": totals["total_countries"],
@@ -649,6 +746,7 @@ def get_library_summary() -> dict[str, Any]:
             # Cheap change fingerprint so the frontend and GeoJSON response
             # cache invalidate on structural, elevation, or rating changes.
             "library_fingerprint": (
+                f"{version_row['version'] if version_row else 0}:"
                 f"{totals['total_trails']}:{totals['max_id']}:"
                 f"{totals['total_points']}:{float(totals['total_distance_km']):.3f}:"
                 f"{totals['with_difficulty']}:{float(totals['total_elev_gain']):.1f}:{totals['total_rating']}"

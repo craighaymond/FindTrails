@@ -286,7 +286,7 @@ def test_api_p1_fixes_unicode_download_geojson_cap_and_ui_state(tmp_path: Path):
 
     with (
         patch.dict(os.environ, {"FINDTRAILS_API_TOKEN": token}),
-        patch.object(main, "get_library_summary", return_value={"library_fingerprint": "fp-p1-test"}),
+        patch.object(main, "get_library_fingerprint", return_value="fp-p1-test"),
         patch.object(main, "count_trails", return_value=0),
         patch.object(main, "list_trails", return_value=[]),
         patch.object(main, "tolerance_for_zoom", side_effect=spy_tol),

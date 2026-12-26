@@ -259,8 +259,8 @@ def test_progressive_import_refresh():
     # with the final full refresh (geometry) unchanged.
     assert "function refreshLibraryProgressive()" in JS
     assert "800 - (now - _progressiveRefreshLast)" in JS
-    assert JS.count("refreshLibrary({ listOnly: true })") == 2
-    assert "if (!opts.listOnly && _libraryGeoNeedsFetch(fingerprint))" in JS
+    assert JS.count("refreshLibrary({ listOnly: true, coalesce: true })") == 2
+    assert "if (!listOnly && (geoPromise || _libraryGeoNeedsFetch(fingerprint)))" in JS
     # file import, device full-sync, device import, Strava import
     assert JS.count("refreshLibraryProgressive(); }") == 4
 
