@@ -132,14 +132,14 @@ console.log(JSON.stringify({ local: formatLocalDate(d) }));
 # ------------------------------------------------------------ markup ------
 
 def test_all_modals_are_dialogs():
-    assert HTML.count('role="dialog"') == 10
-    assert HTML.count('aria-modal="true"') == 11  # 10 modals + offline alertdialog
+    assert HTML.count('role="dialog"') == 11
+    assert HTML.count('aria-modal="true"') == 12  # 11 modals + offline alertdialog
     assert 'role="alertdialog"' in HTML
     for modal in ["send", "preview", "editor", "device-sync", "delete-trail",
-                  "snapshot", "update", "support", "strava-sync", "attention"]:
+                  "snapshot", "gallery", "update", "support", "strava-sync", "attention"]:
         block = HTML[HTML.index(f'id="{modal}-modal"'):]
         assert 'aria-labelledby="' in block[:600], modal
-    assert HTML.count('aria-label="Close dialog"') == 10
+    assert HTML.count('aria-label="Close dialog"') == 11
 
 
 def test_tabs_and_live_regions():

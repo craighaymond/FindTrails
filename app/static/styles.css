@@ -3032,3 +3032,54 @@ input[type="checkbox"] { width: 16px; height: 16px; flex-shrink: 0; }
 #preview-globe {
   vertical-align: middle;
 }
+
+/* ==================== SNAPSHOT GALLERY ==================== */
+.gallery-modal-card {
+  width: min(960px, 96vw);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+.gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 12px;
+}
+.gallery-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  background: var(--panel, #121820);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+.gallery-card:hover, .gallery-card:focus-visible {
+  border-color: var(--accent, #38bdf8);
+}
+.gallery-thumb {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  border-radius: 4px;
+  background: #0a0e13;
+  display: block;
+}
+.gallery-card-title {
+  font-weight: 600;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gallery-card-meta {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

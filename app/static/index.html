@@ -42,6 +42,7 @@
           <path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"/><path d="M22 13h-4"/><path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"/>
         </svg>
       </a>
+      <button class="pill pill-btn" id="btn-open-gallery" type="button" title="View snapshots saved in the app">🖼 Gallery</button>
       <button class="pill pill-btn support-pill" id="btn-open-support" type="button" title="Support FindTrails">♥ Support</button>
       <button class="pill pill-btn" id="watcher-pill" type="button" title="Click to toggle automatic import of .gpx files from your Downloads folder">Auto-Import: Off</button>
       <button class="btn btn-sm btn-danger" id="btn-shutdown" type="button" title="Stop the local FindTrails server and exit">Exit App</button>
@@ -1135,6 +1136,10 @@
           <input type="checkbox" id="snapshot-include-footer" checked />
           Include title, stats &amp; elevation bar
         </label>
+        <label class="checkbox-inline" title="Embed GPS coordinates (trail start or map center) as EXIF/PNG metadata in downloads, shares, and gallery saves">
+          <input type="checkbox" id="snapshot-include-gps" checked />
+          Include GPS location metadata
+        </label>
         <div class="snapshot-format-wrap">
           <label for="snapshot-format" class="muted small">Format:</label>
           <select id="snapshot-format">
@@ -1149,6 +1154,44 @@
         <button class="btn" id="btn-snapshot-download" type="button">⬇ Download</button>
         <button class="btn hidden" id="btn-snapshot-share" type="button">📤 Share</button>
         <button class="btn btn-ghost" id="btn-snapshot-print" type="button">🖨 Print / Save PDF</button>
+        <button class="btn" id="btn-snapshot-gallery-save" type="button" title="Keep this snapshot in the in-app gallery">🖼 Save to Gallery</button>
+      </div>
+      <div class="muted small">Download, Share, and Save to Gallery include GPS location metadata (trail start or map center) unless unchecked above. Copy Image does not.</div>
+    </div>
+  </div>
+
+  <!-- SNAPSHOT GALLERY MODAL -->
+  <div id="gallery-modal" class="modal-backdrop hidden">
+    <div class="modal-card gallery-modal-card" role="dialog" aria-modal="true" aria-labelledby="gallery-title" tabindex="-1">
+      <div class="modal-header">
+        <div>
+          <h3 id="gallery-title">🖼 Snapshot Gallery</h3>
+          <div class="muted small" id="gallery-subtitle">Snapshots you save from the Snapshot dialog live here</div>
+        </div>
+        <button class="btn btn-sm btn-ghost" id="btn-close-gallery" type="button" aria-label="Close dialog" title="Close (Esc)">✕</button>
+      </div>
+      <div id="gallery-list-wrap">
+        <div id="gallery-empty" class="empty-state hidden">
+          No snapshots yet. Open <b>📷 Snapshot</b> on the map and choose <b>Save to Gallery</b>.
+        </div>
+        <div id="gallery-grid" class="gallery-grid"></div>
+        <div class="snapshot-actions" style="justify-content:center;margin-top:10px;">
+          <button class="btn btn-sm hidden" id="btn-gallery-more" type="button">Load more</button>
+        </div>
+      </div>
+      <div id="gallery-viewer" class="hidden">
+        <div class="snapshot-preview-wrap">
+          <img id="gallery-viewer-img" class="snapshot-preview-img" alt="Saved snapshot" />
+        </div>
+        <h4 id="gallery-viewer-title" style="margin:10px 0 2px;"></h4>
+        <div class="muted small" id="gallery-viewer-meta"></div>
+        <div class="muted small" id="gallery-viewer-coords"></div>
+        <div class="snapshot-actions" style="margin-top:10px;">
+          <button class="btn btn-ghost" id="btn-gallery-back" type="button">← Back to gallery</button>
+          <button class="btn" id="btn-gallery-download" type="button">⬇ Download</button>
+          <button class="btn" id="btn-gallery-copy" type="button">📋 Copy Image</button>
+          <button class="btn btn-danger-ghost" id="btn-gallery-delete" type="button">🗑 Delete</button>
+        </div>
       </div>
     </div>
   </div>

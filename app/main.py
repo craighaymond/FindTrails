@@ -66,6 +66,7 @@ from app.url_safety import (
     fetch_public_url_capped,
     validate_public_url,
 )
+from app.snapshots import MAX_SNAPSHOT_BYTES, SnapshotError, delete_snapshot, get_snapshot, list_snapshots, save_snapshot
 from app.sources import get_source, list_sources
 from app.threading_pool import MAX_WORKERS, get_worker_pool, shutdown_worker_pool
 from app.tile_cache import TILE_SOURCES, tile_cache, validate_tile_coords
@@ -2869,3 +2870,53 @@ async def api_save_ui_state(request: Request) -> dict[str, Any]:
         raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid UI state: {exc}")
+
+
+# ---------------------------------------------------------------- snapshots
+# In-app snapshot gallery: images + JSON sidecars under data/snapshots/.
+# Auth middleware covers every /api/* route; IDs are server UUIDs and
+# client input never becomes a path (see app/snapshots.py).
+
+@app.post("/api/snapshots")
+async def api_save_snapshot(file: UploadFile = File(...), meta: str = Form("{}")) -> dict[str, Any]:
+    try:
+        raw_meta = json.loads(meta) if meta else {}
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid snapshot metadata")
+    image = await file.read(MAX_SNAPSHOT_BYTES + 1)
+    try:
+        record = save_snapshot(image, raw_meta)
+    except SnapshotError as exc:
+        status = 413 if "too large" in str(exc) else 400
+        raise HTTPException(status_code=status, detail=str(exc))
+    return {"snapshot": record}
+
+
+@app.get("/api/snapshots")
+def api_list_snapshots(limit: int = Query(60, ge=1, le=200), offset: int = Query(0, ge=0)) -> dict[str, Any]:
+    return list_snapshots(limit=limit, offset=offset)
+
+
+@app.get("/api/snapshots/{snapshot_id}")
+def api_get_snapshot(snapshot_id: str) -> dict[str, Any]:
+    found = get_snapshot(snapshot_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    return {"snapshot": found[0]}
+
+
+@app.get("/api/snapshots/{snapshot_id}/image")
+def api_snapshot_image(snapshot_id: str) -> FileResponse:
+    found = get_snapshot(snapshot_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    record, image_path = found
+    media = "image/jpeg" if record["format"] == "jpeg" else "image/png"
+    return FileResponse(image_path, media_type=media)
+
+
+@app.delete("/api/snapshots/{snapshot_id}")
+def api_delete_snapshot(snapshot_id: str) -> dict[str, Any]:
+    if not delete_snapshot(snapshot_id):
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    return {"ok": True}

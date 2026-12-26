@@ -11190,6 +11190,230 @@ document.getElementById("btn-confirm-delete-trail").addEventListener("click", as
   }
 });
 
+/* ==================== SNAPSHOT IMAGE METADATA (EXIF GPS / PNG text) ====================
+   Hand-rolled, no dependency. JPEG gets an APP1 EXIF segment (GPS lat/lon,
+   altitude when known, DateTimeOriginal, ImageDescription, Software);
+   PNG gets iTXt chunks (Title/Description/Creation Time/GPS). Pure
+   Uint8Array -> Uint8Array so tests can exercise them under Node. */
+function _snapAsciiBytes(str) {
+  const clean = String(str || "")
+    .replace(/•/g, "|").replace(/↗/g, "gain").replace(/—/g, "-")
+    .replace(/[^\x20-\x7e]/g, "?");
+  const out = new Uint8Array(clean.length + 1);
+  for (let i = 0; i < clean.length; i++) out[i] = clean.charCodeAt(i);
+  return out;
+}
+function _snapUtf8Bytes(str) {
+  return new TextEncoder().encode(String(str || ""));
+}
+function _snapExifDateTime(date) {
+  const d = date instanceof Date ? date : new Date(date || Date.now());
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}:${p(d.getMonth() + 1)}:${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function _snapDmsRationals(absDeg) {
+  const deg = Math.floor(absDeg);
+  const minFloat = (absDeg - deg) * 60;
+  const min = Math.floor(minFloat);
+  const sec = Math.round((minFloat - min) * 60 * 10000);
+  return [[deg, 1], [min, 1], [sec, 10000]];
+}
+function _snapHasGps(meta) {
+  if (!meta || meta.coordLat === null || meta.coordLat === undefined || meta.coordLat === "") return false;
+  if (meta.coordLon === null || meta.coordLon === undefined || meta.coordLon === "") return false;
+  const lat = Number(meta.coordLat);
+  const lon = Number(meta.coordLon);
+  return Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
+}
+function _buildExifTiff(meta) {
+  const lat = Number(meta.coordLat);
+  const lon = Number(meta.coordLon);
+  const hasGps = _snapHasGps(meta);
+  const ele = Number(meta.coordEle);
+  const hasEle = hasGps && meta.coordEle !== null && meta.coordEle !== undefined &&
+    meta.coordEle !== "" && Number.isFinite(ele);
+  const desc = [meta.title, meta.statsLine, meta.locationLine].filter(Boolean).join(" | ");
+  const when = _snapExifDateTime(meta.createdAt);
+
+  // Entry: [tag, type, values] type 1=BYTE 2=ASCII 4=LONG 5=RATIONAL.
+  // Pointer entries get their offset filled in during layout.
+  const ifd0 = [
+    [0x010e, 2, _snapAsciiBytes(desc)],
+    [0x0131, 2, _snapAsciiBytes("FindTrails")],
+    [0x0132, 2, _snapAsciiBytes(when)],
+    [0x8769, 4, "EXIF_PTR"],
+  ];
+  if (hasGps) ifd0.push([0x8825, 4, "GPS_PTR"]);
+  const exifIfd = [[0x9003, 2, _snapAsciiBytes(when)]];
+  const gpsIfd = hasGps ? [
+    [0x0000, 1, new Uint8Array([2, 3, 0, 0])],
+    [0x0001, 2, _snapAsciiBytes(lat >= 0 ? "N" : "S")],
+    [0x0002, 5, _snapDmsRationals(Math.abs(lat))],
+    [0x0003, 2, _snapAsciiBytes(lon >= 0 ? "E" : "W")],
+    [0x0004, 5, _snapDmsRationals(Math.abs(lon))],
+  ] : [];
+  if (hasEle) {
+    gpsIfd.push([0x0005, 1, new Uint8Array([ele < 0 ? 1 : 0])]);
+    gpsIfd.push([0x0006, 5, [[Math.round(Math.abs(ele) * 100), 100]]]);
+  }
+  const typeSize = { 1: 1, 2: 1, 4: 4, 5: 8 };
+  const entryBytes = (e) => {
+    if (e[1] === 5) return e[2].length * 8;
+    if (typeof e[2] === "string") return 4;
+    return e[2].length * typeSize[e[1]];
+  };
+  const entryCount = (e) => (e[1] === 5 ? e[2].length : typeof e[2] === "string" ? 1 : e[2].length);
+  const ifdSize = (entries) => 2 + entries.length * 12 + 4;
+
+  const ifd0Off = 8;
+  const exifOff = ifd0Off + ifdSize(ifd0);
+  const gpsOff = exifOff + ifdSize(exifIfd);
+  let dataOff = gpsOff + (hasGps ? ifdSize(gpsIfd) : 0);
+  const blobs = [];
+  const layout = (entries) => entries.map((e) => {
+    let valueOff = null;
+    if (entryBytes(e) > 4) {
+      valueOff = dataOff;
+      dataOff += entryBytes(e);
+      if (dataOff % 2) dataOff += 1;
+      blobs.push([valueOff, e]);
+    }
+    return [e, valueOff];
+  });
+  const laid0 = layout(ifd0);
+  const laidExif = layout(exifIfd);
+  const laidGps = layout(gpsIfd);
+
+  const out = new Uint8Array(dataOff);
+  const dv = new DataView(out.buffer);
+  out[0] = 0x49; out[1] = 0x49; // little-endian "II"
+  dv.setUint16(2, 42, true);
+  dv.setUint32(4, ifd0Off, true);
+  const writeEntryValue = (pos, e) => {
+    if (typeof e[2] === "string") {
+      dv.setUint32(pos, e[2] === "EXIF_PTR" ? exifOff : gpsOff, true);
+    } else if (e[1] === 5) {
+      e[2].forEach(([num, den], i) => {
+        dv.setUint32(pos + i * 8, num, true);
+        dv.setUint32(pos + i * 8 + 4, den, true);
+      });
+    } else if (e[1] === 4) {
+      dv.setUint32(pos, e[2][0] || 0, true);
+    } else {
+      out.set(e[2], pos);
+    }
+  };
+  const writeIfd = (off, laid) => {
+    dv.setUint16(off, laid.length, true);
+    laid.forEach(([e, valueOff], i) => {
+      const pos = off + 2 + i * 12;
+      dv.setUint16(pos, e[0], true);
+      dv.setUint16(pos + 2, e[1], true);
+      dv.setUint32(pos + 4, entryCount(e), true);
+      if (valueOff === null) writeEntryValue(pos + 8, e);
+      else dv.setUint32(pos + 8, valueOff, true);
+    });
+    dv.setUint32(off + 2 + laid.length * 12, 0, true);
+  };
+  writeIfd(ifd0Off, laid0);
+  writeIfd(exifOff, laidExif);
+  if (hasGps) writeIfd(gpsOff, laidGps);
+  for (const [off, e] of blobs) writeEntryValue(off, e);
+  return out;
+}
+function embedJpegExif(bytes, meta) {
+  if (!bytes || bytes.length < 2 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return bytes;
+  const tiff = _buildExifTiff(meta || {});
+  const header = _snapAsciiBytes("Exif").slice(0, 4);
+  const segLen = 2 + 6 + tiff.length;
+  if (segLen > 0xffff) return bytes;
+  const seg = new Uint8Array(2 + segLen);
+  seg[0] = 0xff; seg[1] = 0xe1;
+  seg[2] = (segLen >> 8) & 0xff; seg[3] = segLen & 0xff;
+  seg.set(header, 4);
+  seg.set(tiff, 10);
+  const out = new Uint8Array(bytes.length + seg.length);
+  out.set(bytes.subarray(0, 2), 0);
+  out.set(seg, 2);
+  out.set(bytes.subarray(2), 2 + seg.length);
+  return out;
+}
+const _PNG_CRC_TABLE = (() => {
+  const table = new Int32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c;
+  }
+  return table;
+})();
+function _pngCrc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    c = _PNG_CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+function _pngTextChunk(keyword, text) {
+  // iTXt: keyword\0 compressionFlag(0) compressionMethod(0) language\0 translated\0 text(UTF-8)
+  const kw = _snapAsciiBytes(keyword).slice(0, -1);
+  const body = _snapUtf8Bytes(text);
+  const data = new Uint8Array(kw.length + 1 + 2 + 1 + 1 + body.length);
+  data.set(kw, 0);
+  data.set(body, kw.length + 5);
+  const chunk = new Uint8Array(12 + data.length);
+  const dv = new DataView(chunk.buffer);
+  dv.setUint32(0, data.length, false);
+  chunk.set(_snapAsciiBytes("iTXt").slice(0, 4), 4);
+  chunk.set(data, 8);
+  dv.setUint32(8 + data.length, _pngCrc32(chunk.subarray(4, 8 + data.length)), false);
+  return chunk;
+}
+function embedPngText(bytes, meta) {
+  const magic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (!bytes || bytes.length < 33 || magic.some((b, i) => bytes[i] !== b)) return bytes;
+  const m = meta || {};
+  const lat = Number(m.coordLat);
+  const lon = Number(m.coordLon);
+  const hasGps = _snapHasGps(m);
+  const pairs = [
+    ["Title", m.title || "FindTrails Map Snapshot"],
+    ["Description", [m.title, m.statsLine, m.locationLine, m.overlaysText].filter(Boolean).join(" | ")],
+    ["Creation Time", m.createdAt || new Date().toISOString()],
+    ["Software", "FindTrails"],
+  ];
+  if (hasGps) {
+    pairs.push(["GPSLatitude", lat.toFixed(6)]);
+    pairs.push(["GPSLongitude", lon.toFixed(6)]);
+    if (Number.isFinite(Number(m.coordEle)) && m.coordEle !== null && m.coordEle !== undefined) {
+      pairs.push(["GPSAltitude", `${Number(m.coordEle).toFixed(1)} m`]);
+    }
+  }
+  const chunks = pairs.filter(([, v]) => v).map(([k, v]) => _pngTextChunk(k, v));
+  const insertAt = 33; // signature (8) + IHDR chunk (25)
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const out = new Uint8Array(bytes.length + total);
+  out.set(bytes.subarray(0, insertAt), 0);
+  let pos = insertAt;
+  for (const c of chunks) { out.set(c, pos); pos += c.length; }
+  out.set(bytes.subarray(insertAt), pos);
+  return out;
+}
+async function _snapshotBlobWithMetadata(canvas, fmt, meta, includeGps) {
+  const mime = fmt === "jpeg" ? "image/jpeg" : "image/png";
+  const blob = await _canvasToBlob(canvas, mime, 0.92);
+  if (!blob) return blob;
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const effective = includeGps ? meta : { ...meta, coordLat: null, coordLon: null, coordEle: null };
+  const tagged = fmt === "jpeg" ? embedJpegExif(bytes, effective) : embedPngText(bytes, effective);
+  return new Blob([tagged], { type: mime });
+}
+function _snapshotIncludeGps() {
+  const el = document.getElementById("snapshot-include-gps");
+  return !el || el.checked;
+}
+
+
 /* ==================== MAP SNAPSHOT ==================== */
 const snapshotState = {
   rawMapDataUrl: null,
@@ -11236,6 +11460,15 @@ function _collectSnapshotMeta(mode) {
   let fileBase = isExplore ? "findtrails-explore" : "findtrails-map";
   let coordLat = center.lat;
   let coordLon = center.lng;
+  let coordEle = null;
+  let trailId = null;
+  let trailName = "";
+  try {
+    const ele = targetMap && targetMap.queryTerrainElevation
+      ? targetMap.queryTerrainElevation({ lng: coordLon, lat: coordLat })
+      : null;
+    if (Number.isFinite(ele)) coordEle = ele;
+  } catch {}
 
   if (!isExplore && state.selectedTrailId) {
     const trail = (state.trails || []).find((t) => t.id === state.selectedTrailId);
@@ -11254,6 +11487,8 @@ function _collectSnapshotMeta(mode) {
         if (estMatch) statParts.push(estMatch[0].trim());
       }
       statsLine = statParts.join("  •  ");
+      trailId = trail.id || null;
+      trailName = trail.name || "";
       if (trail.start_lat && trail.start_lon) {
         coordLat = trail.start_lat;
         coordLon = trail.start_lon;
@@ -11275,6 +11510,10 @@ function _collectSnapshotMeta(mode) {
     fileBase,
     coordLat,
     coordLon,
+    coordEle,
+    trailId,
+    trailName,
+    createdAt: new Date().toISOString(),
   };
 }
 
@@ -11459,7 +11698,8 @@ document.getElementById("btn-snapshot-download").addEventListener("click", async
   const fmt = document.getElementById("snapshot-format").value || "png";
   const mime = fmt === "jpeg" ? "image/jpeg" : "image/png";
   const ext = fmt === "jpeg" ? "jpg" : "png";
-  const blob = await _canvasToBlob(snapshotState.compositeCanvas, mime, 0.92);
+  const blob = await _snapshotBlobWithMetadata(
+    snapshotState.compositeCanvas, fmt, snapshotState.meta, _snapshotIncludeGps());
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -11477,7 +11717,8 @@ document.getElementById("btn-snapshot-share").addEventListener("click", async ()
     const fmt = document.getElementById("snapshot-format").value || "png";
     const mime = fmt === "jpeg" ? "image/jpeg" : "image/png";
     const ext = fmt === "jpeg" ? "jpg" : "png";
-    const blob = await _canvasToBlob(snapshotState.compositeCanvas, mime, 0.92);
+    const blob = await _snapshotBlobWithMetadata(
+      snapshotState.compositeCanvas, fmt, snapshotState.meta, _snapshotIncludeGps());
     const filename = `${snapshotState.meta?.fileBase || "findtrails-map"}-snapshot.${ext}`;
     const file = new File([blob], filename, { type: mime });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -11525,6 +11766,186 @@ document.getElementById("btn-snapshot-print").addEventListener("click", () => {
 </body></html>`);
   win.document.close();
 });
+
+/* ==================== SNAPSHOT GALLERY ==================== */
+const galleryState = { items: [], total: 0, totalBytes: 0, offset: 0, current: null };
+const GALLERY_PAGE = 60;
+
+function _fmtBytes(n) {
+  if (!Number.isFinite(n) || n <= 0) return "0 B";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function saveSnapshotToGallery() {
+  if (!snapshotState.compositeCanvas) return;
+  const btn = document.getElementById("btn-snapshot-gallery-save");
+  const fmt = document.getElementById("snapshot-format").value || "png";
+  const meta = { ...snapshotState.meta, includeGps: _snapshotIncludeGps() };
+  btn.disabled = true;
+  try {
+    const blob = await _snapshotBlobWithMetadata(
+      snapshotState.compositeCanvas, fmt, meta, meta.includeGps);
+    const form = new FormData();
+    form.append("file", blob, `snapshot.${fmt === "jpeg" ? "jpg" : "png"}`);
+    form.append("meta", JSON.stringify(meta));
+    await api("/api/snapshots", { method: "POST", body: form });
+    toast("Saved to snapshot gallery 🖼", "ok");
+  } catch (err) {
+    toast(`Could not save to gallery: ${err.message}`, "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function _galleryCardHtml(item) {
+  const title = escapeHtml(item.title || "Map Snapshot");
+  const when = escapeHtml(item.dateStr || (item.createdAt || "").slice(0, 10));
+  return `<button type="button" class="gallery-card" data-gallery-id="${escapeHtml(item.id)}" aria-label="View snapshot: ${title}">
+    <img class="gallery-thumb" loading="lazy" alt="" src="/api/snapshots/${escapeHtml(item.id)}/image" />
+    <span class="gallery-card-title">${title}</span>
+    <span class="gallery-card-meta muted small">${when}${item.locationLine ? ` • ${escapeHtml(item.locationLine)}` : ""}</span>
+  </button>`;
+}
+
+async function loadGalleryPage(reset) {
+  if (reset) {
+    galleryState.items = [];
+    galleryState.offset = 0;
+  }
+  const grid = document.getElementById("gallery-grid");
+  const empty = document.getElementById("gallery-empty");
+  const moreBtn = document.getElementById("btn-gallery-more");
+  try {
+    const data = await api(`/api/snapshots?limit=${GALLERY_PAGE}&offset=${galleryState.offset}`);
+    galleryState.items = galleryState.items.concat(data.items || []);
+    galleryState.total = data.total || 0;
+    galleryState.totalBytes = data.totalBytes || 0;
+    galleryState.offset = galleryState.items.length;
+    grid.innerHTML = galleryState.items.map(_galleryCardHtml).join("");
+    empty.classList.toggle("hidden", galleryState.total > 0);
+    grid.classList.toggle("hidden", galleryState.total === 0);
+    moreBtn.classList.toggle("hidden", galleryState.items.length >= galleryState.total);
+    document.getElementById("gallery-subtitle").textContent =
+      galleryState.total
+        ? `${galleryState.total} snapshot${galleryState.total === 1 ? "" : "s"} • ${_fmtBytes(galleryState.totalBytes)} stored in the app`
+        : "Snapshots you save from the Snapshot dialog live here";
+  } catch (err) {
+    grid.innerHTML = `<div class="empty-state">Couldn't load the gallery: ${escapeHtml(err.message)}</div>`;
+    empty.classList.add("hidden");
+  }
+}
+
+function openSnapshotGallery() {
+  document.getElementById("gallery-viewer").classList.add("hidden");
+  document.getElementById("gallery-list-wrap").classList.remove("hidden");
+  document.getElementById("gallery-modal").classList.remove("hidden");
+  loadGalleryPage(true);
+}
+
+function openGalleryItem(id) {
+  const item = galleryState.items.find((i) => i.id === id);
+  if (!item) return;
+  galleryState.current = item;
+  document.getElementById("gallery-viewer-img").src = `/api/snapshots/${item.id}/image`;
+  document.getElementById("gallery-viewer-title").textContent = item.title || "Map Snapshot";
+  const lines = [item.locationLine, item.statsLine, item.overlaysText, item.dateStr]
+    .filter(Boolean).join("  •  ");
+  document.getElementById("gallery-viewer-meta").textContent = lines;
+  const coordsEl = document.getElementById("gallery-viewer-coords");
+  if (Number.isFinite(item.coordLat) && Number.isFinite(item.coordLon)) {
+    const gmaps = `https://www.google.com/maps/search/?api=1&query=${item.coordLat.toFixed(5)},${item.coordLon.toFixed(5)}`;
+    coordsEl.innerHTML = `Coordinates: ${item.coordLat.toFixed(5)}, ${item.coordLon.toFixed(5)} • <a href="${gmaps}" target="_blank" rel="noopener">Open in Google Maps</a>`;
+  } else {
+    coordsEl.textContent = "";
+  }
+  document.getElementById("gallery-list-wrap").classList.add("hidden");
+  document.getElementById("gallery-viewer").classList.remove("hidden");
+}
+
+async function downloadGalleryItem() {
+  const item = galleryState.current;
+  if (!item) return;
+  try {
+    await authReady;
+    const res = await fetch(`/api/snapshots/${item.id}/image`);
+    if (!res.ok) throw new Error(`Server returned ${res.status}`);
+    const blob = await res.blob();
+    const ext = item.format === "jpeg" ? "jpg" : "png";
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${item.fileBase || "findtrails-map"}-snapshot.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (err) {
+    toast(`Download failed: ${err.message}`, "err");
+  }
+}
+
+async function copyGalleryItem() {
+  const item = galleryState.current;
+  if (!item) return;
+  try {
+    await authReady;
+    const res = await fetch(`/api/snapshots/${item.id}/image`);
+    if (!res.ok) throw new Error(`Server returned ${res.status}`);
+    let blob = await res.blob();
+    if (item.format !== "png") {
+      const img = await _loadImage(URL.createObjectURL(blob));
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      canvas.getContext("2d").drawImage(img, 0, 0);
+      blob = await _canvasToBlob(canvas, "image/png");
+    }
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    toast("Snapshot copied to clipboard!", "ok");
+  } catch (err) {
+    toast(`Clipboard copy blocked by browser (${err.message}). Use Download instead.`, "warn");
+  }
+}
+
+async function deleteGalleryItem() {
+  const item = galleryState.current;
+  if (!item) return;
+  if (!confirm(`Delete this snapshot from the gallery?\n\n${item.title || "Map Snapshot"}`)) return;
+  try {
+    await api(`/api/snapshots/${item.id}`, { method: "DELETE" });
+    toast("Snapshot deleted", "ok");
+    document.getElementById("gallery-viewer").classList.add("hidden");
+    document.getElementById("gallery-list-wrap").classList.remove("hidden");
+    galleryState.current = null;
+    loadGalleryPage(true);
+  } catch (err) {
+    toast(`Delete failed: ${err.message}`, "err");
+  }
+}
+
+document.getElementById("btn-open-gallery").addEventListener("click", openSnapshotGallery);
+document.getElementById("btn-close-gallery").addEventListener("click", () => {
+  document.getElementById("gallery-modal").classList.add("hidden");
+});
+document.getElementById("gallery-modal").addEventListener("click", (e) => {
+  if (e.target.id === "gallery-modal") document.getElementById("gallery-modal").classList.add("hidden");
+});
+document.getElementById("gallery-grid").addEventListener("click", (e) => {
+  const card = e.target.closest("[data-gallery-id]");
+  if (card) openGalleryItem(card.dataset.galleryId);
+});
+document.getElementById("btn-gallery-more").addEventListener("click", () => loadGalleryPage(false));
+document.getElementById("btn-gallery-back").addEventListener("click", () => {
+  document.getElementById("gallery-viewer").classList.add("hidden");
+  document.getElementById("gallery-list-wrap").classList.remove("hidden");
+});
+document.getElementById("btn-gallery-download").addEventListener("click", downloadGalleryItem);
+document.getElementById("btn-gallery-copy").addEventListener("click", copyGalleryItem);
+document.getElementById("btn-gallery-delete").addEventListener("click", deleteGalleryItem);
+document.getElementById("btn-snapshot-gallery-save").addEventListener("click", saveSnapshotToGallery);
+document.getElementById("snapshot-include-gps").addEventListener("change", scheduleSaveUiState);
 
 /* ==================== MAP RIGHT-CLICK CONTEXT MENU & KEYBOARD NAV ==================== */
 let ctxMenuTarget = null;
@@ -11910,6 +12331,9 @@ function collectUiState() {
     library: {
       filters: _serializeChipState(libFilterState),
     },
+    snapshot: {
+      includeGps: document.getElementById("snapshot-include-gps")?.checked !== false,
+    },
   };
 }
 
@@ -12019,6 +12443,12 @@ function applyRestoredUiState(saved) {
       _restoreChipState(libFilterState, saved.library.filters);
       renderTrailList();
       _applyLibraryGeometry(getFilteredLibraryTrails());
+    }
+
+    // 3c. Snapshot GPS-metadata opt-out (default on)
+    if (saved.snapshot && typeof saved.snapshot.includeGps === "boolean") {
+      const gpsEl = document.getElementById("snapshot-include-gps");
+      if (gpsEl) gpsEl.checked = saved.snapshot.includeGps;
     }
 
     // 4. My Trails map view (if saved)
