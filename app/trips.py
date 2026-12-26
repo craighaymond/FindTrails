@@ -14,7 +14,9 @@ from datetime import date, datetime, timezone
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
+from app.config import load_settings
 from app.database import _parse_activities, get_db
+from app.gpx_utils import detect_trail_activity, estimate_activity_detail
 
 MAX_TRIP_NAME = 120
 MAX_TRIP_NOTES = 2000
@@ -89,7 +91,28 @@ def list_trips(include_archived: bool = False) -> list[dict[str, Any]]:
             """,
             (today,),
         ).fetchall()
-    return [_trip_row(r) for r in rows]
+    trips = [_trip_row(r) for r in rows]
+    if trips:
+        settings = load_settings()
+        ids = [t["id"] for t in trips]
+        marks = ",".join("?" * len(ids))
+        with get_db() as conn:
+            mem = conn.execute(
+                f"""SELECT tt.trip_id, t.name, t.source, t.activities,
+                           t.distance_km, t.elevation_gain_m
+                    FROM trip_trails tt JOIN trails t ON t.id = tt.trail_id
+                    WHERE tt.trip_id IN ({marks})""", ids).fetchall()
+        totals: dict[int, int] = {}
+        for m in mem:
+            act = detect_trail_activity(
+                trail_name=str(m["name"] or ""), source=str(m["source"] or ""),
+                activities=", ".join(_parse_activities(m["activities"])))
+            totals[m["trip_id"]] = totals.get(m["trip_id"], 0) + estimate_activity_detail(
+                float(m["distance_km"] or 0), float(m["elevation_gain_m"] or 0),
+                activity=act, settings=settings)["minutes"]
+        for t in trips:
+            t["total_est_minutes"] = totals.get(t["id"], 0)
+    return trips
 
 
 def get_trip(trip_id: int, include_geojson: bool = False) -> dict[str, Any] | None:
@@ -125,9 +148,26 @@ def get_trip(trip_id: int, include_geojson: bool = False) -> dict[str, Any] | No
             (trip_id,),
         ).fetchall()
     trails = []
+    settings = load_settings()
+    total_est_min = 0
     for m in members:
         item = dict(m)
         item["activities"] = _parse_activities(item.get("activities"))
+        act = detect_trail_activity(
+            trail_name=str(item.get("name") or ""),
+            source=str(item.get("source") or ""),
+            activities=", ".join(item["activities"]),
+        )
+        est = estimate_activity_detail(
+            float(item.get("distance_km") or 0),
+            float(item.get("elevation_gain_m") or 0),
+            activity=act, settings=settings)
+        item["est_minutes"] = est["minutes"]
+        item["est_activity"] = act
+        item["est_flat_mph"] = est["flat_mph"]
+        item["est_climb_ft_per_hr"] = est["climb_ft_per_hr"]
+        item["est_basis"] = est["basis"]
+        total_est_min += est["minutes"]
         if include_geojson:
             try:
                 item["geojson"] = json.loads(item["geojson"])
@@ -135,6 +175,7 @@ def get_trip(trip_id: int, include_geojson: bool = False) -> dict[str, Any] | No
                 item["geojson"] = None
         trails.append(item)
     trip["trails"] = trails
+    trip["total_est_minutes"] = total_est_min
     return trip
 
 
