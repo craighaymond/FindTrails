@@ -1448,6 +1448,117 @@ function setGlobeLink(el, name, regionVal, activities) {
   el.classList.remove("hidden");
 }
 
+/* Route-type label for elevation chart titles: Loop / Out-and-back /
+   Partial out-and-back / One-way, classified from geometry already loaded
+   (no extra fetch). Thresholds: closed = end gap <= max(50 m, 1% of
+   length, capped 200 m); retrace = share of arc-length samples in the
+   latter 55% lying within 40 m of a much earlier sample. >=65% retrace
+   on a closed route is a full out-and-back, >=25% a partial (lollipop);
+   >=35% retrace on an open route is also partial. Under 150 m total the
+   shape is too small to call, so no label. */
+function _normalizeRouteType(stored) {
+  const s = String(stored || "").trim().toLowerCase();
+  if (s === "loop") return "Loop";
+  if (s === "out & back" || s === "out-and-back" || s === "out and back") return "Out-and-back";
+  if (s === "one-way" || s === "one way" || s === "point-to-point") return "One-way";
+  return "";
+}
+
+function _segmentsFromGeometry(geom) {
+  if (!geom) return [];
+  if (geom.type === "LineString") return [geom.coordinates || []];
+  if (geom.type === "MultiLineString") return geom.coordinates || [];
+  if (geom.type === "Feature") return _segmentsFromGeometry(geom.geometry);
+  return [];
+}
+
+function _segmentsFromProfile(prof) {
+  const pts = (prof && prof.profile) || [];
+  const seg = pts
+    .filter((p) => p && p.lat != null && p.lon != null)
+    .map((p) => [p.lon, p.lat]);
+  return seg.length >= 2 ? [seg] : [];
+}
+
+function _routeTypeLabel(segments) {
+  const segs = (segments || [])
+    .map((seg) => (seg || []).filter((c) => Array.isArray(c) && c.length >= 2
+      && Number.isFinite(c[0]) && Number.isFinite(c[1])))
+    .filter((seg) => seg.length >= 2);
+  if (!segs.length) return "";
+  // Local equirectangular projection in metres, longitudes unwrapped
+  // relative to the first point so antimeridian routes measure sanely.
+  const lat0 = segs[0][0][1];
+  const lon0 = segs[0][0][0];
+  const kx = 111320 * Math.cos((lat0 * Math.PI) / 180);
+  const proj = (c) => {
+    let dLon = c[0] - lon0;
+    dLon = ((dLon + 540) % 360) - 180;
+    return [dLon * kx, (c[1] - lat0) * 110540];
+  };
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const flat = [];
+  let disconnected = 1;
+  let prevEnd = null;
+  for (const seg of segs) {
+    const pts = seg.map(proj);
+    if (prevEnd && dist(prevEnd, pts[0]) > 100) disconnected += 1;
+    for (const p of pts) {
+      if (!flat.length || dist(flat[flat.length - 1], p) >= 1) flat.push(p);
+    }
+    prevEnd = pts[pts.length - 1];
+  }
+  if (flat.length < 4) return disconnected > 1 ? "Multi-segment" : "";
+  const cum = [0];
+  for (let i = 1; i < flat.length; i++) cum.push(cum[i - 1] + dist(flat[i - 1], flat[i]));
+  const lengthM = cum[cum.length - 1];
+  const segSuffix = disconnected > 1 ? ` · ${disconnected} segments` : "";
+  if (lengthM < 150) return disconnected > 1 ? "Multi-segment" : "";
+  // Arc-length resample to a fixed count: bounds the retrace scan at
+  // 240^2 regardless of input size (50k-point tracks stay cheap).
+  const N = 240;
+  const samples = [];
+  let j = 0;
+  for (let i = 0; i < N; i++) {
+    const target = (lengthM * i) / (N - 1);
+    while (j < cum.length - 2 && cum[j + 1] < target) j++;
+    const span = cum[j + 1] - cum[j] || 1;
+    const t = Math.min(1, Math.max(0, (target - cum[j]) / span));
+    samples.push([
+      flat[j][0] + (flat[j + 1][0] - flat[j][0]) * t,
+      flat[j][1] + (flat[j + 1][1] - flat[j][1]) * t,
+    ]);
+  }
+  const closed = dist(flat[0], flat[flat.length - 1])
+    <= Math.min(200, Math.max(50, lengthM * 0.01));
+  let checked = 0;
+  let retraced = 0;
+  for (let i = Math.floor(N * 0.45); i < N; i++) {
+    checked++;
+    // Earlier samples only, excluding the opening stretch so a loop's
+    // closing approach to its own start doesn't count as retracing.
+    const jMax = i - Math.floor(N * 0.08);
+    for (let k = Math.floor(N * 0.03); k <= jMax; k++) {
+      if (dist(samples[i], samples[k]) <= 40) { retraced++; break; }
+    }
+  }
+  const retrace = checked ? retraced / checked : 0;
+  let base;
+  if (closed && retrace >= 0.65) base = "Out-and-back";
+  else if (closed && retrace >= 0.25) base = "Partial out-and-back";
+  else if (closed) base = "Loop";
+  else if (retrace >= 0.35) base = "Partial out-and-back";
+  else base = "One-way";
+  return base + segSuffix;
+}
+
+function _elevTitleHtml(name, label, extraHtml = "") {
+  const typeHtml = label
+    ? ` <span class="route-type-label">(${escapeHtml(label)})</span>`
+    : "";
+  return `${escapeHtml(name)}${typeHtml}${extraHtml ? ` ${extraHtml}` : ""}`;
+}
+
 const STEERING_WHEEL_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.2"/><path d="M12 14.2V21"/><path d="M9.9 11.2L3.5 9.2"/><path d="M14.1 11.2L20.5 9.2"/></svg>`;
 
 const DOWNLOAD_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
@@ -2731,6 +2842,10 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
 const autoEnrichAttemptedIds = new Set();
 
 function _renderMainElevationContent(trail, prof) {
+  document.getElementById("elev-trail-name").innerHTML = _elevTitleHtml(
+    trail.name,
+    _routeTypeLabel(_segmentsFromProfile(prof)) || _normalizeRouteType(trail.route_type),
+    difficultyBadgeHtml(trail.difficulty));
   const parts = [];
   if (prof.est_hike_min) {
     const recHtml =
@@ -2769,8 +2884,8 @@ function _renderMainElevationContent(trail, prof) {
 
 async function openMainElevationDrawer(trail) {
   const drawer = document.getElementById("elev-drawer");
-  document.getElementById("elev-trail-name").innerHTML =
-    `${escapeHtml(trail.name)} ${difficultyBadgeHtml(trail.difficulty)}`;
+  document.getElementById("elev-trail-name").innerHTML = _elevTitleHtml(
+    trail.name, _normalizeRouteType(trail.route_type), difficultyBadgeHtml(trail.difficulty));
   setGlobeLink(document.getElementById("elev-globe"), trail.name, trail.state, trail.activities);
   document.getElementById("elev-stats").textContent = "Loading elevation profile...";
   document.getElementById("elev-chart-container").innerHTML = "";
@@ -4791,7 +4906,10 @@ async function openExploreElevationDrawer(feature) {
   const chartEl = document.getElementById("explore-elev-chart-container");
   if (!drawer || !nameEl || !statsEl || !chartEl) return;
 
-  nameEl.textContent = p.name || "Trail Elevation Profile";
+  nameEl.innerHTML = _elevTitleHtml(
+    p.name || "Trail Elevation Profile",
+    _routeTypeLabel(_segmentsFromGeometry(feature.geometry))
+      || _normalizeRouteType(p.route_type));
   setGlobeLink(document.getElementById("explore-elev-globe"), p.name, p.state, p.activities);
   drawer.classList.remove("hidden");
 
@@ -7015,7 +7133,8 @@ window.previewSearchResult = async (key) => {
   previewItem = item;
   pendingPreviewData = null;
 
-  document.getElementById("preview-title").textContent = item.name;
+  document.getElementById("preview-title").innerHTML = _elevTitleHtml(
+    item.name, _normalizeRouteType(item.route_type));
   setGlobeLink(document.getElementById("preview-globe"), item.name, item.state || item.region, item.activities);
   document.getElementById("preview-meta").textContent = "Loading route geometry & elevation profile...";
   document.getElementById("btn-preview-download").disabled = true;
@@ -7032,9 +7151,12 @@ window.previewSearchResult = async (key) => {
       `/api/discover/preview?source=${encodeURIComponent(item.source)}&source_id=${encodeURIComponent(item.source_id)}&name=${encodeURIComponent(item.name)}`
     );
     if (!_previewGuard.isCurrent(token)) return; // superseded by a newer preview
+    document.getElementById("preview-title").innerHTML = _elevTitleHtml(
+      item.name,
+      _routeTypeLabel(_segmentsFromGeometry(data.geojson))
+        || _normalizeRouteType(data.route_type));
     const metaParts = [
       `${data.state}, ${data.country}`,
-      data.route_type || "One-Way",
       fmtDistWithType(data.distance_km, data.route_type),
       `Elev Gain: ${fmtElev(data.elevation_gain_m)}`,
     ];
