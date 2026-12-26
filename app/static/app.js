@@ -11213,10 +11213,18 @@ function _snapExifDateTime(date) {
   return `${d.getFullYear()}:${p(d.getMonth() + 1)}:${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 function _snapDmsRationals(absDeg) {
-  const deg = Math.floor(absDeg);
+  let deg = Math.floor(absDeg);
   const minFloat = (absDeg - deg) * 60;
-  const min = Math.floor(minFloat);
-  const sec = Math.round((minFloat - min) * 60 * 10000);
+  let min = Math.floor(minFloat);
+  let sec = Math.round((minFloat - min) * 60 * 10000);
+  if (sec >= 600000) {
+    sec -= 600000;
+    min += 1;
+  }
+  if (min >= 60) {
+    min -= 60;
+    deg += 1;
+  }
   return [[deg, 1], [min, 1], [sec, 10000]];
 }
 function _snapHasGps(meta) {
@@ -11464,12 +11472,6 @@ function _collectSnapshotMeta(mode) {
   let coordEle = null;
   let trailId = null;
   let trailName = "";
-  try {
-    const ele = targetMap && targetMap.queryTerrainElevation
-      ? targetMap.queryTerrainElevation({ lng: coordLon, lat: coordLat })
-      : null;
-    if (Number.isFinite(ele)) coordEle = ele;
-  } catch {}
 
   if (!isExplore && state.selectedTrailId) {
     const trail = (state.trails || []).find((t) => t.id === state.selectedTrailId);
@@ -11484,18 +11486,27 @@ function _collectSnapshotMeta(mode) {
       if (trail.route_type) statParts.push(trail.route_type);
       const elevStatsEl = document.getElementById("elev-stats");
       if (elevStatsEl && elevStatsEl.textContent.trim()) {
-        const estMatch = elevStatsEl.textContent.match(/~[^\u00b7]+/);
+        const estMatch = elevStatsEl.textContent.match(/~[^•\u00b7]+/);
         if (estMatch) statParts.push(estMatch[0].trim());
       }
       statsLine = statParts.join("  •  ");
       trailId = trail.id || null;
       trailName = trail.name || "";
-      if (trail.start_lat && trail.start_lon) {
+      if (trail.start_lat != null && trail.start_lon != null) {
         coordLat = trail.start_lat;
         coordLon = trail.start_lon;
       }
     }
   }
+
+  // Sample terrain elevation at the final resolved coordinates (trailhead if a
+  // trail is selected, else map center) so EXIF altitude matches EXIF lat/lon.
+  try {
+    const ele = targetMap && targetMap.queryTerrainElevation
+      ? targetMap.queryTerrainElevation({ lng: coordLon, lat: coordLat })
+      : null;
+    if (Number.isFinite(ele)) coordEle = ele;
+  } catch {}
 
   const satBadge = document.getElementById(isExplore ? "explore-sat-date-badge" : "sat-date-badge");
   const satNote = satBadge && !satBadge.classList.contains("hidden") ? satBadge.textContent.trim() : "";
@@ -11896,12 +11907,17 @@ async function copyGalleryItem() {
     if (!res.ok) throw new Error(`Server returned ${res.status}`);
     let blob = await res.blob();
     if (item.format !== "png") {
-      const img = await _loadImage(URL.createObjectURL(blob));
-      const canvas = document.createElement("canvas");
-      canvas.width = img.naturalWidth;
-      canvas.height = img.naturalHeight;
-      canvas.getContext("2d").drawImage(img, 0, 0);
-      blob = await _canvasToBlob(canvas, "image/png");
+      const tmpUrl = URL.createObjectURL(blob);
+      try {
+        const img = await _loadImage(tmpUrl);
+        const canvas = document.createElement("canvas");
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        canvas.getContext("2d").drawImage(img, 0, 0);
+        blob = await _canvasToBlob(canvas, "image/png");
+      } finally {
+        URL.revokeObjectURL(tmpUrl);
+      }
     }
     await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
     toast("Snapshot copied to clipboard!", "ok");
@@ -12584,14 +12600,14 @@ function renderTripsList() {
     </article>`).join("");
 }
 
-async function openTrip(tripId) {
+async function openTrip(tripId, { preserveSelection = false, fitMap = true } = {}) {
   try {
     const data = await api(`/api/trips/${tripId}`);
     tripsState.current = data.trip;
-    tripsState.selectedTrailId = null;
+    if (!preserveSelection) tripsState.selectedTrailId = null;
     document.getElementById("trips-list-view").classList.add("hidden");
     document.getElementById("trip-detail-view").classList.remove("hidden");
-    renderTripDetail();
+    renderTripDetail(fitMap);
   } catch (err) {
     toast(`Could not open trip: ${err.message}`, "err");
   }
@@ -12622,7 +12638,7 @@ function _tripDayGroups(trip) {
   return groups;
 }
 
-function renderTripDetail() {
+function renderTripDetail(fitMap = true) {
   const trip = tripsState.current;
   if (!trip) return;
   document.getElementById("trip-detail-name").textContent = `🧳 ${trip.name}`;
@@ -12661,7 +12677,7 @@ function renderTripDetail() {
       return header + group.members.map((m) => _tripTrailRowHtml(trip, m, color)).join("");
     }).join("");
   }
-  renderTripMap();
+  renderTripMap(fitMap);
 }
 
 function _tripTrailRowHtml(trip, m, color) {
@@ -12769,8 +12785,15 @@ function renderTripMap(fit = true) {
   if (fit) {
     const bounds = new maplibregl.LngLatBounds();
     for (const m of trip.trails) {
-      bounds.extend([m.min_lon, m.min_lat]);
-      bounds.extend([m.max_lon, m.max_lat]);
+      if (m.min_lat == null || m.max_lat == null || m.min_lon == null || m.max_lon == null) continue;
+      if (m.min_lon <= m.max_lon) {
+        bounds.extend([m.min_lon, m.min_lat]);
+        bounds.extend([m.max_lon, m.max_lat]);
+      } else {
+        // Antimeridian-crossing trail: unwrap east side past +180 so fitBounds doesn't invert.
+        bounds.extend([m.min_lon, m.min_lat]);
+        bounds.extend([m.max_lon + 360, m.max_lat]);
+      }
     }
     if (!bounds.isEmpty()) {
       tripsState.map.fitBounds(bounds, { padding: 36, maxZoom: 14, duration: motionDuration(600) });
@@ -12783,10 +12806,11 @@ function _focusTripTrail(trailId) {
   const member = (trip?.trails || []).find((m) => m.id === trailId);
   if (!member) return;
   tripsState.selectedTrailId = trailId;
-  renderTripDetail();
-  if (tripsState.map && tripsState.mapLoaded) {
+  renderTripDetail(false);
+  if (tripsState.map && tripsState.mapLoaded && member.min_lat != null && member.min_lon != null) {
+    const maxLon = member.min_lon <= member.max_lon ? member.max_lon : member.max_lon + 360;
     tripsState.map.fitBounds(
-      [[member.min_lon, member.min_lat], [member.max_lon, member.max_lat]],
+      [[member.min_lon, member.min_lat], [maxLon, member.max_lat]],
       { padding: 48, maxZoom: 15, duration: motionDuration(650) }
     );
   }
@@ -12825,8 +12849,12 @@ async function saveTripForm() {
       });
       document.getElementById("trip-edit-modal").classList.add("hidden");
       // Detail payload lacks geojson; reopen for the map.
-      await openTrip(data.trip.id);
-      toast("Trip details saved");
+      await openTrip(data.trip.id, { preserveSelection: true, fitMap: false });
+      toast(
+        data.trip.cleared_dates
+          ? `Trip details saved (${data.trip.cleared_dates} trail date(s) outside the new range were cleared)`
+          : "Trip details saved"
+      );
     } else {
       const data = await api("/api/trips", {
         method: "POST",
@@ -12942,16 +12970,22 @@ async function addPickedTrails() {
 async function _patchTripMember(trailId, fields) {
   const trip = tripsState.current;
   if (!trip) return;
+  const isNoteOnly = Object.keys(fields).length === 1 && "note" in fields;
   try {
     await api(`/api/trips/${trip.id}/trails/${trailId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(fields),
     });
-    await openTrip(trip.id);
+    if (isNoteOnly) {
+      const m = (trip.trails || []).find((x) => x.id === trailId);
+      if (m) m.trip_note = fields.note;
+      return;
+    }
+    await openTrip(trip.id, { preserveSelection: true, fitMap: false });
   } catch (err) {
     toast(err.message, "err");
-    await openTrip(trip.id);
+    await openTrip(trip.id, { preserveSelection: true, fitMap: false });
   }
 }
 
@@ -12964,7 +12998,7 @@ async function _reorderTripTrails(orderedIds) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ trail_ids: orderedIds }),
     });
-    await openTrip(trip.id);
+    await openTrip(trip.id, { preserveSelection: true, fitMap: false });
   } catch (err) {
     toast(err.message, "err");
   }
@@ -12980,10 +13014,14 @@ function _moveTripTrail(trailId, delta) {
 }
 
 /* ---- Send / export ---- */
+let _tripSendInFlight = false;
 async function sendTripToDevice() {
   const trip = tripsState.current;
-  if (!trip) return;
+  if (!trip || _tripSendInFlight) return;
   const datePrefix = document.getElementById("trip-date-prefix").checked;
+  const btn = document.getElementById("btn-trip-send");
+  _tripSendInFlight = true;
+  if (btn) btn.disabled = true;
   try {
     toast(`Sending "${trip.name}" to your Garmin…`);
     const out = await api(`/api/trips/${trip.id}/send-to-usb`, {
@@ -13000,6 +13038,9 @@ async function sendTripToDevice() {
     }
   } catch (err) {
     toast(err.message, "err");
+  } finally {
+    _tripSendInFlight = false;
+    if (btn) btn.disabled = !(tripsState.current?.trails || []).length;
   }
 }
 
@@ -13023,8 +13064,9 @@ async function exportTripZip() {
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
+    const safeSlug = String(trip.name || "trip").replace(/[^a-zA-Z0-9 ._\-()]/g, "_").trim() || "trip";
     a.href = url;
-    a.download = `${trip.name}.zip`;
+    a.download = `${safeSlug}.zip`;
     document.body.appendChild(a);
     a.click();
     a.remove();

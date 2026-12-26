@@ -3129,6 +3129,7 @@ def api_send_trip_to_usb(trip_id: int, req: TripSendRequest) -> dict[str, Any]:
 
     sent: list[str] = []
     errors: list[dict[str, str]] = []
+    used_names: set[str] = set()
     with tempfile.TemporaryDirectory(prefix="findtrails-trip-send-") as tmp:
         for member in trip["trails"]:
             payload = _trip_member_payload(trip, member, req.date_prefix)
@@ -3136,6 +3137,12 @@ def api_send_trip_to_usb(trip_id: int, req: TripSendRequest) -> dict[str, Any]:
                 errors.append({"name": member["name"], "error": "GPX file missing on disk"})
                 continue
             filename, data = payload
+            stem, dot, ext = filename.rpartition(".")
+            n = 2
+            while filename.lower() in used_names:
+                filename = f"{stem} ({n}).{ext}" if dot else f"{filename} ({n})"
+                n += 1
+            used_names.add(filename.lower())
             staged = Path(tmp) / filename
             staged.write_bytes(data)
             try:

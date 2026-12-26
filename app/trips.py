@@ -83,7 +83,8 @@ def list_trips(include_archived: bool = False) -> list[dict[str, Any]]:
                        WHEN tr.start_date = '' THEN 1
                        ELSE 2
                      END ASC,
-                     CASE WHEN tr.start_date = '' THEN tr.updated_at ELSE tr.start_date END ASC,
+                     CASE WHEN tr.start_date <> '' THEN tr.start_date ELSE '' END ASC,
+                     CASE WHEN tr.start_date = '' THEN tr.updated_at ELSE '' END DESC,
                      tr.name ASC
             """,
             (today,),
@@ -170,7 +171,29 @@ def update_trip(trip_id: int, fields: dict[str, Any]) -> dict[str, Any] | None:
             " archived = ?, updated_at = ? WHERE id = ?",
             (*clean, archived, _now(), trip_id),
         )
-    return get_trip(trip_id)
+        # Clear any member day_date that now falls outside the updated trip range
+        # so HTML5 min/max date inputs and Day N math stay valid.
+        new_start, new_end = clean[1], clean[2]
+        cleared_dates = 0
+        if new_start or new_end:
+            clauses: list[str] = []
+            params: list[Any] = []
+            if new_start:
+                clauses.append("day_date < ?")
+                params.append(new_start)
+            if new_end:
+                clauses.append("day_date > ?")
+                params.append(new_end)
+            cur = conn.execute(
+                f"UPDATE trip_trails SET day_date = '' "
+                f"WHERE trip_id = ? AND day_date <> '' AND ({' OR '.join(clauses)})",
+                [trip_id, *params],
+            )
+            cleared_dates = cur.rowcount or 0
+    trip = get_trip(trip_id)
+    if trip is not None and cleared_dates:
+        trip["cleared_dates"] = cleared_dates
+    return trip
 
 
 def delete_trip(trip_id: int) -> bool:
@@ -349,15 +372,17 @@ def safe_gpx_filename(course_name: str, fallback_stem: str) -> str:
 
 
 _NAME_RE = re.compile(r"(<name>)(.*?)(</name>)", re.DOTALL)
+_TRK_BODY_RE = re.compile(r"<(?:trkseg|rtept|/(?:trk|rte))\b")
 
 
 def rename_gpx_course(data: bytes, new_name: str) -> bytes:
     """Rename the track/route <name> in a GPX copy (library file untouched).
 
     Devices show the internal course name, not the filename, so the date
-    prefix must go inside the file. Regex on the first <name> inside the
-    first <trk>/<rte> keeps every other byte (extensions, HR, waypoints)
-    exactly as authored; metadata <name> is only a fallback.
+    prefix must go inside the file. Searching only within the <trk>/<rte>
+    header (before the first <trkseg>/<rtept> or closing tag) guarantees we
+    never overwrite a <trkpt> or trailing <wpt> <name> when the track itself
+    has no <name>.
     """
     text = data.decode("utf-8", errors="replace")
     escaped = xml_escape(new_name)
@@ -367,11 +392,16 @@ def rename_gpx_course(data: bytes, new_name: str) -> bytes:
             start = text.find(f"<{tag} ")
         if start == -1:
             continue
-        match = _NAME_RE.search(text, start)
+        open_end = text.find(">", start)
+        if open_end == -1:
+            continue
+        body_start = open_end + 1
+        stop_match = _TRK_BODY_RE.search(text, body_start)
+        header_end = stop_match.start() if stop_match else len(text)
+        match = _NAME_RE.search(text, body_start, header_end)
         if match:
             return (text[: match.start()] + f"<name>{escaped}</name>" + text[match.end():]).encode("utf-8")
-        insert_at = text.find(">", start) + 1
-        return (text[:insert_at] + f"<name>{escaped}</name>" + text[insert_at:]).encode("utf-8")
+        return (text[:body_start] + f"<name>{escaped}</name>" + text[body_start:]).encode("utf-8")
     match = _NAME_RE.search(text)
     if match:
         return (text[: match.start()] + f"<name>{escaped}</name>" + text[match.end():]).encode("utf-8")
