@@ -220,6 +220,10 @@ class EnqueueRequest(BaseModel):
 
 class SendToDeviceRequest(BaseModel):
     target_dir: str | None = None
+    # Rebuild turn cues from geometry and send a planned course
+    # (GPX route + course points) instead of the raw track. Default
+    # on; falls back to the original file if geometry cannot parse.
+    include_turn_cues: bool = True
 
 
 class DeviceImportRequest(BaseModel):
@@ -2145,6 +2149,58 @@ async def api_import_device_trails(req: DeviceImportRequest) -> dict[str, Any]:
     return {"results": list(results)}
 
 
+def _course_payload(
+    gpx_bytes: bytes, course_name: str, include_turn_cues: bool
+) -> tuple[bytes, list[dict[str, Any]], str]:
+    """(bytes to send, cues, note). Cue build failure never blocks a
+    send: the original GPX goes instead, with the reason disclosed."""
+    if not include_turn_cues:
+        return gpx_bytes, [], ""
+    from app.course import build_course_gpx
+
+    try:
+        data, cues = build_course_gpx(gpx_bytes, course_name, True)
+        return data, cues, ""
+    except Exception as exc:
+        return gpx_bytes, [], f"Turn cues skipped ({exc}); sent original GPX."
+
+
+def _send_course_bytes(
+    gpx_bytes: bytes,
+    course_name: str,
+    target_dir: str,
+    devices_snapshot: Any,
+) -> Any:
+    """Stage course bytes under a sanitized name and copy to device
+    through the existing validated path (.bak rotation, MTP
+    fail-closed, detection snapshot reuse)."""
+    import tempfile
+
+    from app.share import sanitize_share_filename
+
+    filename = sanitize_share_filename(f"{course_name}.gpx", "course")
+    with tempfile.TemporaryDirectory(prefix="findtrails-course-") as tmp:
+        staged = Path(tmp) / filename
+        staged.write_bytes(gpx_bytes)
+        return copy_gpx_to_device(staged, target_dir, devices=devices_snapshot)
+
+
+def _resolve_device_target(target_dir: str) -> tuple[str, Any]:
+    """(target_dir, detection snapshot) or 404. Fail-closed: an
+    explicit target is validated by copy_gpx_to_device against the
+    detected/confirmed roots; no target means detect or refuse."""
+    target_dir = (target_dir or "").strip()
+    if target_dir:
+        return target_dir, None
+    devices = detect_usb_gps_devices() or detect_usb_gps_devices(force_refresh=True)
+    if not devices:
+        raise HTTPException(
+            status_code=404,
+            detail="No Garmin USB drive detected. Plug in your watch or use Garmin Connect / Explore.",
+        )
+    return devices[0]["target_dir"], devices
+
+
 @app.post("/api/trails/{trail_id}/send-to-usb")
 def api_send_to_usb(trail_id: int, req: SendToDeviceRequest) -> dict[str, Any]:
     trail = get_trail_by_id(trail_id, include_geojson=False)
@@ -2154,26 +2210,23 @@ def api_send_to_usb(trail_id: int, req: SendToDeviceRequest) -> dict[str, Any]:
     if not src_path.exists():
         raise HTTPException(status_code=404, detail="GPX file missing on disk")
 
-    target_dir = (req.target_dir or "").strip()
-    devices_snapshot = None
-    if not target_dir:
-        devices = detect_usb_gps_devices() or detect_usb_gps_devices(force_refresh=True)
-        devices_snapshot = devices
-        if not devices:
-            raise HTTPException(
-                status_code=404,
-                detail="No Garmin USB drive detected. Plug in your watch or use Garmin Connect / Explore.",
-            )
-        target_dir = devices[0]["target_dir"]
-
+    target_dir, devices_snapshot = _resolve_device_target(req.target_dir or "")
+    data, cues, note = _course_payload(
+        src_path.read_bytes(), trail["name"], req.include_turn_cues)
     try:
-        dest = copy_gpx_to_device(src_path, target_dir, devices=devices_snapshot)
+        if req.include_turn_cues and not note:
+            dest = _send_course_bytes(data, trail["name"], target_dir,
+                                      devices_snapshot)
+        else:
+            dest = copy_gpx_to_device(src_path, target_dir,
+                                      devices=devices_snapshot)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Failed to copy GPX to device: {exc}")
 
-    return {"status": "sent", "destination": str(dest), "filename": dest.name}
+    return {"status": "sent", "destination": str(dest), "filename": dest.name,
+            "turn_cues": len(cues), "note": note}
 
 
 @app.get("/api/strava/status")
@@ -2255,7 +2308,11 @@ async def api_strava_import(req: StravaImportRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="No Strava items selected.")
     settings = load_settings()
     results: list[dict[str, Any]] = []
-    for it in req.items:
+    for index, it in enumerate(req.items):
+        if index:
+            from app.strava import _STRAVA_PACE_S, _STRAVA_SLEEP
+
+            await _STRAVA_SLEEP(_STRAVA_PACE_S)
         try:
             gpx_bytes, fname = await download_strava_item_gpx(
                 it.kind, it.strava_id, it.name, settings
@@ -2278,6 +2335,62 @@ async def api_strava_import(req: StravaImportRequest) -> dict[str, Any]:
         except Exception as exc:
             results.append({"name": it.name, "status": "error", "message": str(exc)})
     return {"results": results}
+
+
+class StravaSendGarminRequest(BaseModel):
+    kind: str
+    strava_id: str
+    name: str
+    target_dir: str | None = None
+    include_turn_cues: bool = True
+    date_prefix: bool = False
+
+
+@app.post("/api/strava/send-to-garmin")
+async def api_strava_send_to_garmin(req: StravaSendGarminRequest) -> dict[str, Any]:
+    """One-click Strava starred segment/route -> Garmin course.
+
+    Downloads the geometry, rebuilds turn cues, and copies straight
+    to the device. No library import is required (disclosed in the
+    response); importing first remains available for dedup/records.
+    """
+    from datetime import date as _date
+
+    from app.strava import download_strava_item_gpx
+
+    settings = load_settings()
+    try:
+        gpx_bytes, _fname = await download_strava_item_gpx(
+            req.kind, req.strava_id, req.name, settings)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Strava download failed: {exc}")
+
+    course_name = req.name.strip() or "Strava Course"
+    if req.date_prefix and not course_name[:10].replace("-", "").isdigit():
+        course_name = f"{_date.today().isoformat()} {course_name}"
+    data, cues, note = _course_payload(gpx_bytes, course_name,
+                                       req.include_turn_cues)
+    target_dir, devices_snapshot = _resolve_device_target(req.target_dir or "")
+    try:
+        dest = _send_course_bytes(data, course_name, target_dir,
+                                  devices_snapshot)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to copy course to device: {exc}")
+    return {
+        "status": "sent",
+        "destination": str(dest),
+        "filename": dest.name,
+        "course_name": course_name,
+        "turn_cues": len(cues),
+        "cues": [{"kind": c["kind"], "distance_m": c["distance_m"]}
+                 for c in cues],
+        "imported_to_library": False,
+        "note": note,
+    }
 
 
 @app.post("/api/trails/{trail_id}/send-to-strava")
@@ -3101,6 +3214,7 @@ class TripExportRequest(BaseModel):
 class TripSendRequest(BaseModel):
     target_dir: str | None = None
     date_prefix: bool = True
+    include_turn_cues: bool = True
 
 
 def _trip_or_404(trip_id: int, include_geojson: bool = False) -> dict[str, Any]:
@@ -3337,6 +3451,14 @@ def api_send_trip_to_usb(trip_id: int, req: TripSendRequest) -> dict[str, Any]:
                 errors.append({"name": member["name"], "error": "GPX file missing on disk"})
                 continue
             filename, data = payload
+            if req.include_turn_cues:
+                from app.trips import prefixed_course_name
+
+                course_name = (
+                    prefixed_course_name(trip, member)
+                    if req.date_prefix else member["name"]
+                )
+                data, _cues, _note = _course_payload(data, course_name, True)
             stem, dot, ext = filename.rpartition(".")
             n = 2
             while filename.lower() in used_names:

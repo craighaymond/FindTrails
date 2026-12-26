@@ -7459,9 +7459,9 @@ async function sendTrailsToUsb(trails, targetDir, devName, btn = null) {
       const out = await api(`/api/trails/${trails[0].id}/send-to-usb`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target_dir: targetDir }),
+        body: JSON.stringify({ target_dir: targetDir, include_turn_cues: document.getElementById("send-turn-cues")?.checked !== false }),
       });
-      toast(`Sent to ${devName || "Garmin"}! Copied to ${out.destination}`);
+      toast(`Sent to ${devName || "Garmin"}! Copied to ${out.destination}${out.turn_cues ? ` (${out.turn_cues} turn cues)` : ""}${out.note ? ` — ${out.note}` : ""}`);
       closeSendModal();
     } catch (err) {
       toast(err.message, "err");
@@ -7492,7 +7492,7 @@ async function sendTrailsToUsb(trails, targetDir, devName, btn = null) {
         await api(`/api/trails/${t.id}/send-to-usb`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ target_dir: targetDir }),
+          body: JSON.stringify({ target_dir: targetDir, include_turn_cues: document.getElementById("send-turn-cues")?.checked !== false }),
           signal: ctrl.signal,
         });
         sent++;
@@ -11343,7 +11343,7 @@ if (_settingsTabBtn) {
 /* ==================== STRAVA OAUTH, IMPORT & UPLOAD ==================== */
 let stravaItems = [];
 const stravaSelectedKeys = new Set();
-const stravaActiveKinds = new Set(["Routes"]);
+const stravaActiveKinds = new Set(["Routes", "Segments"]);
 
 function updateStravaStatusUI(s) {
   const pill = document.getElementById("strava-status-pill");
@@ -11421,12 +11421,13 @@ function getFilteredStravaItems() {
 function renderStravaKindFilters() {
   const wrap = document.getElementById("strava-kind-filters");
   if (!wrap) return;
-  const counts = { Routes: 0, Activities: 0 };
+  const counts = { Routes: 0, Segments: 0, Activities: 0 };
   for (const it of stravaItems) counts[it.kind] = (counts[it.kind] || 0) + 1;
-  wrap.innerHTML = ["Routes", "Activities"]
+  wrap.innerHTML = ["Routes", "Segments", "Activities"]
     .map((k) => {
       const on = stravaActiveKinds.has(k);
-      return `<button type="button" class="filter-chip ${on ? "active" : ""}" data-strava-kind="${k}">${k} (${counts[k] || 0})</button>`;
+      const label = k === "Segments" ? "★ Starred Segments" : k;
+      return `<button type="button" class="filter-chip ${on ? "active" : ""}" data-strava-kind="${k}">${label} (${counts[k] || 0})</button>`;
     })
     .join("");
   wrap.querySelectorAll(".filter-chip").forEach((btn) => {
@@ -11455,11 +11456,11 @@ function renderStravaList() {
   impBtn.textContent = `↓ Import Selected (${stravaSelectedKeys.size})`;
 
   if (!stravaItems.length) {
-    listEl.innerHTML = `<div class="empty-state small">No Strava routes or GPS activities found.</div>`;
+    listEl.innerHTML = `<div class="empty-state small">No Strava routes, starred segments, or GPS activities found.</div>`;
     return;
   }
   if (!visible.length) {
-    listEl.innerHTML = `<div class="empty-state small">No items match the selected filter — click <b>Routes</b> or <b>Activities</b> above.</div>`;
+    listEl.innerHTML = `<div class="empty-state small">No items match the selected filter — click <b>Routes</b>, <b>★ Starred Segments</b>, or <b>Activities</b> above.</div>`;
     return;
   }
   listEl.innerHTML = visible
@@ -11469,9 +11470,10 @@ function renderStravaList() {
         <div class="device-trail-row ${checked ? "selected-row" : ""}" data-skey="${escapeHtml(it.item_key)}" tabindex="0" role="button" aria-pressed="${checked}" aria-label="${escapeHtml(it.name)}">
           <input type="checkbox" class="strava-row-check" ${checked ? "checked" : ""} aria-label="Select ${escapeHtml(it.name)} for import" />
           <div style="flex:1;">
-            <b>${escapeHtml(it.name)}</b>
-            <div class="muted small">${escapeHtml(it.kind)} • ${escapeHtml(it.sport)}${it.date ? ` • ${escapeHtml(it.date)}` : ""} • ${fmtDist(it.distance_km)}${it.elevation_gain_m > 0 ? ` • ↗ ${fmtElev(it.elevation_gain_m)}` : ""}</div>
+            <b>${it.starred ? "★ " : ""}${escapeHtml(it.name)}</b>
+            <div class="muted small">${escapeHtml(it.kind === "Segments" ? "Starred Segment" : it.kind)} • ${escapeHtml(it.sport)}${it.place ? ` • ${escapeHtml(it.place)}` : ""}${it.date ? ` • ${escapeHtml(it.date)}` : ""} • ${fmtDist(it.distance_km)}${it.elevation_gain_m > 0 ? ` • ↗ ${fmtElev(it.elevation_gain_m)}` : ""}${it.average_grade != null ? ` • ${escapeHtml(it.average_grade)}% avg` : ""}${it.pr_elapsed_s ? ` • PR ${escapeHtml(fmtPrTime(it.pr_elapsed_s))}` : ""}${it.effort_count ? ` • ${escapeHtml(it.effort_count)} efforts` : ""}</div>
           </div>
+          ${it.kind !== "Activities" ? `<button class="btn btn-sm" type="button" data-strava-garmin="${escapeHtml(it.item_key)}" title="Send to a plugged-in Garmin as a course with turn cues (no library import needed)">→ Garmin</button>` : ""}
           <span class="mini-tag" style="background:rgba(252,76,2,0.16);color:#fb923c;">Strava</span>
         </div>
       `;
@@ -11485,6 +11487,11 @@ function renderStravaList() {
       else stravaSelectedKeys.add(k);
       renderStravaList();
     });
+    const garminBtn = row.querySelector("[data-strava-garmin]");
+    if (garminBtn) garminBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      sendStravaItemToGarmin(row.dataset.skey, garminBtn);
+    });
     const check = row.querySelector(".strava-row-check");
     if (check) check.addEventListener("change", () => {
       const k = row.dataset.skey;
@@ -11496,10 +11503,39 @@ function renderStravaList() {
   _restoreFocusKey(listEl, _stravaFocusKey);
 }
 
+function fmtPrTime(seconds) {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = String(s % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+}
+
+async function sendStravaItemToGarmin(itemKey, btn) {
+  const it = stravaItems.find((x) => x.item_key === itemKey);
+  if (!it) return;
+  if (!_setBtnBusy(btn, true, "Sending…")) return;
+  try {
+    const out = await api("/api/strava/send-to-garmin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: it.kind, strava_id: it.strava_id, name: it.name,
+        include_turn_cues: document.getElementById("strava-turn-cues")?.checked !== false,
+      }),
+    });
+    toast(`✓ Sent "${out.course_name}" to Garmin (${out.turn_cues} turn cues) — no library import needed.${out.note ? ` ${out.note}` : ""}`, "ok");
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    _setBtnBusy(btn, false);
+  }
+}
+
 async function loadStravaItems() {
   const listEl = document.getElementById("strava-trails-list");
-  listEl.innerHTML = `<div class="empty-state small">Loading Routes &amp; Activities from Strava...</div>`;
-  bgTaskStart("strava-load", "Loading Strava Routes & Activities...");
+  listEl.innerHTML = `<div class="empty-state small">Loading Routes, Starred Segments &amp; Activities from Strava...</div>`;
+  bgTaskStart("strava-load", "Loading Strava Routes, Segments & Activities...");
   try {
     const res = await api("/api/strava/items");
     stravaItems = res.items || [];
@@ -14241,7 +14277,7 @@ async function sendTripToDevice() {
     const out = await api(`/api/trips/${trip.id}/send-to-usb`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ date_prefix: datePrefix }),
+      body: JSON.stringify({ date_prefix: datePrefix, include_turn_cues: document.getElementById("trip-turn-cues")?.checked !== false }),
     });
     const sent = (out.sent || []).length;
     const errs = out.errors || [];

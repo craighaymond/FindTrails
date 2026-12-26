@@ -149,8 +149,110 @@ async def ensure_valid_strava_token(settings: AppSettings) -> str:
         return settings.strava_access_token
 
 
+# Strava rate limits: 100 requests / 15 min and 1000 / day per app
+# (read scope covers /segments/starred). Every API GET goes through
+# _strava_get: 429s retry honoring Retry-After (capped), and callers
+# pace paginated/bulk work with _STRAVA_PACE_S between requests so a
+# big starred list or bulk import does not burn the window at once.
+_STRAVA_PACE_S = 0.35
+_STRAVA_MAX_RETRIES = 3
+_STRAVA_SLEEP = asyncio.sleep
+
+
+async def _strava_get(client, url, headers, params=None, timeout=20.0):
+    """GET with 429 retry/backoff. Returns the final response."""
+    for attempt in range(_STRAVA_MAX_RETRIES + 1):
+        resp = await client.get(url, headers=headers, params=params,
+                                timeout=timeout)
+        if resp.status_code != 429 or attempt == _STRAVA_MAX_RETRIES:
+            return resp
+        retry_after = resp.headers.get("retry-after") or resp.headers.get("Retry-After")
+        try:
+            wait = float(retry_after) if retry_after else 2.0 ** attempt
+        except (TypeError, ValueError):
+            wait = 2.0 ** attempt
+        await _STRAVA_SLEEP(min(max(wait, 0.1), 60.0))
+    return resp  # pragma: no cover
+
+
+def _segment_item(seg: dict[str, Any]) -> dict[str, Any] | None:
+    sid = str(seg.get("id") or "")
+    if not sid:
+        return None
+    pr = seg.get("athlete_pr_effort") or {}
+    pr_time = pr.get("elapsed_time") or seg.get("pr_time")
+    place = ", ".join(x for x in (seg.get("city"), seg.get("state"),
+                                  seg.get("country")) if x)
+    return {
+        "item_key": f"segment:{sid}",
+        "kind": "Segments",
+        "strava_id": sid,
+        "name": str(seg.get("name") or f"Strava Segment {sid}").strip(),
+        "sport": str(seg.get("activity_type") or "Segment"),
+        "distance_km": round(float(seg.get("distance") or 0.0) / 1000.0, 2),
+        "elevation_gain_m": round(float(seg.get("total_elevation_gain") or 0.0), 1),
+        "mtime": 0.0,
+        "date": str(pr.get("start_date_local") or pr.get("start_date") or "")[:10],
+        "starred": True,
+        "place": place,
+        "average_grade": seg.get("average_grade"),
+        "climb_category": seg.get("climb_category"),
+        "pr_elapsed_s": int(pr_time) if pr_time else None,
+        "effort_count": seg.get("effort_count"),
+        "athlete_count": seg.get("athlete_count"),
+        "star_count": seg.get("star_count"),
+    }
+
+
+async def list_starred_segments(settings, headers, client, per_page=100,
+                                max_items=500):
+    """All starred segments, paginated + paced. [] on API failure so
+    routes/activities still list (the caller surfaces partial data)."""
+    items: list[dict[str, Any]] = []
+    page = 1
+    while len(items) < max_items:
+        resp = await _strava_get(
+            client, f"{_STRAVA_API_BASE}/segments/starred", headers,
+            params={"per_page": per_page, "page": page}, timeout=20.0)
+        if resp.status_code != 200:
+            break
+        batch = resp.json() or []
+        for seg in batch:
+            item = _segment_item(seg)
+            if item:
+                items.append(item)
+        if len(batch) < per_page:
+            break
+        page += 1
+        await _STRAVA_SLEEP(_STRAVA_PACE_S)
+    return items[:max_items]
+
+
+def decode_polyline(encoded: str) -> list[list[float]]:
+    """Google encoded polyline (precision 5) -> [[lat, lon], ...]."""
+    points: list[list[float]] = []
+    index = lat = lon = 0
+    while index < len(encoded):
+        for is_lon in (False, True):
+            shift = result = 0
+            while True:
+                byte = ord(encoded[index]) - 63
+                index += 1
+                result |= (byte & 0x1F) << shift
+                shift += 5
+                if byte < 0x20:
+                    break
+            delta = ~(result >> 1) if result & 1 else (result >> 1)
+            if is_lon:
+                lon += delta
+            else:
+                lat += delta
+        points.append([lat / 1e5, lon / 1e5])
+    return points
+
+
 async def list_strava_items(settings: AppSettings, per_page: int = 60) -> list[dict[str, Any]]:
-    """Fetch both Saved Routes and recent GPS Activities from the connected Strava account."""
+    """Saved Routes (starred flagged), starred Segments, recent Activities."""
     token = await ensure_valid_strava_token(settings)
     headers = {"Authorization": f"Bearer {token}"}
     client = get_async_client()
@@ -160,9 +262,10 @@ async def list_strava_items(settings: AppSettings, per_page: int = 60) -> list[d
     # 1. Saved Routes
     if settings.strava_athlete_id:
         try:
-            r_resp = await client.get(
+            r_resp = await _strava_get(
+                client,
                 f"{_STRAVA_API_BASE}/athletes/{settings.strava_athlete_id}/routes",
-                headers=headers,
+                headers,
                 params={"per_page": per_page, "page": 1},
                 timeout=20.0,
             )
@@ -190,15 +293,25 @@ async def list_strava_items(settings: AppSettings, per_page: int = 60) -> list[d
                             "elevation_gain_m": round(float(rt.get("elevation_gain") or 0.0), 1),
                             "mtime": mtime,
                             "date": ts_str[:10] if len(ts_str) >= 10 else "",
+                            # Strava distinguishes starred routes on
+                            # the route summary itself.
+                            "starred": bool(rt.get("starred")),
                         }
                     )
         except Exception:
             pass
 
-    # 2. Recent Recorded Activities (with GPS coordinates)
-    a_resp = await client.get(
+    # 2. Starred Segments (paginated; read scope already granted).
+    try:
+        items.extend(await list_starred_segments(settings, headers, client))
+    except Exception:
+        pass
+
+    # 3. Recent Recorded Activities (with GPS coordinates)
+    a_resp = await _strava_get(
+        client,
         f"{_STRAVA_API_BASE}/athlete/activities",
-        headers=headers,
+        headers,
         params={"per_page": per_page, "page": 1},
         timeout=20.0,
     )
@@ -298,10 +411,46 @@ async def download_strava_item_gpx(
     headers = {"Authorization": f"Bearer {token}"}
     client = get_async_client()
 
+    if kind.lower().startswith("segment"):
+        # Segment geometry: streams (latlng+altitude) preferred, the
+        # detail polyline as fallback when streams are unavailable.
+        seg_resp = await _strava_get(
+            client, f"{_STRAVA_API_BASE}/segments/{clean_id}", headers,
+            timeout=20.0)
+        seg_resp.raise_for_status()
+        seg = seg_resp.json() or {}
+        latlng: list[list[float]] = []
+        altitude = None
+        try:
+            st_resp = await _strava_get(
+                client, f"{_STRAVA_API_BASE}/segments/{clean_id}/streams",
+                headers,
+                params={"keys": "latlng,altitude", "key_by_type": "true"},
+                timeout=25.0)
+            if st_resp.status_code == 200:
+                streams = st_resp.json() or {}
+                latlng = (streams.get("latlng") or {}).get("data") or []
+                altitude = (streams.get("altitude") or {}).get("data") or None
+        except Exception:
+            latlng = []
+        if len(latlng) < 2:
+            polyline = str((seg.get("map") or {}).get("polyline") or "")
+            latlng = decode_polyline(polyline) if polyline else []
+            altitude = None
+        return build_gpx_from_strava_streams(
+            name=str(seg.get("name") or name),
+            sport=str(seg.get("activity_type") or ""),
+            start_date_iso="",
+            latlng=latlng,
+            altitude=altitude,
+            time_offsets=None,
+        )
+
     if kind.lower().startswith("route"):
-        resp = await client.get(
+        resp = await _strava_get(
+            client,
             f"{_STRAVA_API_BASE}/routes/{clean_id}/export_gpx",
-            headers=headers,
+            headers,
             timeout=25.0,
         )
         resp.raise_for_status()
@@ -309,17 +458,19 @@ async def download_strava_item_gpx(
         return resp.content, f"{safe_name}.gpx"
 
     # Recorded activity -> fetch metadata + GPS/altitude/time streams
-    act_resp = await client.get(
+    act_resp = await _strava_get(
+        client,
         f"{_STRAVA_API_BASE}/activities/{clean_id}",
-        headers=headers,
+        headers,
         timeout=20.0,
     )
     act_resp.raise_for_status()
     act = act_resp.json()
 
-    st_resp = await client.get(
+    st_resp = await _strava_get(
+        client,
         f"{_STRAVA_API_BASE}/activities/{clean_id}/streams",
-        headers=headers,
+        headers,
         params={"keys": "latlng,altitude,time", "key_by_type": "true"},
         timeout=25.0,
     )

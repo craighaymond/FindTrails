@@ -239,6 +239,7 @@
               <button class="btn" id="btn-trip-export" type="button" title="Download this trip's GPX files as a .zip">Export .zip</button>
               <button class="btn" id="btn-trip-share" type="button" aria-haspopup="menu" aria-expanded="false" title="Share, copy, reveal, or download this trip's GPX files">Share…</button>
               <label class="trips-archived-toggle" title="Prefix course names with their trip date (2027-04-12 Trail Name) so they sort chronologically on the device. Copies only — library trails are untouched."><input type="checkbox" id="trip-date-prefix" checked /> Date-prefix names</label>
+              <label class="trips-archived-toggle" title="Rebuild Left/Right course points from each trail's geometry so the watch prompts at turns."><input type="checkbox" id="trip-turn-cues" checked /> Turn cues</label>
               <button class="btn btn-sm btn-ghost" id="btn-trip-edit" type="button">Edit details</button>
               <button class="btn btn-sm btn-ghost" id="btn-trip-duplicate" type="button">Duplicate</button>
               <button class="btn btn-sm btn-ghost" id="btn-trip-archive" type="button">Archive</button>
@@ -843,6 +844,7 @@
             <button class="btn btn-sm btn-ghost" id="btn-refresh-usb" type="button">Refresh USB</button>
           </div>
         </div>
+        <label class="trips-archived-toggle" title="Rebuild Left/Right course points from the trail geometry so the watch prompts at turns. Sent as a planned course; your library file is untouched."><input type="checkbox" id="send-turn-cues" checked /> Include turn cues</label>
         <div id="usb-devices-list" class="device-list"></div>
       </div>
 
@@ -1408,8 +1410,8 @@
     <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="strava-sync-title" tabindex="-1">
       <div class="modal-header">
         <div>
-          <h3 style="color:#fb923c;" id="strava-sync-title">Strava Routes &amp; Activities</h3>
-          <div class="muted small" id="strava-sync-subtitle">Import your saved Strava Routes or recorded GPS Activities into My Trails</div>
+          <h3 style="color:#fb923c;" id="strava-sync-title">Strava Routes, Starred Segments &amp; Activities</h3>
+          <div class="muted small" id="strava-sync-subtitle">Import saved Routes, ★ starred Segments, or recorded Activities — or send a segment/route straight to your Garmin as a course with turn cues</div>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
           <button class="btn btn-sm" id="btn-refresh-strava" type="button">↻ Refresh</button>
@@ -1438,6 +1440,7 @@
         </div>
       </div>
 
+      <label class="trips-archived-toggle" title="Rebuild Left/Right course points from the segment/route geometry so the watch prompts at turns."><input type="checkbox" id="strava-turn-cues" checked /> Include turn cues when sending to Garmin</label>
       <div id="strava-trails-list" class="device-trails-list">
         <div class="empty-state small">Connect Strava in <b>Settings</b> to browse your Routes &amp; Activities.</div>
       </div>
