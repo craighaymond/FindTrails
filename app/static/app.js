@@ -1618,6 +1618,7 @@ function refreshTerrainAfterBasemapSwitch(map, terrainSourceId, chosenSourceId, 
       const activeSrc = map._activeDemSourceId || terrainSourceId;
       // Force MapLibre's 3D terrain Render-To-Texture drape cache to re-bake with the newly visible raster tiles
       map.setTerrain(null);
+      map._terrainExaggeration = 1.2;
       map.setTerrain({ source: activeSrc, exaggeration: 1.2 });
     } catch {}
     map.triggerRepaint();
@@ -1773,12 +1774,137 @@ function syncTerrainHelpPosition() {
   card.classList.toggle("drawer-closed", drawer.classList.contains("hidden"));
 }
 
+/* ---- 3D camera floor guard ----
+   In pitched terrain mode the camera can end up below the draped terrain
+   (zooming into a slope, tilting at high zoom), which renders as clipping
+   through the ground. After movement settles we compare the camera altitude
+   against the terrain elevation under the camera and, if it is below ground
+   plus a clearance margin, ease pitch down (then zoom out if pitch alone is
+   not enough) until it clears. Checks run on moveend/idle only — never
+   per-frame and never mid-gesture, so it cannot fight a drag. */
+
+const CAMERA_FLOOR_MIN_PITCH = 15; // don't flatten past this; zoom out instead
+const CAMERA_FLOOR_MAX_ZOOM_OUT = 2.5; // per correction; rechecked after
+
+// Public-API camera estimate (fallback): MapLibre's default fov makes the
+// camera-to-center distance 1.5x the canvas height in pixels.
+function _cameraEstimate(centerLng, centerLat, zoom, pitchDeg, bearingDeg, heightPx, targetElevM) {
+  const worldPx = 512 * Math.pow(2, zoom);
+  const metersPerPx = (Math.cos((centerLat * Math.PI) / 180) * 40075016.686) / worldPx;
+  const camDistPx = 1.5 * heightPx;
+  const pitch = (pitchDeg * Math.PI) / 180;
+  const altitude = (targetElevM || 0) + camDistPx * Math.cos(pitch) * metersPerPx;
+  const offsetM = camDistPx * Math.sin(pitch) * metersPerPx;
+  const bearing = (bearingDeg * Math.PI) / 180;
+  // Camera sits opposite the bearing direction from the center.
+  const dLat = (-Math.cos(bearing) * offsetM) / 111319.49;
+  const dLng = (-Math.sin(bearing) * offsetM) /
+    (111319.49 * Math.max(0.01, Math.cos((centerLat * Math.PI) / 180)));
+  return { lng: centerLng + dLng, lat: centerLat + dLat, altitude };
+}
+
+// Pure clearance math. Returns null when clear, else the minimal
+// {pitch, zoom} correction. Margin covers near-plane clipping, which starts
+// before the camera is mathematically below ground.
+function _cameraFloorPlan({ altitudeM, groundM, exaggeration, pitchDeg, zoom, targetElevM }) {
+  if (!Number.isFinite(altitudeM) || !Number.isFinite(groundM)) return null;
+  const marginM = Math.max(30, altitudeM * 0.03);
+  const requiredAltM = groundM * (exaggeration || 1) + marginM;
+  const deficitM = requiredAltM - altitudeM;
+  if (deficitM <= 5) return null; // hysteresis: ignore borderline grazes
+  const target = targetElevM || 0;
+  const aboveM = Math.max(1, altitudeM - target);
+  const requiredAboveM = Math.max(aboveM, requiredAltM - target);
+  const ratio = requiredAboveM / aboveM;
+  const pitchRad = (pitchDeg * Math.PI) / 180;
+  const cosNew = Math.cos(pitchRad) * ratio;
+  let pitch = pitchDeg;
+  let newZoom = zoom;
+  if (cosNew <= Math.cos((CAMERA_FLOOR_MIN_PITCH * Math.PI) / 180)) {
+    pitch = (Math.acos(Math.min(1, cosNew)) * 180) / Math.PI;
+  } else {
+    pitch = Math.min(pitchDeg, CAMERA_FLOOR_MIN_PITCH);
+    const pitchGain = Math.cos((pitch * Math.PI) / 180) / Math.cos(pitchRad);
+    const zoomOut = Math.min(CAMERA_FLOOR_MAX_ZOOM_OUT, Math.log2(ratio / pitchGain));
+    newZoom = Math.max(0, zoom - Math.max(0, zoomOut));
+  }
+  return { pitch, zoom: newZoom, deficitM, marginM, requiredAltM };
+}
+
+function attachCameraFloorGuard(map, isTerrainActive) {
+  if (!map) return;
+  map._cameraFloorIsActive = isTerrainActive;
+  if (map._cameraFloorGuardAttached) return;
+  map._cameraFloorGuardAttached = true;
+  let scheduled = null;
+  let correcting = false;
+  let corrections = 0;
+
+  const check = () => {
+    scheduled = null;
+    try {
+      if (!map._cameraFloorIsActive || !map._cameraFloorIsActive()) return;
+      if (map.getPitch() <= 1 || !map.getTerrain()) return;
+      if (typeof map.queryTerrainElevation !== "function") return;
+      let cam = null;
+      const t = map.transform;
+      if (t && typeof t.getCameraAltitude === "function" &&
+          typeof t.getCameraLngLat === "function") {
+        // Internal but exact in vendored MapLibre 5.24.2 (verified headless);
+        // the estimate below is the fallback if a future bump removes it.
+        const ll = t.getCameraLngLat();
+        cam = { lng: ll.lng, lat: ll.lat, altitude: t.getCameraAltitude() };
+      } else {
+        const c = map.getCenter();
+        const h = (map.getCanvas() && map.getCanvas().clientHeight) || 600;
+        cam = _cameraEstimate(c.lng, c.lat, map.getZoom(), map.getPitch(),
+          map.getBearing(), h,
+          typeof map.getCameraTargetElevation === "function"
+            ? map.getCameraTargetElevation() : 0);
+      }
+      const groundM = map.queryTerrainElevation([cam.lng, cam.lat]);
+      if (groundM == null) return; // DEM not loaded there yet: no action
+      const plan = _cameraFloorPlan({
+        altitudeM: cam.altitude,
+        groundM,
+        exaggeration: map._terrainExaggeration ?? 1.2,
+        pitchDeg: map.getPitch(),
+        zoom: map.getZoom(),
+        targetElevM: typeof map.getCameraTargetElevation === "function"
+          ? map.getCameraTargetElevation() : 0,
+      });
+      if (!plan || corrections >= 3) return;
+      corrections += 1;
+      correcting = true;
+      map.once("moveend", () => { correcting = false; schedule(80); });
+      map.easeTo({
+        pitch: plan.pitch,
+        zoom: plan.zoom,
+        duration: motionDuration(450),
+        essential: false,
+      });
+    } catch {}
+  };
+  const schedule = (ms) => {
+    if (scheduled) clearTimeout(scheduled);
+    scheduled = setTimeout(check, ms);
+  };
+  map.on("movestart", (e) => {
+    if (e && e.originalEvent) corrections = 0; // user gesture: fresh budget
+  });
+  map.on("moveend", () => { if (!correcting) schedule(120); });
+  // DEM tiles may arrive after the move settles; idle catches that case.
+  map.on("idle", () => { if (!correcting) schedule(120); });
+}
+
 let _terrainDemSeq = 0;
 
 function enable3DTerrainSafely(map, demSourceId, isTerrainActive, opts = {}) {
   if (!map || !isTerrainActive()) return;
   const exaggeration = opts.exaggeration ?? 1.2;
   const suppressScan = opts.onBeforeMove || (() => {});
+  map._terrainExaggeration = exaggeration;
+  attachCameraFloorGuard(map, isTerrainActive);
 
   // Proven MapLibre GL JS v5 fix for high-elevation 3D terrain blackouts:
   // 1) Wait for mercator projection to settle (idle),
