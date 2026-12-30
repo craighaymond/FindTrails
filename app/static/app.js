@@ -11879,6 +11879,7 @@ function renderEditorGeometry(opts) {
         el.addEventListener("click", (ev) => {
           ev.stopPropagation();
           _editorSuppressMapClickUntil = Date.now() + 350;
+          if (_editorArmedClick({ lat: pt.lat, lng: pt.lon })) return;
           _selectEditorVertex(sIdx, pIdx);
           el.focus({ preventScroll: true });
         });
@@ -11905,6 +11906,7 @@ function renderEditorGeometry(opts) {
           ev.preventDefault();
           ev.stopPropagation();
           _editorSuppressMapClickUntil = Date.now() + 500;
+          if (_editorArmedClick({ lat: pt.lat, lng: pt.lon })) return;
           _selectEditorVertex(sIdx, pIdx);
         });
         marker.on("dragstart", () => {
@@ -12362,6 +12364,28 @@ function _findEditorInsertPoint(lngLat, maxPx = 16) {
   return best;
 }
 
+
+// Armed one-shot map actions (trim-to-click, Extract Center, split):
+// a click on a vertex marker must count as the armed click at that
+// point, not select the vertex -- markers cover the line exactly where
+// users aim (P0 UX harness scenarios 2/3).
+function _editorArmedClick(lngLat) {
+  if (editorCenterCut && editorCenterCut.active) {
+    _handleCenterCutClick(lngLat);
+    return true;
+  }
+  if (editorTrimClickTarget) {
+    _applyTrimClick(editorTrimClickTarget, lngLat);
+    return true;
+  }
+  if (editorSplitArmed) {
+    editorSplitArmed = false;
+    _splitSelectedSegmentAt(lngLat);
+    return true;
+  }
+  return false;
+}
+
 function _editorMoveModeLineTap(lngLat) {
   const hit = _findEditorInsertPoint(lngLat);
   if (!hit) return false;
@@ -12814,19 +12838,7 @@ function ensureEditorMap() {
       if (editorIsBoxZoom || Date.now() < _editorSuppressMapClickUntil) return;
       editorLastClickLngLat = { lat: e.lngLat.lat, lon: e.lngLat.lng };
       if (editorSpaceHeld) return; // that click was a pan
-      if (editorCenterCut && editorCenterCut.active) {
-        _handleCenterCutClick(e.lngLat);
-        return;
-      }
-      if (editorTrimClickTarget) {
-        _applyTrimClick(editorTrimClickTarget, e.lngLat);
-        return;
-      }
-      if (editorSplitArmed) {
-        editorSplitArmed = false;
-        _splitSelectedSegmentAt(e.lngLat);
-        return;
-      }
+      if (_editorArmedClick(e.lngLat)) return;
       if (editorMode === "move") {
         const box = [[e.point.x - 6, e.point.y - 6], [e.point.x + 6, e.point.y + 6]];
         const hits = editorMap.queryRenderedFeatures(box, { layers: ["ed-lines-main", "ed-lines-modified", "ed-lines-added"] });

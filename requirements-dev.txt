@@ -1,2 +1,5 @@
 -r requirements.txt
 pytest>=8.0
+# Optional: P0 editor UX harness (tests/test_editor_p0_ux.py); also needs
+# `playwright install chromium` -- the harness skips without a browser.
+playwright>=1.40
