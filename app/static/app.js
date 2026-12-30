@@ -10898,6 +10898,7 @@ let editorSelectedVertex = null; // { sIdx, pIdx } | null
 let editorUndoStack = [];
 let editorRedoStack = [];
 const EDITOR_UNDO_CAP = 50;
+const EDITOR_MARKER_BUDGET = 1200; // max vertex DOM markers rendered at once
 let _editorSuppressMapClickUntil = 0;
 let _editorTouchTap = null;
 let _editorLastNudge = null; // { sIdx, pIdx, at } for undo coalescing
@@ -10907,6 +10908,7 @@ let editorLastClickLngLat = null; // {lat, lon} of last map click (split/trim ta
 let editorSplitArmed = false; // next map click splits the selected segment there
 let editorTrimClickTarget = null; // "start" | "end" | null: next click sets that global trim
 let editorCenterCut = null; // null | { active: true, pointA: loc|null, pointB: loc|null, preview: obj|null }
+let editorRotateArmed = false; // next map click rotates a closed loop to start there
 let editorSpaceHeld = false; // hold-space temporary pan in any mode
 let editorRightPan = null; // right-drag pan state {startX, startY, centerPx}
 let _editorSnapCache = null; // { zoom, index } projected-point grid; see _findEditorSnapPoint
@@ -11610,6 +11612,124 @@ function _bulkSegmentRangeOpJs(segments, origins, trims, fromNum, toNum, mode) {
     keptCount: keepIdx.length,
   };
 }
+function _rotateLoopStartJs(segments, origins, lat, lon, gapThresholdM = 60) {
+  // Rotate a closed loop so it starts (and ends) at the point nearest
+  // (lat, lon) -- e.g. the user's parking spot -- preserving direction,
+  // distance and gain. Multi-segment loops are flattened when every
+  // joint is contiguous (<= gapThresholdM); a genuinely disconnected
+  // trail or an open (non-loop) route is refused with { error } rather
+  // than silently bridged. The new start is interpolated on its edge
+  // (ele/time interpolated, HR from the nearer vertex), so the split
+  // edge's two halves sum to the original edge: distance/gain are
+  // unchanged up to haversine rounding. Timestamps are restamped
+  // monotonic with the original start time and total duration kept.
+  if (!segments || !segments.length) return { error: "No trail loaded." };
+  const flat = [];
+  for (let s = 0; s < segments.length; s++) {
+    const seg = segments[s] || [];
+    if (seg.length < 2) return { error: "A segment has fewer than 2 points." };
+    if (s > 0) {
+      const gapM = _haversineKmJs(flat[flat.length - 1], seg[0]) * 1000;
+      if (gapM > gapThresholdM) {
+        return { error: `Segments ${s} and ${s + 1} are ${Math.round(gapM)} m apart — rotate needs one contiguous loop.` };
+      }
+    }
+    for (const p of seg) {
+      if (flat.length && _sameCoordJs(flat[flat.length - 1], p)) continue;
+      flat.push({ ...p });
+    }
+  }
+  if (flat.length < 4) return { error: "Loop needs at least 4 points to rotate." };
+  const closureGapM = _haversineKmJs(flat[flat.length - 1], flat[0]) * 1000;
+  if (closureGapM > gapThresholdM) {
+    return {
+      error: `Not a closed loop: start and end are ${Math.round(closureGapM)} m apart ` +
+        `(Close Loop first, or rotate only works on loops).`,
+      closureGapM: Math.round(closureGapM),
+    };
+  }
+  // Distinct loop vertices: drop the closing duplicate of the start.
+  const loop = _sameCoordJs(flat[flat.length - 1], flat[0]) ? flat.slice(0, -1) : flat;
+  if (loop.length < 3) return { error: "Loop needs at least 3 distinct points to rotate." };
+
+  // Include the closing edge (last -> first) as a clickable edge.
+  const loc = _nearestFlattenedLocationJs([[...loop, loop[0]]], lat, lon);
+  if (!loc) return { error: "Could not locate that point on the loop." };
+  const startPt = { ...loc.point };
+  const a = loop[loc.ptIdx];
+  const b = loop[(loc.ptIdx + 1) % loop.length];
+  if (startPt.hr == null) {
+    const nearer = loc.t <= 0.5 ? a : b;
+    if (nearer.hr != null) startPt.hr = nearer.hr;
+  }
+
+  // Wrap order: start, vertices after the split edge, ..., vertices
+  // before it, start again. When the click lands on a vertex (t~0)
+  // that vertex is the start and is not duplicated mid-sequence.
+  const rotated = [startPt];
+  const n = loop.length;
+  const firstAfter = loc.t <= 1e-6 ? loc.ptIdx + 1 : loc.ptIdx + 1;
+  for (let k = 0; k < n; k++) {
+    const idx = (firstAfter + k) % n;
+    if (loc.t <= 1e-6 && idx === loc.ptIdx) continue;
+    if (_sameCoordJs(rotated[rotated.length - 1], loop[idx])) continue;
+    rotated.push({ ...loop[idx] });
+  }
+  rotated.push({ ...startPt });
+
+  // Restamp times: keep original start + duration, pacing follows the
+  // rotation (offset by the new start's position in the original).
+  const times = flat.map((p) => (p.time ? Date.parse(p.time) : NaN))
+    .filter((ms) => Number.isFinite(ms));
+  if (times.length >= 2) {
+    const t0 = Math.min(...times);
+    const duration = Math.max(...times) - t0;
+    const locMs = startPt.time ? Date.parse(startPt.time) : NaN;
+    if (duration > 0 && Number.isFinite(locMs)) {
+      const offset = ((locMs - t0) % duration + duration) % duration;
+      let prev = null;
+      rotated.forEach((p, i) => {
+        if (i === rotated.length - 1) {
+          p.time = new Date(t0 + duration).toISOString();
+          return;
+        }
+        const ms = p.time ? Date.parse(p.time) : NaN;
+        if (!Number.isFinite(ms)) { p.time = null; return; }
+        let rel = ((ms - t0 - offset) % duration + duration) % duration;
+        if (i === 0) rel = 0;
+        let next = t0 + rel;
+        if (prev !== null && next <= prev) next = prev + 1;
+        p.time = new Date(next).toISOString();
+        prev = next;
+      });
+    }
+  }
+
+  const stats = (pts) => {
+    let km = 0, gainM = 0, lossM = 0;
+    for (let i = 1; i < pts.length; i++) {
+      km += _haversineKmJs(pts[i - 1], pts[i]);
+      if (pts[i - 1].ele != null && pts[i].ele != null) {
+        const d = Number(pts[i].ele) - Number(pts[i - 1].ele);
+        if (d > 0) gainM += d; else lossM += -d;
+      }
+    }
+    return { km, gainM, lossM };
+  };
+  const before = stats(flat);
+  const after = stats(rotated);
+  return {
+    segments: [rotated],
+    origins: ["modified"],
+    startPoint: { lat: startPt.lat, lon: startPt.lon },
+    closureGapM: Math.round(closureGapM),
+    distanceKm: after.km,
+    gainM: after.gainM,
+    lossM: after.lossM,
+    distanceDeltaM: Math.round((after.km - before.km) * 1000),
+    gainDeltaM: Math.round(after.gainM - before.gainM),
+  };
+}
 /* editor-segment-pure:end */
 
 function _editorPushUndoGuard() {
@@ -11634,6 +11754,7 @@ function _markSegmentModified(idx) {
 // Live-stats math: distance, elevation gain/loss (null elevations are
 // skipped — the next known elevation is compared with the last known one —
 // and counted as holes), and distance delta vs the original segments.
+const _editorOriginalKmCache = new WeakMap();
 function computeEditorStats(activeSegs, originalSegs) {
   let totalKm = 0;
   let totalPts = 0;
@@ -11660,11 +11781,17 @@ function computeEditorStats(activeSegs, originalSegs) {
   }
   let originalKm = null;
   if (originalSegs && originalSegs.length) {
-    originalKm = 0;
-    for (const seg of originalSegs) {
-      for (let i = 1; i < seg.length; i++) {
-        originalKm += haversineKmJs(seg[i - 1].lat, seg[i - 1].lon, seg[i].lat, seg[i].lon);
+    // Original geometry is immutable for the editor session; recomputing
+    // its length on every render/stats update doubled the 20k-pt cost.
+    originalKm = _editorOriginalKmCache.get(originalSegs);
+    if (originalKm === undefined) {
+      originalKm = 0;
+      for (const seg of originalSegs) {
+        for (let i = 1; i < seg.length; i++) {
+          originalKm += haversineKmJs(seg[i - 1].lat, seg[i - 1].lon, seg[i].lat, seg[i].lon);
+        }
       }
+      _editorOriginalKmCache.set(originalSegs, originalKm);
     }
   }
   return {
@@ -11835,6 +11962,9 @@ function renderEditorGeometry(opts) {
   if (!editorMap || !editorMapLoaded) return;
   const activeSegs = getTrimmedEditorSegments();
   const activeOrigins = getTrimmedOrigins();
+  const _totalPtsAll = editorSegments.reduce((acc, seg) => acc + seg.length, 0);
+  window.__editorMarkerStride = _totalPtsAll > EDITOR_MARKER_BUDGET
+    ? Math.ceil(_totalPtsAll / EDITOR_MARKER_BUDGET) : 1;
   const lineFeats = _editorLineFeatures(activeSegs, activeOrigins);
 
   editorMap.getSource("ed-lines").setData({ type: "FeatureCollection", features: lineFeats });
@@ -11867,6 +11997,9 @@ function renderEditorGeometry(opts) {
     `${stats.totalKm.toFixed(2)} km / ${mi.toFixed(2)} mi • ` +
     `gain ${Math.round(stats.gainM)} m (${gainFt} ft) • loss ${Math.round(stats.lossM)} m (${lossFt} ft)`;
   if (stats.eleHoles > 0) statsText += ` • ${stats.eleHoles} pt(s) missing elevation`;
+  if (window.__editorMarkerStride > 1) {
+    statsText += ` • handles every ${window.__editorMarkerStride}th pt`;
+  }
   if (stats.deltaKm !== null) {
     const sign = stats.deltaKm >= 0 ? "+" : "−";
     const absKm = Math.abs(stats.deltaKm);
@@ -11880,8 +12013,22 @@ function renderEditorGeometry(opts) {
   // Render a draggable handle for EVERY point in "move" mode.
   clearEditorMarkers();
   if (editorMode === "move") {
+    // Marker budget: one DOM marker per vertex is the editor's worst
+    // hot path (20k markers = ~28 s open in headless Chromium, drag
+    // frames >700 ms). Above the budget render every Nth handle plus
+    // segment endpoints and the selected vertex; line click/insert
+    // still resolves the exact nearest vertex, so editing precision
+    // is unchanged -- only handle density is decimated.
+    const totalMarkerPts = editorSegments.reduce((acc, seg) => acc + seg.length, 0);
+    const markerStride = totalMarkerPts > EDITOR_MARKER_BUDGET
+      ? Math.ceil(totalMarkerPts / EDITOR_MARKER_BUDGET) : 1;
+    window.__editorMarkerStride = markerStride;
     editorSegments.forEach((seg, sIdx) => {
       for (let pIdx = 0; pIdx < seg.length; pIdx++) {
+        const isSelectedPt = Boolean(editorSelectedVertex) &&
+          editorSelectedVertex.sIdx === sIdx && editorSelectedVertex.pIdx === pIdx;
+        if (markerStride > 1 && pIdx % markerStride !== 0 &&
+            pIdx !== seg.length - 1 && !isSelectedPt) continue;
         const pt = seg[pIdx];
         const el = document.createElement("div");
         const isSelected = Boolean(editorSelectedVertex) &&
@@ -11935,6 +12082,17 @@ function renderEditorGeometry(opts) {
         marker.on("dragstart", () => {
           _editorPushUndo();
           _selectEditorVertex(sIdx, pIdx);
+          // Cache line features + this vertex's coordinate slot so each
+          // drag event mutates one coordinate instead of rebuilding
+          // every feature from all segments (20k pts: ~16 ms/event).
+          const feats = _editorLineFeatures(getTrimmedEditorSegments(), getTrimmedOrigins());
+          const offsets = _editorTrimOffsets();
+          const feat = feats.find((f) => f.properties.idx === sIdx);
+          window.__editorDragLine = feat ? {
+            features: feats,
+            coords: feat.geometry.coordinates,
+            coordIdx: pIdx - (offsets[sIdx] || 0),
+          } : null;
         });
         marker.on("drag", () => {
           const ll = marker.getLngLat();
@@ -11952,15 +12110,26 @@ function renderEditorGeometry(opts) {
           if (curOrig === "original" || curOrig === "connector") {
             editorSegmentOrigins[sIdx] = "modified";
           }
-          // Fast line update without rebuilding markers mid-drag
-          editorMap.getSource("ed-lines").setData({
-            type: "FeatureCollection",
-            features: _editorLineFeatures(getTrimmedEditorSegments(), getTrimmedOrigins()),
-          });
+          // Fast line update without rebuilding markers mid-drag:
+          // mutate the dragged coordinate in the cached features.
+          const dragLine = window.__editorDragLine;
+          if (dragLine && dragLine.coords[dragLine.coordIdx]) {
+            dragLine.coords[dragLine.coordIdx] = [lon, lat];
+            editorMap.getSource("ed-lines").setData({
+              type: "FeatureCollection",
+              features: dragLine.features,
+            });
+          } else {
+            editorMap.getSource("ed-lines").setData({
+              type: "FeatureCollection",
+              features: _editorLineFeatures(getTrimmedEditorSegments(), getTrimmedOrigins()),
+            });
+          }
         });
         marker.on("dragend", () => {
           _editorSuppressMapClickUntil = Date.now() + 350;
           _showEditorSnapDot(null);
+          window.__editorDragLine = null;
           renderEditorGeometry();
         });
         editorVertexMarkers.push(marker);
@@ -12165,6 +12334,8 @@ function _updateSegmentToolbar() {
   if (trimEndBtn) trimEndBtn.classList.toggle("btn-primary", editorTrimClickTarget === "end");
   const centerBtn = document.getElementById("btn-ed-extract-center");
   if (centerBtn) centerBtn.classList.toggle("btn-primary", Boolean(editorCenterCut && editorCenterCut.active));
+  const rotateBtn = document.getElementById("btn-ed-rotate-start");
+  if (rotateBtn) rotateBtn.classList.toggle("btn-primary", editorRotateArmed);
   // Bulk segment range controls (enabled whenever there are 2+ segments)
   const segCount = editorSegments.length;
   const rFrom = document.getElementById("ed-seg-range-from");
@@ -12396,6 +12567,11 @@ function _findEditorInsertPoint(lngLat, maxPx = 16) {
 // point, not select the vertex -- markers cover the line exactly where
 // users aim (P0 UX harness scenarios 2/3).
 function _editorArmedClick(lngLat) {
+  if (editorRotateArmed) {
+    editorRotateArmed = false;
+    _applyRotateLoopStart(lngLat);
+    return true;
+  }
   if (editorCenterCut && editorCenterCut.active) {
     _handleCenterCutClick(lngLat);
     return true;
@@ -12579,13 +12755,14 @@ function _applyEditorDragPan() {
   }
 }
 
-function setEditorMode(mode) {
+function setEditorMode(mode, opts) {
   editorMode = mode;
   editorFreehandDrawing = false;
   editorLastDrawPx = null;
   editorSplitArmed = false;
   editorTrimClickTarget = null;
   editorCenterCut = null;
+  editorRotateArmed = false;
   document.querySelectorAll(".editor-mode-btn").forEach((b) => {
     const active = b.dataset.mode === mode;
     b.classList.toggle("btn-primary", active);
@@ -12601,7 +12778,7 @@ function setEditorMode(mode) {
   }
   _applyEditorDragPan();
   _updateEditorSnapAndPreview(null);
-  renderEditorGeometry();
+  if (!opts || opts.render !== false) renderEditorGeometry();
 }
 
 function setEditorView(viewKey) {
@@ -12620,7 +12797,9 @@ function setEditorView(viewKey) {
     });
   } else {
     editorMap.setTerrain(null);
-    editorMap.easeTo({ pitch: 0, bearing: 0, duration: motionDuration(450) });
+    if (editorMap.getPitch() !== 0 || editorMap.getBearing() !== 0) {
+      editorMap.easeTo({ pitch: 0, bearing: 0, duration: motionDuration(450) });
+    }
   }
   updateSatelliteDateBadge(editorMap, "editor-sat-date-badge", isSat);
 }
@@ -13102,7 +13281,10 @@ window.openGpxEditor = async (trailId) => {
     document.getElementById("editor-loading").classList.add("hidden");
     _setAriaBusy(document.querySelector("#editor-modal .modal-card"), false);
     ensureEditorMap();
-    setEditorMode("move");
+    // Mode/view state only; the timeout below does the single full
+    // render + fit (previously mode render + timeout render rebuilt
+    // every vertex marker twice per open).
+    setEditorMode("move", { render: false });
     setEditorView("2d-topo");
     setTimeout(() => {
       if (editorMap) {
@@ -13540,6 +13722,28 @@ function _applyTrimClick(target, lngLat) {
     : `Trimmed end from segment ${loc.segIdx + 1} (${res.keptKm.toFixed(2)} km / ${res.keptPoints} pts kept)`);
 }
 
+function _applyRotateLoopStart(lngLat) {
+  const activeSegs = getTrimmedEditorSegments();
+  const res = _rotateLoopStartJs(activeSegs, getTrimmedOrigins(), lngLat.lat, lngLat.lng, 60);
+  if (!res || res.error) {
+    toast(res && res.error ? res.error : "Could not rotate the loop start there.", "warn");
+    _updateSegmentToolbar();
+    return;
+  }
+  _editorPushUndoGuard();
+  editorSegments = res.segments.map((seg) => seg.map((p) => ({ ...p })));
+  editorSegmentOrigins = [...res.origins];
+  editorSegmentTrims = [{ start: 0, end: 0 }];
+  editorSelectedSegment = 0;
+  editorSelectedVertex = null;
+  syncEditorTrimSliders({ reset: true });
+  renderEditorGeometry();
+  toast(
+    `Loop start moved to ${res.startPoint.lat.toFixed(5)}, ${res.startPoint.lon.toFixed(5)} — ` +
+    `${res.distanceKm.toFixed(2)} km, gain ${Math.round(res.gainM)} m (unchanged, direction preserved)`
+  );
+}
+
 function _finishEditorDraftSeg() {
   if (editorDraftSeg.length < 2) {
     toast("Click at least 2 points on the map to create a segment.", "warn");
@@ -13579,6 +13783,7 @@ for (const [btnId, target] of [["btn-ed-trim-start-click", "start"], ["btn-ed-tr
     editorTrimClickTarget = editorTrimClickTarget === target ? null : target;
     editorSplitArmed = false;
     editorCenterCut = null;
+    editorRotateArmed = false;
     _updateSegmentToolbar();
     if (editorTrimClickTarget) {
       toast(target === "start"
@@ -13591,6 +13796,7 @@ document.getElementById("btn-ed-extract-center")?.addEventListener("click", () =
   const turningOn = !(editorCenterCut && editorCenterCut.active);
   editorTrimClickTarget = null;
   editorSplitArmed = false;
+  editorRotateArmed = false;
   editorCenterCut = turningOn ? { active: true, pointA: null, pointB: null, preview: null } : null;
   _updateSegmentToolbar();
   if (turningOn) {
@@ -13601,6 +13807,16 @@ document.getElementById("btn-ed-center-apply")?.addEventListener("click", _apply
 document.getElementById("btn-ed-center-cancel")?.addEventListener("click", () => {
   editorCenterCut = null;
   _updateSegmentToolbar();
+});
+document.getElementById("btn-ed-rotate-start")?.addEventListener("click", () => {
+  editorRotateArmed = !editorRotateArmed;
+  editorTrimClickTarget = null;
+  editorSplitArmed = false;
+  editorCenterCut = null;
+  _updateSegmentToolbar();
+  if (editorRotateArmed) {
+    toast("Rotate Start: click your parking spot on the closed loop to start (and end) there.", "ok");
+  }
 });
 document.getElementById("btn-ed-seg-range-del")?.addEventListener("click", () => _applyBulkSegmentRange("delete"));
 document.getElementById("btn-ed-seg-range-keep")?.addEventListener("click", () => _applyBulkSegmentRange("keep"));

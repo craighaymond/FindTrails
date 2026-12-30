@@ -98,7 +98,16 @@ def persona_fixtures() -> dict[str, bytes]:
         + [(33.415 + i * 0.0002, -111.891 + i * 0.0008, 360) for i in range(10)]
         + [(33.417 - i * 0.0017, -111.883 - i * 0.0017, 340 - i * 4) for i in range(10)]
     )
+    # Closed square loop (SW start) for rotate-start: parking on the
+    # north edge midpoint is the rotation target.
+    closed = [
+        (33.40, -111.90, 300), (33.405, -111.90, 350), (33.41, -111.90, 400),
+        (33.41, -111.895, 375), (33.41, -111.89, 350),
+        (33.405, -111.89, 335), (33.40, -111.89, 320),
+        (33.40, -111.895, 310), (33.40, -111.90, 300),
+    ]
     return {
+        "closedloop": _gpx("Closed Loop", [closed], times=True),
         "hiker": _gpx(
             "Hiker AllTrails Export", [hiker],
             waypoints=[(33.410, -111.894, 340, "Water", "Water Source"),
@@ -549,3 +558,39 @@ def test_p0_persona_fixtures_are_realistic():
     assert b"Water" in fx["hiker"] and b"<time>" not in fx["hiker"]
     assert fx["oab"].count(b"33.400000") >= 2  # duplicate coordinates
     assert json.dumps(sorted(fx))  # serializable inventory
+
+
+def test_p0_13_rotate_loop_start_to_parking(editor):
+    """Loop-start rotation: click parking spot, start/end move there,
+    distance/gain unchanged, direction preserved, undo exact."""
+    page = open_editor(editor, "closedloop")
+    before = flat(sequence(page))
+    stats_before = stats(page)
+    km_before = re.search(r"([\d.]+) km", stats_before).group(1)
+    gain_before = re.search(r"gain (\d+) m", stats_before).group(1)
+    page.click("#btn-ed-rotate-start")
+    map_click(page, 33.41, -111.895)  # north-edge parking spot (a vertex)
+    after = flat(sequence(page))
+    assert clicks(page) <= 4, clicks(page)
+    assert after[0] == [33.41, -111.895], after[:2]
+    assert after[-1] == after[0], "rotated loop must close at new start"
+    # Direction preserved: next vertex continues east along north edge.
+    assert after[1] == [33.41, -111.89], after[:3]
+    stats_after = stats(page)
+    assert re.search(r"([\d.]+) km", stats_after).group(1) == km_before
+    assert re.search(r"gain (\d+) m", stats_after).group(1) == gain_before
+    shot(editor, "13-rotate-start")
+    page.click("#btn-ed-undo")
+    page.wait_for_timeout(300)
+    assert flat(sequence(page)) == before, "undo did not restore exact loop"
+    close_editor(editor)
+
+
+def test_p0_13b_rotate_refuses_open_route(editor):
+    page = open_editor(editor, "hiker")
+    before = sequence(page)
+    page.click("#btn-ed-rotate-start")
+    mid = flat(before)[len(flat(before)) // 2]
+    map_click(page, mid[0], mid[1])
+    assert sequence(page) == before, "rotate mutated an open route"
+    close_editor(editor)
