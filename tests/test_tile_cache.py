@@ -400,14 +400,15 @@ def test_shared_fetch_survives_one_waiter_cancelling(tmp_path):
     assert result[0] == 200 and calls == 1
 
 
-def test_maps_have_light_placeholder_not_black():
+def test_maps_have_near_black_placeholder():
     from pathlib import Path
     js = (Path(__file__).parent.parent / "app" / "static" / "app.js").read_text()
     # One background placeholder per map style (library, discover,
-    # explore, preview, editor, trip): unloaded tiles show light gray,
-    # not the near-black app background.
+    # explore, preview, editor, trip): unloaded tiles show the
+    # original near-black app background (--bg #0f1419).
     assert js.count('"basemap-placeholder"') == 6
-    assert js.count('"background-color": "#dde3e6"') == 6
+    assert js.count('"background-color": "#0f1419"') == 6
+    assert "#dde3e6" not in js
     # No basemap raster layer fades in (fade delays pop-in).
     assert js.count('"raster-fade-duration": 0') >= 18
 
