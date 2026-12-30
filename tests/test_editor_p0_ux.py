@@ -201,7 +201,9 @@ def editor(tmp_path_factory):
             server.should_exit = True
             mp.undo()
             pytest.skip(f"Chromium unavailable: {exc}")
-        page = browser.new_page(viewport={"width": 1400, "height": 900})
+        context = browser.new_context(
+            viewport={"width": 1400, "height": 900}, has_touch=True)
+        page = context.new_page()
 
         def route(r):
             url = r.request.url
@@ -243,9 +245,11 @@ def open_editor(env, key: str):
         "document.getElementById('editor-live-stats').textContent.includes('pts')"
         " && !document.getElementById('editor-live-stats').textContent.startsWith('0 segs')",
         timeout=20000)
+    # Fit animation starts ~60 ms after load; wait it out so scripted
+    # clicks land where projected (isMoving alone can pass pre-fit).
+    page.wait_for_timeout(800)
     page.wait_for_function(
         "!editorMap.isMoving()", timeout=10000)
-    page.wait_for_timeout(300)
     page.evaluate("window.__p0Clicks = 0")
     return page
 
@@ -378,22 +382,87 @@ def test_p0_05a_pan_drag_never_mutates(editor):
     close_editor(editor)
 
 
-@pytest.mark.xfail(strict=True,
-                   reason="#11: default Move mode inserts a vertex on line click")
 def test_p0_05b_click_line_never_mutates(editor):
+    """Move Points is select/pan only (issue #11 scenario 05b).
+
+    Click, double-click, drag-from-line and touch tap on the line must
+    never insert: exact sequence (lat/lon/ele/time), dirty flag and
+    undo stack all unchanged, with positive selection feedback.
+    Inserting still works, but only in explicit Insert Point mode,
+    and undo restores the exact prior sequence.
+    """
     page = open_editor(editor, "hiker")
-    before = sequence(page)
+
+    def full_seq():
+        return page.evaluate(
+            "getTrimmedEditorSegments().map(s => s.map(p =>"
+            " [p.lat, p.lon, p.ele ?? null, p.time ?? null, p.hr ?? null]))")
+
+    def assert_pristine(before, what):
+        assert full_seq() == before, f"{what} mutated geometry"
+        assert page.evaluate("_editorIsDirty()") is False, f"{what} dirtied editor"
+        assert page.locator("#btn-ed-undo").is_disabled(), f"{what} pushed undo"
+
+    def midpoint_px():
+        page.wait_for_function("!editorMap.isMoving()", timeout=10000)
+        page.wait_for_timeout(150)
+        pts = flat(sequence(page))
+        mid, nxt = pts[len(pts) // 2], pts[len(pts) // 2 + 1]
+        lat, lon = (mid[0] + nxt[0]) / 2, (mid[1] + nxt[1]) / 2
+        return page.evaluate(
+            f"(() => {{ const r = editorMap.getCanvas().getBoundingClientRect();"
+            f" const p = editorMap.project([{lon}, {lat}]);"
+            f" return {{x: r.x + p.x, y: r.y + p.y}}; }})()")
+
+    before = full_seq()
+    assert_pristine(before, "open")
     # Zoom in as a user inspecting would (at fit zoom vertices are so
     # dense a line click selects instead of inserting), then click
     # between two vertices.
     page.evaluate("editorMap.zoomTo(editorMap.getZoom() + 2, {duration: 0})")
     page.wait_for_timeout(600)
-    mid = flat(before)[len(flat(before)) // 2]
-    nxt = flat(before)[len(flat(before)) // 2 + 1]
-    map_click(page, (mid[0] + nxt[0]) / 2, (mid[1] + nxt[1]) / 2)
-    assert sequence(page) == before, "select click inserted a vertex"
-    close_editor(editor)
+    pt = midpoint_px()
+    page.mouse.click(pt["x"], pt["y"])
+    page.wait_for_timeout(350)
+    assert_pristine(before, "line click")
+    # Positive feedback: a vertex/segment got selected, nothing edited.
+    assert page.locator("#btn-ed-delete-vertex").is_enabled()
+    # Double-click (zoom gesture) must not insert either.
+    pt = midpoint_px()
+    page.mouse.dblclick(pt["x"], pt["y"])
+    page.wait_for_timeout(600)
+    assert_pristine(before, "line double-click")
+    # Drag starting ON the line pans; it must not insert or move a point.
+    pt = midpoint_px()
+    page.mouse.move(pt["x"], pt["y"])
+    page.mouse.down()
+    page.mouse.move(pt["x"] + 120, pt["y"] + 60, steps=8)
+    page.mouse.up()
+    page.wait_for_timeout(400)
+    assert_pristine(before, "drag from line")
+    # Touch tap on the line selects only.
+    pt = midpoint_px()
+    page.touchscreen.tap(pt["x"], pt["y"])
+    page.wait_for_timeout(600)
+    assert_pristine(before, "touch tap on line")
 
+    # Explicit Insert Point mode preserves the insert capability.
+    page.click('.editor-mode-btn[data-mode="insert"]')
+    page.wait_for_timeout(300)
+    assert page.get_attribute(
+        '.editor-mode-btn[data-mode="insert"]', "aria-pressed") == "true"
+    pt = midpoint_px()
+    page.mouse.click(pt["x"], pt["y"])
+    page.wait_for_timeout(400)
+    after = full_seq()
+    assert len(flat(after)) == len(flat(before)) + 1, "insert mode did not insert"
+    assert page.evaluate("_editorIsDirty()") is True
+    assert page.locator("#btn-ed-undo").is_enabled()
+    shot(editor, "05b-insert-mode")
+    page.click("#btn-ed-undo")
+    page.wait_for_timeout(400)
+    assert full_seq() == before, "undo after insert not exact"
+    close_editor(editor)
 
 def test_p0_06_delete_one_vertex_only_that_vertex(editor):
     page = open_editor(editor, "hiker")

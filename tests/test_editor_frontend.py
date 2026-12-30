@@ -335,8 +335,9 @@ def test_editor_wiring_source():
     assert '"ed-vertex-marker selected"' in JS
     assert 'el.addEventListener("contextmenu"' in JS
     assert "_deleteEditorVertex(sIdx, pIdx)" in JS
-    # Line click/tap insert + snap-on-segment with neighbour exclusion.
-    assert "_editorMoveModeLineTap(e.lngLat)" in JS
+    # Line click/tap: Move selects only, Insert Point inserts (05b);
+    # snap-on-segment with neighbour exclusion.
+    assert '_editorLineTap(e.lngLat, editorMode === "insert")' in JS
     assert "_findEditorSnapPoint(ll, 16, { sIdx, pIdx })" in JS
     assert "e.edgeIdx === exclude.pIdx - 1 || e.edgeIdx === exclude.pIdx" in JS
     assert "bestEndpoint" in JS  # endpoint priority kept

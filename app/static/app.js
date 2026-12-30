@@ -10889,7 +10889,7 @@ let editorSegments = [];
 let editorSegmentOrigins = [];
 let editorWaypoints = [];
 let editorDraftSeg = [];
-let editorMode = "move"; // move | shift | add-seg | waypoint
+let editorMode = "move"; // move | insert | shift | add-seg | waypoint
 let editorVertexMarkers = [];
 let editorWptMarkers = [];
 let editorShiftDrag = null;
@@ -12010,14 +12010,14 @@ function renderEditorGeometry(opts) {
   if (opts && opts.markers === false) return;
 
   if (!rebuildMarkers) return;
-  // Render a draggable handle for EVERY point in "move" mode.
+  // Render a draggable handle for EVERY point in move/insert modes.
   clearEditorMarkers();
-  if (editorMode === "move") {
+  if (editorMode === "move" || editorMode === "insert") {
     // Marker budget: one DOM marker per vertex is the editor's worst
     // hot path (20k markers = ~28 s open in headless Chromium, drag
     // frames >700 ms). Above the budget render every Nth handle plus
-    // segment endpoints and the selected vertex; line click/insert
-    // still resolves the exact nearest vertex, so editing precision
+    // segment endpoints and the selected vertex; line click still
+    // resolves the exact nearest vertex/edge, so editing precision
     // is unchanged -- only handle density is decimated.
     const totalMarkerPts = editorSegments.reduce((acc, seg) => acc + seg.length, 0);
     const markerStride = totalMarkerPts > EDITOR_MARKER_BUDGET
@@ -12546,6 +12546,7 @@ function _findEditorInsertPoint(lngLat, maxPx = 16) {
         const tB = _editorPointTimeMs(b);
         best = {
           kind: "insert", sIdx, insertIdx: offsets[sIdx] + i + 1,
+          nearestPIdx: offsets[sIdx] + (dA <= dB ? i : i + 1),
           point: {
             lat: Number((a.lat + near.t * (b.lat - a.lat)).toFixed(6)),
             lon: Number((a.lon + near.t * (b.lon - a.lon)).toFixed(6)),
@@ -12588,11 +12589,19 @@ function _editorArmedClick(lngLat) {
   return false;
 }
 
-function _editorMoveModeLineTap(lngLat) {
+function _editorLineTap(lngLat, insert) {
+  // Move Points is select/pan only: a line click/tap selects the
+  // nearest vertex and NEVER mutates geometry (issue #11 scenario
+  // 05b -- accidental inserts while inspecting). Inserting is the
+  // explicit Insert Point mode's job.
   const hit = _findEditorInsertPoint(lngLat);
   if (!hit) return false;
   if (hit.kind === "select") {
     _selectEditorVertex(hit.sIdx, hit.pIdx);
+    return true;
+  }
+  if (!insert) {
+    _selectEditorVertex(hit.sIdx, hit.nearestPIdx);
     return true;
   }
   return _insertEditorVertex(hit.sIdx, hit.insertIdx, hit.point);
@@ -12746,11 +12755,13 @@ function _applyEditorDragPan() {
     editorMap.getCanvas().style.cursor = "crosshair";
   } else {
     editorMap.dragPan.enable();
-    editorMap.getCanvas().style.cursor = editorMode === "waypoint" ? "crosshair" : "";
+    editorMap.getCanvas().style.cursor =
+      (editorMode === "waypoint" || editorMode === "insert") ? "crosshair" : "";
   }
   if (editorMap.doubleClickZoom) {
-    // Double-click finishes a freehand draft instead of zooming in add-seg.
-    if (editorMode === "add-seg") editorMap.doubleClickZoom.disable();
+    // Double-click finishes a freehand draft instead of zooming in
+    // add-seg; in insert mode it must not zoom between the two clicks.
+    if (editorMode === "add-seg" || editorMode === "insert") editorMap.doubleClickZoom.disable();
     else editorMap.doubleClickZoom.enable();
   }
 }
@@ -12775,6 +12786,9 @@ function setEditorMode(mode, opts) {
   if (simplifyWrap) simplifyWrap.style.display = isAdd ? "inline-flex" : "none";
   if (isAdd && editorMap) {
     toast("Add Segment: click or drag to draw (snaps magnetically to existing trail). Enter/double-click finishes, Esc cancels.", "ok");
+  }
+  if (mode === "insert" && editorMap) {
+    toast("Insert Point: click the trail line to insert a point there. Move Points selects/pans without inserting.", "ok");
   }
   _applyEditorDragPan();
   _updateEditorSnapAndPreview(null);
@@ -13044,7 +13058,7 @@ function ensureEditorMap() {
       editorLastClickLngLat = { lat: e.lngLat.lat, lon: e.lngLat.lng };
       if (editorSpaceHeld) return; // that click was a pan
       if (_editorArmedClick(e.lngLat)) return;
-      if (editorMode === "move") {
+      if (editorMode === "move" || editorMode === "insert") {
         const box = [[e.point.x - 6, e.point.y - 6], [e.point.x + 6, e.point.y + 6]];
         const hits = editorMap.queryRenderedFeatures(box, { layers: ["ed-lines-main", "ed-lines-modified", "ed-lines-added"] });
         const connHits = editorMap.getLayer("ed-lines-connector")
@@ -13052,7 +13066,7 @@ function ensureEditorMap() {
           : [];
         const picked = hits.length ? hits : connHits;
         editorSelectedSegment = picked.length ? Number(picked[0].properties.idx) : -1;
-        _editorMoveModeLineTap(e.lngLat);
+        _editorLineTap(e.lngLat, editorMode === "insert");
         return;
       }
       if (editorMode === "waypoint") {
@@ -13128,8 +13142,8 @@ function ensureEditorMap() {
     });
 
     // Single-finger touch: Add Segment & Shift (2-finger pinch still
-    // zooms); a move-mode tap on the line inserts, tap on a vertex
-    // selects (vertex element handles its own tap).
+    // zooms); a move-mode tap on the line only selects, an
+    // insert-mode tap inserts (vertex element handles its own tap).
     editorMap.on("touchstart", (e) => {
       if (!e.points || e.points.length !== 1) { _editorTouchTap = null; return; }
       if (editorMode === "add-seg") {
@@ -13140,7 +13154,7 @@ function ensureEditorMap() {
       } else if (editorMode === "shift") {
         e.preventDefault();
         _beginShiftDrag(e.lngLat);
-      } else if (editorMode === "move") {
+      } else if (editorMode === "move" || editorMode === "insert") {
         _editorTouchTap = { x: e.point.x, y: e.point.y, at: Date.now() };
       }
     });
@@ -13163,11 +13177,11 @@ function ensureEditorMap() {
       }
     });
     editorMap.on("touchend", (e) => {
-      if (editorMode === "move" && _editorTouchTap && e.lngLat &&
+      if ((editorMode === "move" || editorMode === "insert") && _editorTouchTap && e.lngLat &&
           Date.now() - _editorTouchTap.at < 500 &&
           Date.now() >= _editorSuppressMapClickUntil) {
         _editorSuppressMapClickUntil = Date.now() + 500;
-        _editorMoveModeLineTap(e.lngLat);
+        _editorLineTap(e.lngLat, editorMode === "insert");
       }
       _editorTouchTap = null;
       _endShiftDrag();
