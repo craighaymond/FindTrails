@@ -6089,18 +6089,18 @@ document.getElementById("btn-rescan").addEventListener("click", async () => {
 });
 
 document.getElementById("btn-clear-cache").addEventListener("click", async () => {
-  if (!confirm("Clear all cached Explore trails and cached map tiles? Your saved My Trails GPX files are not deleted, but Explore will re-download trail data and map tiles will re-download as you browse.")) return;
+  if (!confirm("Clear cached Explore trails only? Cached map tiles and your saved My Trails GPX files are not affected, but Explore will re-download trail data as you browse.")) return;
   try {
     const res = await api("/api/cache", { method: "DELETE" });
-    toast(`Cleared ${res.cleared} cached trail(s) and ${res.tiles_cleared ?? 0} cached map tile(s)`);
-    refreshTileCacheStats();
+    toast(`Cleared ${res.cleared} cached trail(s)`);
+    refreshCacheCountBadge();
     exploreFeatures = [];
     exploreFocusedKey = null;
     exploreCheckedKeys.clear();
     renderExploreLayer();
     refreshLibrary();
   } catch (err) {
-    toast(`Clear cache failed: ${err.message}`, "err");
+    toast(`Clear cached trails failed: ${err.message}`, "err");
   }
 });
 
@@ -14893,7 +14893,7 @@ document.getElementById("btn-tile-cache-default")?.addEventListener("click", () 
 });
 
 document.getElementById("btn-clear-tile-cache")?.addEventListener("click", async () => {
-  if (!confirm("Clear all cached map tiles? Basemaps for areas you have browsed will need internet again until re-cached. Saved trails are not affected.")) return;
+  if (!confirm("Clear cached map tiles only? Basemaps for areas you have browsed will need internet again until re-cached. Cached Explore trails and saved My Trails are not affected.")) return;
   try {
     const res = await api("/api/tiles/cache", { method: "DELETE" });
     toast(`Cleared ${res.tiles_cleared} cached map tile(s)`);

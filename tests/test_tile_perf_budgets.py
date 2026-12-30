@@ -280,3 +280,110 @@ def test_placeholder_generation_perf_budget():
         assert ancestor_crop(parent, 1, 101, 200) is not None
         times.append(time.perf_counter() - t0)
     assert statistics.median(times) < 0.05
+
+
+# --------------------------------------- navigation scenarios ----
+# A 6x4-tile viewport (1400x900-ish) driven through the retrieval
+# patterns a user actually produces: pan, big zoom out/in, and a jump
+# to a different area. Synthetic upstream: 50 ms/tile, OpenTopo
+# concurrency 12 unless noted. Assertions pin upstream call counts
+# (what the cache saves) and wall budgets (what the user feels).
+
+async def _viewport(cache, transport, z, x0, y0, cols=6, rows=4,
+                    source="opentopo"):
+    tiles = [(z, x0 + dx, y0 + dy) for dy in range(rows) for dx in range(cols)]
+    t0 = time.perf_counter()
+    results = await asyncio.gather(*[
+        cache.get_tile(source, zz, x, y, enabled=True,
+                       cap_bytes=10**9, transport=transport)
+        for zz, x, y in tiles])
+    return results, time.perf_counter() - t0
+
+
+def _states(results):
+    from collections import Counter
+    return Counter(r[3] for r in results)
+
+
+def test_nav_pan_reuses_overlap(tmp_path):
+    """Pan one tile east: 20/24 viewport tiles are hits, only the new
+    column (4 tiles) goes upstream, in one parallel wave."""
+    cache = TileCache(tmp_path)
+    tracker = {"cur": 0, "max": 0, "calls": 0, "urls": []}
+    transport = delayed_transport(0.05, tracker)
+
+    async def go():
+        first, _ = await _viewport(cache, transport, 12, 1000, 1500)
+        await cache.flush_background()
+        calls_after_first = tracker["calls"]
+        panned, elapsed = await _viewport(cache, transport, 12, 1001, 1500)
+        await cache.flush_background()
+        return first, panned, elapsed, calls_after_first
+    first, panned, elapsed, calls_after_first = run(go())
+    assert _states(first) == {"miss": 24}
+    assert calls_after_first == 24
+    assert _states(panned) == {"hit": 20, "miss": 4}
+    assert tracker["calls"] == 28  # only the new column fetched
+    # One 50 ms wave for the new column, not a full viewport refetch.
+    assert elapsed < 0.25
+
+
+def test_nav_big_zoom_out_and_in(tmp_path):
+    """Zoom z12 -> z8 (few parent tiles, cold) -> back to z12 (all
+    hits) -> deep z15 (children of cached z12 tiles: placeholder or
+    miss, never a black hole, then hits on repeat)."""
+    cache = TileCache(tmp_path)
+    tracker = {"cur": 0, "max": 0, "calls": 0, "urls": []}
+    transport = delayed_transport(0.05, tracker)
+
+    async def go():
+        await _viewport(cache, transport, 12, 1000, 1500)
+        await cache.flush_background()
+        out, out_elapsed = await _viewport(
+            cache, transport, 8, 62, 93, cols=2, rows=2)
+        await cache.flush_background()
+        back, back_elapsed = await _viewport(cache, transport, 12, 1000, 1500)
+        deep, deep_elapsed = await _viewport(
+            cache, transport, 15, 8000, 12000, cols=4, rows=4)
+        await cache.flush_background()
+        deep_again, again_elapsed = await _viewport(
+            cache, transport, 15, 8000, 12000, cols=4, rows=4)
+        return out, out_elapsed, back, back_elapsed, deep, deep_elapsed, \
+            deep_again, again_elapsed
+    out, out_e, back, back_e, deep, deep_e, again, again_e = run(go())
+    assert _states(out) == {"miss": 4} and out_e < 0.25
+    # Returning to the original zoom/area is served entirely from disk.
+    assert _states(back) == {"hit": 24} and back_e < 0.1
+    # Deep zoom: every tile resolves (placeholder from cached ancestor
+    # after the 250 ms grace, or a real miss) -- none error/black.
+    assert all(r[0] == 200 for r in deep)
+    assert set(_states(deep)) <= {"placeholder", "miss", "hit"}
+    assert deep_e < 1.0
+    # Repeat deep view is all hits once background fetches landed.
+    assert _states(again) == {"hit": 16} and again_e < 0.1
+
+
+def test_nav_jump_to_different_area(tmp_path):
+    """Jump to a cold area: full viewport upstream in concurrency
+    waves; jumping back is all hits with zero upstream calls."""
+    cache = TileCache(tmp_path)
+    tracker = {"cur": 0, "max": 0, "calls": 0, "urls": []}
+    transport = delayed_transport(0.05, tracker)
+
+    async def go():
+        await _viewport(cache, transport, 12, 1000, 1500)
+        await cache.flush_background()
+        jumped, jump_elapsed = await _viewport(cache, transport, 12, 3000, 500)
+        await cache.flush_background()
+        calls_after_jump = tracker["calls"]
+        back, back_elapsed = await _viewport(cache, transport, 12, 1000, 1500)
+        return jumped, jump_elapsed, calls_after_jump, back, back_elapsed
+    jumped, jump_e, calls_after_jump, back, back_e = run(go())
+    assert _states(jumped) == {"miss": 24}
+    assert calls_after_jump == 48
+    assert tracker["max"] <= 12
+    # 2 waves of 12 x 50 ms, not 24 sequential (1.2 s).
+    assert jump_e < 0.45
+    assert _states(back) == {"hit": 24}
+    assert tracker["calls"] == 48  # return jump: no upstream at all
+    assert back_e < 0.1

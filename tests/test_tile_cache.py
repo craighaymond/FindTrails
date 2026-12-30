@@ -501,3 +501,57 @@ def test_tile_cache_size_setting_default_and_revert_button():
     assert "Default (500 MB)" in html
     assert 'getElementById("btn-tile-cache-default")' in js
     assert "input.value = 500" in js
+
+
+def test_clear_cached_trails_and_tiles_are_distinct(client, monkeypatch, tmp_path):
+    """Each clear touches one category only (Craig, 2026-12-30)."""
+    from pathlib import Path
+
+    from app import database
+
+    c, cache, _ = client
+    monkeypatch.setattr(database, "DB_PATH", tmp_path / "library.db")
+    monkeypatch.setattr(database, "DATA_DIR", tmp_path)
+    database.init_db()
+    with database._connect() as conn:
+        conn.execute(
+            "INSERT INTO discovered_cache (cache_key, source, source_id,"
+            " source_label, name, min_lat, max_lat, min_lon, max_lon,"
+            " start_lat, start_lon, geojson, cached_at)"
+            " VALUES ('k1','osm','1','OSM','Cached Trail',33,34,-112,-111,"
+            " 33,-112,'{}','2026-12-30T00:00:00+00:00')")
+    transport, _ = make_transport(ok_tile())
+    run(cache.get_tile("osm", 3, 1, 2, enabled=True,
+                       cap_bytes=10_000_000, transport=transport))
+    run(cache.flush_background())
+    assert cache.stats()["tiles"] == 1
+
+    # Clearing cached trails leaves cached map tiles intact.
+    res = c.delete("/api/cache", headers=AUTH)
+    assert res.status_code == 200
+    assert res.json() == {"cleared": 1}
+    assert cache.stats()["tiles"] == 1
+
+    # Reseed a cached trail; clearing tiles leaves it intact.
+    with database._connect() as conn:
+        conn.execute(
+            "INSERT INTO discovered_cache (cache_key, source, source_id,"
+            " source_label, name, min_lat, max_lat, min_lon, max_lon,"
+            " start_lat, start_lon, geojson, cached_at)"
+            " VALUES ('k2','osm','2','OSM','Cached Trail 2',33,34,-112,-111,"
+            " 33,-112,'{}','2026-12-30T00:00:00+00:00')")
+    res = c.delete("/api/tiles/cache", headers=AUTH)
+    assert res.status_code == 200
+    assert res.json()["tiles_cleared"] == 1
+    assert cache.stats() == {"tiles": 0, "bytes": 0}
+    assert c.get("/api/cache/stats", headers=AUTH).json()["total_cached"] == 1
+
+    # Button names/confirmations match the distinct scope.
+    root = Path(__file__).parent.parent
+    html = (root / "app" / "static" / "index.html").read_text()
+    js = (root / "app" / "static" / "app.js").read_text()
+    assert "Clear Cached Map Tiles" in html
+    assert "Clear Cached Trails" in html
+    assert "Clear cached Explore trails only?" in js
+    assert "Clear cached map tiles only?" in js
+    assert "cached Explore trails and cached map tiles" not in js

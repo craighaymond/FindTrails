@@ -2981,16 +2981,17 @@ def api_cache_stats() -> dict[str, Any]:
 
 
 @app.delete("/api/cache")
-def api_clear_cache() -> dict[str, Any]:
+def api_clear_cached_trails() -> dict[str, Any]:
+    """Clear cached Explore trails only; cached map tiles are untouched.
+
+    Tiles have their own distinct clear: DELETE /api/tiles/cache.
+    """
     from app.database import clear_discovered_cache
     from app.http_client import _OSM_BBOX_CACHE
 
     removed = clear_discovered_cache()
     _OSM_BBOX_CACHE.clear()
-    # Tile cache is a location-history record; the same wipe covers it.
-    tiles = tile_cache.clear()
-    return {"cleared": removed, "tiles_cleared": tiles["tiles"],
-            "tile_bytes_cleared": tiles["bytes"]}
+    return {"cleared": removed}
 
 
 @app.get("/api/tiles/stats")
@@ -3003,6 +3004,7 @@ def api_tile_cache_stats() -> dict[str, Any]:
 
 @app.delete("/api/tiles/cache")
 def api_clear_tile_cache() -> dict[str, Any]:
+    """Clear cached map tiles only; cached Explore trails are untouched."""
     tiles = tile_cache.clear()
     return {"tiles_cleared": tiles["tiles"], "tile_bytes_cleared": tiles["bytes"]}
 
