@@ -1652,6 +1652,7 @@ function initMap() {
       },
     },
     layers: [
+      { id: "basemap-placeholder", type: "background", paint: { "background-color": "#dde3e6" } },
       { id: "layer-topo", type: "raster", source: "topo", layout: { visibility: "visible" }, paint: { "raster-fade-duration": 0 } },
       { id: "layer-satellite", type: "raster", source: "satellite", layout: { visibility: "none" }, paint: { "raster-fade-duration": 0 } },
       { id: "layer-hybrid-topo", type: "raster", source: "topo", layout: { visibility: "none" }, paint: { "raster-opacity": _hybridTopoOpacity, "raster-contrast": 0.22, "raster-saturation": -0.15, "raster-fade-duration": 0 } },
@@ -5255,8 +5256,9 @@ function ensureDiscoverMap() {
         },
       },
       layers: [
-        { id: "d-topo", type: "raster", source: "topo", layout: { visibility: "visible" } },
-        { id: "d-satellite", type: "raster", source: "satellite", layout: { visibility: "none" } },
+        { id: "basemap-placeholder", type: "background", paint: { "background-color": "#dde3e6" } },
+        { id: "d-topo", type: "raster", source: "topo", layout: { visibility: "visible" }, paint: { "raster-fade-duration": 0 } },
+        { id: "d-satellite", type: "raster", source: "satellite", layout: { visibility: "none" }, paint: { "raster-fade-duration": 0 } },
       ],
     },
     center: [-111.48, 33.46],
@@ -7968,6 +7970,7 @@ function ensureExploreMap() {
         },
       },
       layers: [
+        { id: "basemap-placeholder", type: "background", paint: { "background-color": "#dde3e6" } },
         { id: "e-topo", type: "raster", source: "topo", layout: { visibility: (initBasemap === "topo" || initBasemap === "hybrid") ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
         { id: "e-satellite", type: "raster", source: "satellite", layout: { visibility: (initBasemap === "satellite" || initBasemap === "hybrid") ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
         { id: "e-hybrid-topo", type: "raster", source: "topo", layout: { visibility: initBasemap === "hybrid" ? "visible" : "none" }, paint: { "raster-opacity": _hybridTopoOpacity, "raster-contrast": 0.22, "raster-saturation": -0.15, "raster-fade-duration": 0 } },
@@ -10344,8 +10347,9 @@ function ensurePreviewMap() {
         },
       },
       layers: [
-        { id: "p-topo", type: "raster", source: "topo", layout: { visibility: "visible" } },
-        { id: "p-satellite", type: "raster", source: "satellite", layout: { visibility: "none" } },
+        { id: "basemap-placeholder", type: "background", paint: { "background-color": "#dde3e6" } },
+        { id: "p-topo", type: "raster", source: "topo", layout: { visibility: "visible" }, paint: { "raster-fade-duration": 0 } },
+        { id: "p-satellite", type: "raster", source: "satellite", layout: { visibility: "none" }, paint: { "raster-fade-duration": 0 } },
       ],
     },
     center: [-111.48, 33.46],
@@ -12879,6 +12883,7 @@ function ensureEditorMap() {
         },
       },
       layers: [
+        { id: "basemap-placeholder", type: "background", paint: { "background-color": "#dde3e6" } },
         { id: "ed-topo", type: "raster", source: "topo", layout: { visibility: "visible" }, paint: { "raster-fade-duration": 0 } },
         { id: "ed-sat", type: "raster", source: "sat", layout: { visibility: "none" }, paint: { "raster-fade-duration": 0 } },
       ],
@@ -18670,6 +18675,7 @@ function _ensureTripMap() {
         },
       },
       layers: [
+        { id: "basemap-placeholder", type: "background", paint: { "background-color": "#dde3e6" } },
         { id: "trip-topo", type: "raster", source: "topo", layout: { visibility: (tripsState.basemap === "topo" || tripsState.basemap === "hybrid") ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
         { id: "trip-satellite", type: "raster", source: "satellite", layout: { visibility: (tripsState.basemap === "satellite" || tripsState.basemap === "hybrid") ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
         { id: "trip-hybrid-topo", type: "raster", source: "topo", layout: { visibility: tripsState.basemap === "hybrid" ? "visible" : "none" }, paint: { "raster-opacity": _hybridTopoOpacity, "raster-contrast": 0.22, "raster-saturation": -0.15, "raster-fade-duration": 0 } },

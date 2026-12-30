@@ -316,3 +316,76 @@ def test_touch_throttled_on_hits(tmp_path):
     # Stale last_access (> throttle): touch updates it for LRU
     cache._touch("opentopo", 5, 1, 2, before - 7200)
     assert cache._lookup("opentopo", 5, 1, 2)["last_access"] > before
+
+
+# ------------------------------------------- black tiles while panning ----
+
+def test_cancelled_queued_tile_never_reaches_upstream(tmp_path):
+    """Panning away cancels the browser request; the queued upstream
+    fetch must cancel too, or obsolete tiles clog the OSM semaphore
+    (concurrency 2) ahead of the tiles now on screen."""
+    cache = TileCache(tmp_path)
+    started = []
+
+    async def handler(request):
+        started.append(str(request.url))
+        await asyncio.sleep(0.2)
+        return httpx.Response(200, content=PNG,
+                              headers={"content-type": "image/png"})
+    transport = httpx.MockTransport(handler)
+    kw = dict(enabled=True, cap_bytes=10**9, transport=transport)
+
+    async def go():
+        # Fill both OSM slots, queue a third tile, then pan away.
+        keep = [asyncio.ensure_future(cache.get_tile("osm", 12, 100 + i, 200, **kw))
+                for i in range(2)]
+        await asyncio.sleep(0.05)
+        dropped = asyncio.ensure_future(cache.get_tile("osm", 12, 999, 200, **kw))
+        await asyncio.sleep(0.05)
+        dropped.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await dropped
+        results = await asyncio.gather(*keep)
+        await asyncio.sleep(0.3)  # a leaked queued fetch would fire here
+        return results
+    results = run(go())
+    assert all(r[0] == 200 for r in results)
+    assert len(started) == 2
+    assert not any("/999/" in u for u in started)
+
+
+def test_shared_fetch_survives_one_waiter_cancelling(tmp_path):
+    cache = TileCache(tmp_path)
+    calls = 0
+
+    async def handler(request):
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.1)
+        return httpx.Response(200, content=PNG,
+                              headers={"content-type": "image/png"})
+    transport = httpx.MockTransport(handler)
+    kw = dict(enabled=True, cap_bytes=10**9, transport=transport)
+
+    async def go():
+        a = asyncio.ensure_future(cache.get_tile("opentopo", 12, 100, 200, **kw))
+        b = asyncio.ensure_future(cache.get_tile("opentopo", 12, 100, 200, **kw))
+        await asyncio.sleep(0.02)
+        a.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await a
+        return await b
+    result = run(go())
+    assert result[0] == 200 and calls == 1
+
+
+def test_maps_have_light_placeholder_not_black():
+    from pathlib import Path
+    js = (Path(__file__).parent.parent / "app" / "static" / "app.js").read_text()
+    # One background placeholder per map style (library, discover,
+    # explore, preview, editor, trip): unloaded tiles show light gray,
+    # not the near-black app background.
+    assert js.count('"basemap-placeholder"') == 6
+    assert js.count('"background-color": "#dde3e6"') == 6
+    # No basemap raster layer fades in (fade delays pop-in).
+    assert js.count('"raster-fade-duration": 0') >= 18

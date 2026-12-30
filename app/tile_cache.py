@@ -167,7 +167,8 @@ class TileCache:
         # recreated when the event loop changes (tests use asyncio.run).
         self._clients: dict[int, tuple[asyncio.AbstractEventLoop,
                                        httpx.AsyncClient]] = {}
-        self._inflight: dict[tuple, asyncio.Task] = {}
+        # key -> [task, waiter count]; see get_tile cancellation note.
+        self._inflight: dict[tuple, list] = {}
         # In-memory last-access overlay: hits update this (no SQLite write);
         # DB writes are throttled, eviction consults both so LRU stays exact.
         self._recent: dict[tuple, float] = {}
@@ -400,15 +401,33 @@ class TileCache:
         Concurrent requests for the same tile share one upstream fetch.
         """
         key = (source_name, z, x, y, enabled)
-        task = self._inflight.get(key)
-        if task is None:
+        entry = self._inflight.get(key)
+        if entry is None or entry[0].done() or entry[0].cancelling():
             task = asyncio.ensure_future(self._get_tile(
                 source_name, z, x, y, enabled=enabled,
                 cap_bytes=cap_bytes, transport=transport))
-            self._inflight[key] = task
+            entry = [task, 0]
+            self._inflight[key] = entry
             task.add_done_callback(
-                lambda _t, k=key: self._inflight.pop(k, None))
-        return await asyncio.shield(task)
+                lambda _t, k=key, e=entry:
+                self._inflight.pop(k, None)
+                if self._inflight.get(k) is e else None)
+        entry[1] += 1
+        try:
+            return await asyncio.shield(entry[0])
+        except asyncio.CancelledError:
+            # The map cancelled this tile (panned/zoomed away) and the
+            # browser dropped the localhost request. If nobody else is
+            # waiting, cancel the fetch too: otherwise obsolete tiles
+            # stay queued behind the per-source semaphore (OSM: 2) and
+            # the tiles now on screen wait behind tiles nobody wants,
+            # which is exactly the black-tile lag while panning. A
+            # shared fetch with other waiters is left running.
+            if entry[1] <= 1:
+                entry[0].cancel()
+            raise
+        finally:
+            entry[1] -= 1
 
     async def _get_tile(self, source_name: str, z: int, x: int, y: int, *,
                         enabled: bool, cap_bytes: int,
