@@ -3348,7 +3348,7 @@ function populateLocationFilters(locations) {
     .map((l) => l.state);
   const uniqueStates = [...new Set(states)];
   stateSel.innerHTML =
-    `<option value="">All States / Regions</option>` +
+    `<option value="">States / Regions</option>` +
     uniqueStates.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join("");
   if (uniqueStates.includes(prevState)) stateSel.value = prevState;
 }
@@ -4187,11 +4187,16 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
 
   // Start (0) & End (total km / mi)
   const endX = xOf(maxD);
+  // Tick labels must clear the bold total label (end-anchored at endX,
+  // ~6.3px/char at 10px bold) plus their own half-width and a gap --
+  // a fixed 78px guard let ticks touch/overlap it (issue #10.1).
+  const totalLabel = `${maxD.toFixed(1)} km / ${totalMi.toFixed(1)} mi`;
+  const endLabelClear = totalLabel.length * 6.3 + 22;
   xAxisSvg += `
     <line x1="${padL}" y1="${padT + plotH}" x2="${padL}" y2="${padT + plotH + 5}" stroke="#56687a" stroke-width="1.3"/>
     <text x="${padL}" y="${H - 4}" fill="#94a3b8" font-size="10" font-weight="500" text-anchor="start">0</text>
     <line x1="${endX.toFixed(1)}" y1="${padT + plotH}" x2="${endX.toFixed(1)}" y2="${padT + plotH + 5}" stroke="#7dd3fc" stroke-width="1.4"/>
-    <text x="${endX.toFixed(1)}" y="${H - 4}" fill="#7dd3fc" font-size="10" font-weight="700" text-anchor="end">${maxD.toFixed(1)} km / ${totalMi.toFixed(1)} mi</text>
+    <text x="${endX.toFixed(1)}" y="${H - 4}" fill="#7dd3fc" font-size="10" font-weight="700" text-anchor="end">${totalLabel}</text>
   `;
 
   if (totalMi >= 1.0) {
@@ -4205,7 +4210,7 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
       const dKm = mi / 0.621371;
       if (dKm >= maxD) break;
       const x = xOf(dKm);
-      const clearOfEdges = x > padL + 20 && x < endX - 78;
+      const clearOfEdges = x > padL + 20 && x < endX - endLabelClear;
       if (isWhole) {
         const isLabeled = mi % labelStep === 0 && clearOfEdges;
         if (totalMi <= 30 || isLabeled) {
@@ -4233,7 +4238,7 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
     for (let frac = 0.25; frac < 1.0; frac += 0.25) {
       const dKm = maxD * frac;
       const x = xOf(dKm);
-      if (x > padL + 22 && x < endX - 78) {
+      if (x > padL + 22 && x < endX - endLabelClear) {
         xAxisSvg += `
           <line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="#1d2935" stroke-width="1" stroke-dasharray="2,3"/>
           <line x1="${x.toFixed(1)}" y1="${padT + plotH}" x2="${x.toFixed(1)}" y2="${padT + plotH + 5}" stroke="#38bdf8" stroke-width="1.3"/>
@@ -8794,6 +8799,17 @@ function _clampExploreFilterPos(pos) {
   };
 }
 
+// Default (un-dragged) filter bar sits below the map toolbar, however
+// many rows it wraps to at this width -- a fixed top:56px covered the
+// wrapped second row at 1024px, making buttons unreachable (#10.3).
+function _positionExploreFilterDefault() {
+  const bar = document.getElementById("explore-top-bar");
+  if (!bar || _exploreFilterPos) return;
+  const controls = bar.parentElement?.querySelector(":scope > .map-controls");
+  if (!controls || !controls.offsetHeight) { bar.style.top = ""; return; }
+  bar.style.top = `${controls.offsetTop + controls.offsetHeight + 8}px`;
+}
+
 function _applyExploreFilterPos(pos, { persist = false } = {}) {
   const bar = document.getElementById("explore-top-bar");
   const resetBtn = document.getElementById("btn-explore-filter-reset-pos");
@@ -8801,9 +8817,9 @@ function _applyExploreFilterPos(pos, { persist = false } = {}) {
   if (!pos || !Number.isFinite(Number(pos.left)) || !Number.isFinite(Number(pos.top))) {
     _exploreFilterPos = null;
     bar.style.left = "";
-    bar.style.top = "";
     bar.style.right = "";
     bar.style.bottom = "";
+    _positionExploreFilterDefault();
     if (resetBtn) resetBtn.classList.add("hidden");
     if (persist) {
       try { localStorage.removeItem(EXPLORE_FILTER_POS_KEY); } catch {}
@@ -8906,12 +8922,19 @@ function _applyExploreFilterPos(pos, { persist = false } = {}) {
   const pane = bar.parentElement;
   if (typeof ResizeObserver !== "undefined" && pane) {
     const ro = new ResizeObserver(() => {
-      if (_exploreFilterPos && pane.clientWidth > 0 && pane.clientHeight > 0) {
-        _applyExploreFilterPos(_exploreFilterPos, { persist: false });
+      if (_exploreFilterPos) {
+        if (pane.clientWidth > 0 && pane.clientHeight > 0) {
+          _applyExploreFilterPos(_exploreFilterPos, { persist: false });
+        }
+      } else {
+        _positionExploreFilterDefault();
       }
     });
     ro.observe(pane);
+    const controls = pane.querySelector(":scope > .map-controls");
+    if (controls) ro.observe(controls);
   }
+  _positionExploreFilterDefault();
 })();
 
 
@@ -12184,7 +12207,10 @@ function validateEditorNewName() {
   const val = input.value.trim().toLowerCase();
   const origStem = (editorOriginal?.original_filename || "").replace(/\.gpx$/i, "").trim().toLowerCase();
   const conflict = !val || val === origStem || `${val}.gpx` === (editorOriginal?.original_filename || "").toLowerCase();
-  warn.style.display = val && conflict ? "block" : "none";
+  // No warning on open: the name is prefilled with the original, so a
+  // red validation error before the user touches anything is noise
+  // (#10.6). Show the hint only once they edit the name themselves.
+  warn.style.display = val && conflict && input.dataset.nameTouched ? "block" : "none";
   // Save overwrites this trail (same name is fine); only Save As
   // requires a name that differs from the original filename.
   if (saveBtn) saveBtn.disabled = !editorOriginal;
@@ -13033,6 +13059,7 @@ window.openGpxEditor = async (trailId) => {
     known ? `Loading ${known.name}…` : "Loading trail…";
   document.getElementById("editor-loading").classList.remove("hidden");
   document.getElementById("editor-new-name").value = "";
+  delete document.getElementById("editor-new-name").dataset.nameTouched;
   document.getElementById("btn-ed-save").disabled = true;
   _setAriaBusy(document.querySelector("#editor-modal .modal-card"), true);
   document.getElementById("editor-modal").classList.remove("hidden");
@@ -13066,6 +13093,7 @@ window.openGpxEditor = async (trailId) => {
       ((data.dropped_data_warnings || []).length
         ? ` • ⚠ ${data.dropped_data_warnings.join("; ")}` : "");
     document.getElementById("editor-new-name").value = data.name;
+    delete document.getElementById("editor-new-name").dataset.nameTouched;
     syncEditorTrimSliders({ reset: true });
     _updateEditorUndoButtons();
     validateEditorNewName();
@@ -13170,7 +13198,7 @@ document.getElementById("ed-wpt-popover").addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") { ev.stopPropagation(); closeEditorWaypointPopover(); }
   else if (ev.key === "Enter") { ev.preventDefault(); saveEditorWaypointPopover(); }
 });
-document.getElementById("editor-new-name").addEventListener("input", validateEditorNewName);
+document.getElementById("editor-new-name").addEventListener("input", (e) => { e.target.dataset.nameTouched = "1"; validateEditorNewName(); });
 document.getElementById("btn-ed-undo").addEventListener("click", () => _editorUndo());
 document.getElementById("btn-ed-redo").addEventListener("click", () => _editorRedo());
 document.getElementById("btn-ed-delete-vertex").addEventListener("click", () => {
@@ -13635,7 +13663,7 @@ window.addEventListener("blur", () => {
     _applyEditorDragPan();
   }
 });
-document.getElementById("editor-new-name").addEventListener("input", validateEditorNewName);
+document.getElementById("editor-new-name").addEventListener("input", (e) => { e.target.dataset.nameTouched = "1"; validateEditorNewName(); });
 
 document.getElementById("btn-ed-finish-seg").addEventListener("click", _finishEditorDraftSeg);
 
@@ -18731,9 +18759,11 @@ function _ensureTripMap() {
         "text-field": ["get", "label"],
         "text-font": ["Noto Sans Regular"],
         "text-size": 11,
-        "text-offset": [0, -1.1],
-        "text-anchor": "bottom",
-        "text-allow-overlap": true,
+        "text-variable-anchor": ["bottom", "top", "left", "right"],
+        "text-radial-offset": 1.1,
+        "text-allow-overlap": false,
+        "text-ignore-placement": false,
+        "text-padding": 4,
       },
       paint: {
         "text-color": "#ffffff",
@@ -18767,9 +18797,11 @@ function _ensureTripMap() {
         "text-field": ["get", "label"],
         "text-font": ["Noto Sans Regular"],
         "text-size": 11.5,
-        "text-offset": [0, -1.4],
-        "text-anchor": "bottom",
-        "text-allow-overlap": true,
+        "text-variable-anchor": ["bottom", "top", "left", "right"],
+        "text-radial-offset": 1.1,
+        "text-allow-overlap": false,
+        "text-ignore-placement": false,
+        "text-padding": 4,
       },
       paint: {
         "text-color": "#ffe4e6",
@@ -19650,7 +19682,24 @@ function renderTripMap(fit = true) {
       });
     }
   });
-  tripsState.map.getSource("trip-endpoints")?.setData({ type: "FeatureCollection", features: endpointFeatures });
+  // Merge coincident endpoint labels (junctions where one trail ends
+  // where the next starts) into one stacked label instead of two
+  // overlapping ones (#10.5).
+  const mergedEndpoints = [];
+  for (const f of endpointFeatures) {
+    const [lon, lat] = f.geometry.coordinates;
+    const near = mergedEndpoints.find((g) =>
+      Math.abs(g.geometry.coordinates[0] - lon) < 0.0008
+      && Math.abs(g.geometry.coordinates[1] - lat) < 0.0008);
+    if (near) {
+      if (!near.properties.label.includes(f.properties.label)) {
+        near.properties.label += `\n${f.properties.label}`;
+      }
+    } else {
+      mergedEndpoints.push(f);
+    }
+  }
+  tripsState.map.getSource("trip-endpoints")?.setData({ type: "FeatureCollection", features: mergedEndpoints });
 
   const badgeFeatures = [];
   (trip.trails || []).forEach((m, idx) => {
@@ -19866,7 +19915,7 @@ function renderTripMap(fit = true) {
       bounds.extend([trip.area_bbox.east, trip.area_bbox.north]);
     }
     if (!bounds.isEmpty()) {
-      tripsState.map.fitBounds(bounds, { padding: 38, maxZoom: 14.2, duration: motionDuration(450) });
+      tripsState.map.fitBounds(bounds, { padding: { top: 92, bottom: 104, left: 44, right: 44 }, maxZoom: 14.2, duration: motionDuration(450) });
     }
   }
 }
@@ -20344,7 +20393,7 @@ function openTripPicker() {
   document.getElementById("trip-picker-search").value = "";
   const stateSel = document.getElementById("trip-picker-state");
   const states = [...new Set((state.trails || []).map((t) => t.state).filter(Boolean))].sort();
-  stateSel.innerHTML = `<option value="">All States / Regions</option>` +
+  stateSel.innerHTML = `<option value="">States / Regions</option>` +
     states.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join("");
   document.getElementById("trip-picker-difficulty").value = "";
   document.getElementById("trip-picker-type").value = "";

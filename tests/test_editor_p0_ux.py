@@ -431,9 +431,10 @@ def test_p0_08_save_vs_save_as_confidence(editor):
     subtitle = page.inner_text("#editor-subtitle")
     assert "Save overwrites" in subtitle and ".bak" in subtitle, subtitle
     assert "Save As" in subtitle
-    # Same name: Save As must be unavailable with the reason visible.
+    # Same name: Save As unavailable; no warning until user edits name
+    # (issue #10.6 -- red validation on open was noise).
     assert page.locator("#btn-ed-save-as").is_disabled()
-    assert page.locator("#editor-name-warn").is_visible()
+    assert not page.locator("#editor-name-warn").is_visible()
     assert page.locator("#btn-ed-save").is_enabled()
     before = flat(sequence(page))
     page.fill("#editor-new-name", "Simple Loop Edited")

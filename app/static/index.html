@@ -111,7 +111,7 @@
                 <option value="">All Countries</option>
               </select>
               <select id="filter-state" aria-label="Filter by state or region">
-                <option value="">All States / Regions</option>
+                <option value="">States / Regions</option>
               </select>
             </div>
             <div class="chip-bar" id="lib-chips">
@@ -716,7 +716,7 @@
                 type="search"
                 id="explore-place-input" role="combobox" aria-expanded="false" aria-controls="explore-place-dropdown" aria-autocomplete="list" aria-label="Jump to park, city, country, or coordinates"
                 class="explore-place-input"
-                placeholder="Jump to park, city, or coordinates (lat, lon)"
+                placeholder="Park, city, or lat, lon" title="Jump to park, city, country, or coordinates (lat, lon)"
                 autocomplete="off"
               />
               <button class="btn btn-sm" id="btn-explore-place-go" type="button" title="Jump Explore map to this location">Go</button>
@@ -1235,7 +1235,7 @@
       <div class="modal-section">
         <div class="trip-picker-filters">
           <input type="search" id="trip-picker-search" aria-label="Filter My Trails by name or place" placeholder="Filter by name or place..." />
-          <select id="trip-picker-state" aria-label="Filter by state or region"><option value="">All States / Regions</option></select>
+          <select id="trip-picker-state" aria-label="Filter by state or region"><option value="">States / Regions</option></select>
           <select id="trip-picker-difficulty" aria-label="Filter by difficulty">
             <option value="">Any difficulty</option>
             <option value="green">● Easy</option>
@@ -1410,7 +1410,7 @@
         <div class="field field-grow" style="min-width:240px;">
           <label for="editor-new-name">Trail Name (Save overwrites this trail; Save As needs a different name)</label>
           <input type="text" id="editor-new-name" placeholder="Enter a new trail name..." />
-          <div class="small" id="editor-name-warn" style="color:#fca5a5; display:none;">
+          <div class="small" id="editor-name-warn" style="color:#fbbf24; display:none;">
             Save As cannot use the same filename as the original trail — use Save to overwrite it.
           </div>
         </div>
