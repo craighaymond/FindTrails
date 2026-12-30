@@ -233,10 +233,44 @@ def _build_sliced_geojson(
     return {"type": "MultiLineString", "coordinates": segs}
 
 
+def _slice_point_index(
+    cum: list[float],
+    latlons: list[tuple[float, float]],
+    target_arc: float,
+    coord: tuple[float, float] | None,
+    lo: int = 0,
+    hi: int | None = None,
+) -> int:
+    """Index of the full-resolution point a stored-geometry slice endpoint means.
+
+    Slice endpoints are vertices of the stored (downsampled) geojson, so the
+    exact full-res point exists in the GPX: prefer a recorded point matching
+    the endpoint's coordinates, using the arc-length fraction only to pick
+    between repeated matches on self-overlapping trails. Mapping the
+    fraction alone onto the full-res geometry drifts (the downsampled
+    polyline is shorter and shortens non-uniformly), which dropped recorded
+    points at one end of a slice and overshot the junction at the other.
+    Falls back to the fraction-nearest point when no recorded point matches
+    (e.g. the library file changed after the trim was set).
+    """
+    hi = len(cum) if hi is None else hi
+    nearest = min(range(lo, hi), key=lambda k: abs(cum[k] - target_arc))
+    if coord is None:
+        return nearest
+    matches = [
+        k
+        for k in range(lo, hi)
+        if haversine_m(latlons[k][0], latlons[k][1], coord[0], coord[1]) < 1.0
+    ]
+    if not matches:
+        return nearest
+    return min(matches, key=lambda k: abs(cum[k] - target_arc))
+
+
 def _load_gpx_cum_and_ele(
     file_path: str | None,
-) -> tuple[list[float], list[float | None]] | None:
-    """Return cached (cum_km, elevations) for full-resolution GPX track points."""
+) -> tuple[list[float], list[float | None], list[tuple[float, float]]] | None:
+    """Return cached (cum_km, elevations, latlons) for full-resolution GPX track points."""
     if not file_path:
         return None
     fp = Path(str(file_path))
@@ -278,7 +312,7 @@ def _load_gpx_cum_and_ele(
     for i in range(1, len(latlons)):
         acc += haversine_m(latlons[i - 1][0], latlons[i - 1][1], latlons[i][0], latlons[i][1]) / 1000.0
         cum_km.append(acc)
-    res = (cum_km, eles)
+    res = (cum_km, eles, latlons)
     _GPX_PROFILE_CACHE[cache_key] = res
     return res
 
@@ -288,19 +322,21 @@ def _compute_sliced_gpx_stats(
     start_frac: float,
     end_frac: float,
     reversed_flag: bool,
+    start_coord: tuple[float, float] | None = None,
+    end_coord: tuple[float, float] | None = None,
 ) -> tuple[float, float, float] | None:
     """Compute exact (distance_km, elevation_gain_m, elevation_loss_m) for a sliced/reversed GPX."""
     loaded = _load_gpx_cum_and_ele(file_path)
     if not loaded:
         return None
-    cum_km, eles = loaded
+    cum_km, eles, latlons = loaded
     total_km = cum_km[-1]
     if total_km <= 0 or len(cum_km) < 2:
         return None
     target_s = max(0.0, min(1.0, start_frac)) * total_km
     target_e = max(0.0, min(1.0, end_frac)) * total_km
-    s_i = min(range(len(cum_km) - 1), key=lambda k: abs(cum_km[k] - target_s))
-    e_i = min(range(s_i + 1, len(cum_km)), key=lambda k: abs(cum_km[k] - target_e))
+    s_i = _slice_point_index(cum_km, latlons, target_s, start_coord, hi=len(cum_km) - 1)
+    e_i = _slice_point_index(cum_km, latlons, target_e, end_coord, lo=s_i + 1)
     dist_km = max(0.01, cum_km[e_i] - cum_km[s_i])
     sliced_eles = eles[s_i : e_i + 1]
     if reversed_flag:
@@ -355,7 +391,12 @@ def _apply_member_slice_and_direction(
         sliced = flat[s_idx : e_idx + 1]
         if is_trimmed:
             exact = _compute_sliced_gpx_stats(
-                item.get("file_path"), start_frac, end_frac, item["reversed"]
+                item.get("file_path"),
+                start_frac,
+                end_frac,
+                item["reversed"],
+                start_coord=(sliced[0][1], sliced[0][0]),
+                end_coord=(sliced[-1][1], sliced[-1][0]),
             )
             if exact is not None:
                 item["distance_km"] = round(exact[0], 3)
@@ -2317,8 +2358,14 @@ def _extract_member_gpx_points(member: dict[str, Any]) -> list[gpxpy.gpx.GPXTrac
         return []
 
     if member.get("is_trimmed") and len(pts) >= 2:
-        # Map canonical arc-length fractions [trim_start_frac, trim_end_frac] onto full-res GPX
-        # so self-overlapping loops never confuse outbound vs return trailhead vertices!
+        # Slice at the exact stored-geometry vertices the trim indices name:
+        # those vertices are recorded full-res points, located by coordinate
+        # via _slice_point_index. The arc-length fractions are only the
+        # disambiguation anchor (self-overlapping loops must never confuse
+        # outbound vs return trailhead vertices) — mapping the fractions
+        # alone onto the full-res GPX drifts by tens of metres, because the
+        # downsampled polyline the fractions were measured on is shorter
+        # than the full-res one and shortens non-uniformly.
         cum_m = [0.0]
         acc = 0.0
         for i in range(1, len(pts)):
@@ -2330,8 +2377,21 @@ def _extract_member_gpx_points(member: dict[str, Any]) -> list[gpxpy.gpx.GPXTrac
             fe = float(member.get("trim_end_frac") or 1.0)
             target_s = fs * total_m
             target_e = fe * total_m
-            s_i = min(range(len(pts) - 1), key=lambda k: abs(cum_m[k] - target_s))
-            e_i = min(range(s_i + 1, len(pts)), key=lambda k: abs(cum_m[k] - target_e))
+            latlons = [(p.latitude, p.longitude) for p in pts]
+            raw_start = member.get("raw_sliced_start")
+            raw_end = member.get("raw_sliced_end")
+            s_coord = (
+                (float(raw_start[0]), float(raw_start[1]))
+                if isinstance(raw_start, (list, tuple)) and len(raw_start) >= 2
+                else None
+            )
+            e_coord = (
+                (float(raw_end[0]), float(raw_end[1]))
+                if isinstance(raw_end, (list, tuple)) and len(raw_end) >= 2
+                else None
+            )
+            s_i = _slice_point_index(cum_m, latlons, target_s, s_coord, hi=len(pts) - 1)
+            e_i = _slice_point_index(cum_m, latlons, target_e, e_coord, lo=s_i + 1)
             pts = pts[s_i : e_i + 1]
 
     if member.get("reversed"):
@@ -2357,6 +2417,31 @@ def _append_joined_points(
             start_idx = 1
     for p in incoming[start_idx:]:
         dest.append(p)
+
+
+def _trim_pts_at_junction(
+    pts: list[gpxpy.gpx.GPXTrackPoint],
+    next_start: gpxpy.gpx.GPXTrackPoint,
+) -> list[gpxpy.gpx.GPXTrackPoint]:
+    """Trim a member's written points at the junction with the next member.
+
+    When the next member starts at a recorded point of this member's slice,
+    the plan's travel order leaves this member at that junction. Points past
+    the LAST occurrence of the junction point are an unreachable backtrack
+    tail (the combined route would have to reverse over itself to reach
+    them and come back), so they are not written. Occurrences the route
+    passes and returns through (out-and-back spurs) are preserved.
+    """
+    last_match: int | None = None
+    for i, p in enumerate(pts):
+        if (
+            haversine_m(p.latitude, p.longitude, next_start.latitude, next_start.longitude)
+            < 1.0
+        ):
+            last_match = i
+    if last_match is not None and last_match < len(pts) - 1:
+        return pts[: last_match + 1]
+    return pts
 
 
 def flatten_gpx_for_external_export(raw_bytes: bytes) -> bytes:
@@ -2524,6 +2609,28 @@ def build_trip_combined_gpx_bytes(
     title = (str(plan_name or "").strip() or f"{trip['name']} (Complete Plan)")[:MAX_TRIP_NAME]
     conn_by_leg = {int(c["leg_index"]): c for c in (trip.get("connectors") or [])}
 
+    # Extract every member's written points up front, then trim any member
+    # whose slice runs past the next member's start at that junction — but
+    # only on legs where travel leaves this member directly for the next
+    # one. A leg with a routed connector leaves from this member's end, so
+    # its points are written exactly as sliced.
+    member_pts: dict[int, list[gpxpy.gpx.GPXTrackPoint]] = {}
+    for _idx, _member in enumerate(trails):
+        if str(_member.get("source") or "").lower() == "pin":
+            continue
+        _pts = _extract_member_gpx_points(_member)
+        if len(_pts) >= 2:
+            member_pts[_idx] = _pts
+    for _idx in range(len(trails) - 1):
+        if _idx not in member_pts or (_idx + 1) not in member_pts:
+            continue
+        _leg_conn = conn_by_leg.get(_idx)
+        if _leg_conn and _leg_conn.get("status") == "ok" and _leg_conn.get("geojson"):
+            continue
+        member_pts[_idx] = _trim_pts_at_junction(
+            member_pts[_idx], member_pts[_idx + 1][0]
+        )
+
     gpx = gpxpy.gpx.GPX()
     gpx.creator = "FindTrails (Trip Planner)"
     gpx.name = title
@@ -2562,7 +2669,7 @@ def build_trip_combined_gpx_bytes(
                 )
             )
         else:
-            pts = _extract_member_gpx_points(member)
+            pts = member_pts.get(idx) or []
             if len(pts) < 2:
                 continue
 
