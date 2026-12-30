@@ -14886,6 +14886,12 @@ async function refreshTileCacheStats() {
   } catch { el.textContent = "unavailable"; }
 }
 
+document.getElementById("btn-tile-cache-default")?.addEventListener("click", () => {
+  const input = document.getElementById("set-tile-cache-max-mb");
+  if (input) { input.value = 500; input.focus(); }
+  toast("Tile cache size limit set to default (500 MB) — Save Settings to apply");
+});
+
 document.getElementById("btn-clear-tile-cache")?.addEventListener("click", async () => {
   if (!confirm("Clear all cached map tiles? Basemaps for areas you have browsed will need internet again until re-cached. Saved trails are not affected.")) return;
   try {

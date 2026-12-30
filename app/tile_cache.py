@@ -13,6 +13,16 @@ Policy basis (verified 2026-12-23):
 Passive only: a tile is fetched upstream solely because the map asked for
 it for display. There is no prefetch, area-download, or background warming.
 
+Stale-while-revalidate: an expired tile is served immediately while one
+background conditional revalidation runs -- but only when the stored
+upstream Cache-Control permits it (absent, or stale-while-revalidate);
+must-revalidate/no-cache/no-store entries revalidate synchronously, and
+legacy entries with unknown directives do too. Open-data sources
+(OpenTopoMap/Terrarium/BLM) use long default TTLs; upstream headers
+still cap them. Cache writes are write-behind: a miss returns as soon
+as upstream bytes arrive, with a pending overlay serving re-requests
+until the disk store lands.
+
 Storage: files under data/tile_cache/{source}/{z}/{x}/{y}.<ext> plus a
 small SQLite index (metadata, expiry, last-access) so TTL/LRU/stats queries
 never scan the tree. Writes are atomic (temp file + rename).
@@ -21,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 from contextlib import contextmanager
 import os
 import re
@@ -35,6 +46,7 @@ from typing import Iterator
 import httpx
 
 from app.config import DATA_DIR
+from app.tile_placeholder import ancestor_crop
 from app.version import APP_VERSION
 
 USER_AGENT = f"FindTrails/{APP_VERSION} (+https://github.com/craighaymond/FindTrails)"
@@ -43,6 +55,9 @@ _DAY = 86400
 # LRU last-access writes are throttled: a hit only rewrites last_access if
 # it is at least this old, so serving tiles is not a SQLite write per tile.
 TOUCH_THROTTLE_SECONDS = 3600
+# With a cached ancestor available, wait this long for the real tile
+# before serving a cropped parent/grandparent placeholder instead.
+PLACEHOLDER_WAIT_SECONDS = 0.25
 
 
 @dataclass(frozen=True)
@@ -62,18 +77,18 @@ TILE_SOURCES: dict[str, TileSource] = {
     ),
     "opentopo": TileSource(
         "opentopo", "https://tile.opentopomap.org/{z}/{x}/{y}.png",
-        max_zoom=17, default_ttl=14 * _DAY,
+        max_zoom=17, default_ttl=90 * _DAY,
     ),
     "terrarium": TileSource(
         "terrarium",
         "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png",
-        max_zoom=15, default_ttl=90 * _DAY,
+        max_zoom=15, default_ttl=180 * _DAY,
     ),
     "blm": TileSource(
         "blm",
         "https://gis.blm.gov/arcgis/rest/services/lands/"
         "BLM_Natl_SMA_Cached_with_PriUnk/MapServer/tile/{z}/{y}/{x}",
-        max_zoom=13, default_ttl=30 * _DAY,
+        max_zoom=13, default_ttl=180 * _DAY,
     ),
 }
 
@@ -135,6 +150,20 @@ def compute_ttl(source: TileSource, headers: httpx.Headers, now: float) -> int:
     return max(ttl, source.min_ttl, 0)
 
 
+def swr_allowed(cache_control: str | None) -> bool:
+    """May an expired entry be served while revalidating in background?
+
+    Only when we know the upstream directives and they do not forbid
+    it: must-revalidate/no-cache/no-store require synchronous
+    revalidation (honouring headers is OSM policy), and legacy entries
+    stored before directives were recorded (None) are treated the
+    same until refreshed once."""
+    if cache_control is None:
+        return False
+    cc = cache_control.lower()
+    return not any(d in cc for d in ("must-revalidate", "no-cache", "no-store"))
+
+
 def browser_cache_headers(
     source_name: str, z: int, x: int, y: int,
     *, expires_at: float, size: int, upstream_etag: str | None, now: float,
@@ -173,6 +202,12 @@ class TileCache:
         # DB writes are throttled, eviction consults both so LRU stays exact.
         self._recent: dict[tuple, float] = {}
         self._db_initialized: bool = False
+        # Write-behind store: key -> pending entry served until disk lands.
+        self._pending: dict[tuple, dict] = {}
+        self._background: set[asyncio.Task] = set()
+        self._write_threads: set[threading.Thread] = set()
+        self._revalidating: set[tuple] = set()
+        self._fetching: dict[tuple, asyncio.Task] = {}
 
     # -- index ------------------------------------------------------------
     @contextmanager
@@ -190,8 +225,13 @@ class TileCache:
                          source TEXT, z INT, x INT, y INT, ext TEXT, size INT,
                          content_type TEXT, etag TEXT, last_modified TEXT,
                          fetched_at REAL, expires_at REAL, last_access REAL,
+                         cache_control TEXT,
                          PRIMARY KEY(source, z, x, y))"""
                 )
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(tiles)")}
+                if "cache_control" not in cols:
+                    conn.execute(
+                        "ALTER TABLE tiles ADD COLUMN cache_control TEXT")
                 self._db_initialized = True
             yield conn
             conn.commit()
@@ -207,18 +247,19 @@ class TileCache:
     def _lookup(self, source: str, z: int, x: int, y: int) -> dict | None:
         with self._lock, self._db() as conn:
             row = conn.execute(
-                "SELECT ext,size,content_type,etag,last_modified,expires_at,last_access "
+                "SELECT ext,size,content_type,etag,last_modified,expires_at,last_access,cache_control "
                 "FROM tiles WHERE source=? AND z=? AND x=? AND y=?",
                 (source, z, x, y),
             ).fetchone()
         if not row:
             return None
-        ext, size, ctype, etag, lm, expires, last_access = row
+        ext, size, ctype, etag, lm, expires, last_access, cc = row
         path = self._path(source, z, x, y, ext)
         if not path.exists():
             return None
         return {"path": path, "size": size, "content_type": ctype,
                 "etag": etag, "last_modified": lm, "expires_at": expires,
+                "cache_control": cc,
                 "last_access": max(
                     last_access or 0,
                     self._recent.get((source, z, x, y), 0))}
@@ -253,10 +294,10 @@ class TileCache:
                 "SELECT ext FROM tiles WHERE source=? AND z=? AND x=? AND y=?",
                 (source.name, z, x, y)).fetchone()
             conn.execute(
-                "INSERT OR REPLACE INTO tiles VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO tiles VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (source.name, z, x, y, ext, len(data), ctype,
                  headers.get("etag"), headers.get("last-modified"),
-                 now, expires, now),
+                 now, expires, now, headers.get("cache-control") or ""),
             )
         if old and old[0] != ext:
             self._path(source.name, z, x, y, old[0]).unlink(missing_ok=True)
@@ -267,10 +308,12 @@ class TileCache:
         with self._lock, self._db() as conn:
             conn.execute(
                 "UPDATE tiles SET expires_at=?, last_access=?, "
-                "etag=COALESCE(?,etag), last_modified=COALESCE(?,last_modified) "
+                "etag=COALESCE(?,etag), last_modified=COALESCE(?,last_modified), "
+                "cache_control=COALESCE(?,cache_control) "
                 "WHERE source=? AND z=? AND x=? AND y=?",
                 (now + compute_ttl(source, headers, now), now,
                  headers.get("etag"), headers.get("last-modified"),
+                 headers.get("cache-control"),
                  source.name, z, x, y),
             )
 
@@ -284,12 +327,21 @@ class TileCache:
 
     # -- stats / clear / evict ---------------------------------------------
     def stats(self) -> dict:
-        if not (self.root / "index.db").exists():
-            return {"tiles": 0, "bytes": 0}
-        with self._lock, self._db() as conn:
-            count, total = conn.execute(
-                "SELECT COUNT(*), COALESCE(SUM(size),0) FROM tiles").fetchone()
-        return {"tiles": int(count), "bytes": int(total)}
+        count = total = 0
+        stored = set()
+        if (self.root / "index.db").exists():
+            with self._lock, self._db() as conn:
+                count, total = conn.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(size),0) FROM tiles").fetchone()
+                stored = {(r[0], r[1], r[2], r[3]) for r in conn.execute(
+                    "SELECT source,z,x,y FROM tiles")}
+        # Write-behind entries not yet on disk still count as cached
+        # (but never double-count one whose store just landed).
+        with self._lock:
+            pending = [e for k, e in self._pending.items()
+                       if k not in stored]
+        return {"tiles": int(count) + len(pending),
+                "bytes": int(total) + sum(e["size"] for e in pending)}
 
     def clear(self) -> dict:
         with self._lock:
@@ -302,6 +354,7 @@ class TileCache:
                     ).fetchone()
                 before = {"tiles": int(count), "bytes": int(total)}
             self._recent.clear()
+            self._pending.clear()
             if self.root.exists():
                 for src in TILE_SOURCES:
                     d = self.root / src
@@ -322,6 +375,7 @@ class TileCache:
 
     async def aclose(self) -> None:
         """Close all pooled upstream HTTP clients on app shutdown."""
+        await self.flush_background()
         clients = list(self._clients.values())
         self._clients.clear()
         for _loop, client in clients:
@@ -391,6 +445,23 @@ class TileCache:
         self._clients[key] = (loop, client)
         return client
 
+    def _spawn_background(self, coro) -> asyncio.Task:
+        task = asyncio.ensure_future(coro)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+        return task
+
+    async def flush_background(self) -> None:
+        """Await write-behind stores and SWR revalidations (tests/shutdown)."""
+        while self._background or self._write_threads:
+            if self._background:
+                await asyncio.gather(*list(self._background),
+                                     return_exceptions=True)
+            threads = list(self._write_threads)
+            if threads:
+                await asyncio.to_thread(
+                    lambda: [t.join() for t in threads])
+
     async def get_tile(self, source_name: str, z: int, x: int, y: int, *,
                        enabled: bool, cap_bytes: int,
                        transport: httpx.AsyncBaseTransport | None = None,
@@ -429,12 +500,47 @@ class TileCache:
         finally:
             entry[1] -= 1
 
+    def _placeholder(self, source_name: str, z: int, x: int, y: int):
+        """Cropped/scaled cached parent/grandparent tile, or None.
+
+        Cached ancestors only (fresh or expired -- it is a temporary
+        placeholder, replaced by the real tile); never fetches."""
+        for levels_up in (1, 2):
+            az = z - levels_up
+            if az < 0:
+                continue
+            entry = self._lookup(source_name, az, x >> levels_up,
+                                 y >> levels_up)
+            if not entry:
+                continue
+            try:
+                data = entry["path"].read_bytes()
+            except OSError:
+                continue
+            cropped = ancestor_crop(data, levels_up, x, y)
+            if cropped is not None:
+                return cropped
+        return None
+
     async def _get_tile(self, source_name: str, z: int, x: int, y: int, *,
                         enabled: bool, cap_bytes: int,
                         transport: httpx.AsyncBaseTransport | None = None,
                         ) -> tuple[int, bytes, str, str, int, str]:
         source = TILE_SOURCES[source_name]
         now = time.time()
+        key = (source_name, z, x, y)
+        if enabled:
+            with self._lock:
+                pending = self._pending.get(key)
+            if pending and pending["expires_at"] > now:
+                # Write-behind store not on disk yet: still a hit, and
+                # no duplicate upstream fetch.
+                max_age, etag = browser_cache_headers(
+                    source_name, z, x, y, expires_at=pending["expires_at"],
+                    size=pending["size"], upstream_etag=pending["etag"],
+                    now=now)
+                return (200, pending["data"], pending["content_type"],
+                        "hit", max_age, etag)
         # All cache disk/SQLite work runs off the event loop.
         entry = await asyncio.to_thread(
             self._lookup, source_name, z, x, y) if enabled else None
@@ -446,7 +552,75 @@ class TileCache:
                 source_name, z, x, y, expires_at=entry["expires_at"],
                 size=entry["size"], upstream_etag=entry["etag"], now=now)
             return 200, data, entry["content_type"], "hit", max_age, etag
+        if entry and swr_allowed(entry.get("cache_control")):
+            # Expired but upstream permits stale serving: answer now,
+            # revalidate once in the background (conditional request;
+            # 404 still drops the entry, errors keep it). Short browser
+            # max-age so the next view picks up the refreshed tile.
+            if key not in self._revalidating:
+                self._revalidating.add(key)
+                async def _revalidate():
+                    try:
+                        await self._fetch(source, z, x, y, entry=entry,
+                                          enabled=enabled,
+                                          cap_bytes=cap_bytes,
+                                          transport=transport)
+                    except Exception:
+                        logging.getLogger(__name__).exception(
+                            "tile SWR revalidation failed for %s", key)
+                    finally:
+                        self._revalidating.discard(key)
+                self._spawn_background(_revalidate())
+            await asyncio.to_thread(
+                self._touch, source_name, z, x, y, entry["last_access"])
+            data = await asyncio.to_thread(entry["path"].read_bytes)
+            _ma, etag = browser_cache_headers(
+                source_name, z, x, y, expires_at=entry["expires_at"],
+                size=entry["size"], upstream_etag=entry["etag"], now=now)
+            return 200, data, entry["content_type"], "stale", 60, etag
+        if not enabled or entry is not None or z < 1:
+            return await self._fetch(source, z, x, y, entry=entry,
+                                     enabled=enabled, cap_bytes=cap_bytes,
+                                     transport=transport)
+        # Miss with no stale copy: if a cached ancestor can cover this
+        # tile, give upstream a short grace period, then serve the
+        # precisely cropped placeholder while the fetch continues in
+        # the background (next view is a real hit). Placeholder gets
+        # max-age 0 so the browser never pins it as the real tile.
+        fetch_task = self._fetching.get(key)
+        if fetch_task is None or fetch_task.done():
+            fetch_task = asyncio.ensure_future(self._fetch(
+                source, z, x, y, entry=None, enabled=enabled,
+                cap_bytes=cap_bytes, transport=transport))
+            self._fetching[key] = fetch_task
+            fetch_task.add_done_callback(
+                lambda _t, k=key: self._fetching.pop(k, None))
+        placeholder = await asyncio.to_thread(
+            self._placeholder, source_name, z, x, y)
+        if placeholder is None:
+            try:
+                return await asyncio.shield(fetch_task)
+            except asyncio.CancelledError:
+                fetch_task.cancel()
+                raise
+        try:
+            return await asyncio.wait_for(
+                asyncio.shield(fetch_task), PLACEHOLDER_WAIT_SECONDS)
+        except asyncio.TimeoutError:
+            self._background.add(fetch_task)
+            fetch_task.add_done_callback(self._background.discard)
+            etag = '"' + hashlib.sha1(placeholder).hexdigest()[:20] + '"'
+            return 200, placeholder, "image/png", "placeholder", 0, etag
+        except asyncio.CancelledError:
+            fetch_task.cancel()
+            raise
 
+    async def _fetch(self, source: TileSource, z: int, x: int, y: int, *,
+                     entry: dict | None, enabled: bool, cap_bytes: int,
+                     transport: httpx.AsyncBaseTransport | None = None,
+                     ) -> tuple[int, bytes, str, str, int, str]:
+        source_name = source.name
+        now = time.time()
         headers = {"User-Agent": USER_AGENT, "Accept": "image/png,image/*"}
         if entry:  # expired: conditional revalidation, never no-cache
             if entry["etag"]:
@@ -512,10 +686,34 @@ class TileCache:
         if not enabled:
             etag = '"' + hashlib.sha1(data).hexdigest()[:20] + '"'
             return 200, data, ctype, "passthrough", 86400, etag
-        await asyncio.to_thread(
-            self._store, source, z, x, y, data, ctype, ext, resp.headers, now)
-        self._schedule_eviction(cap_bytes)
         ttl = compute_ttl(source, resp.headers, now)
+        # Write-behind: return the tile now; disk store + eviction run
+        # in the background. The pending overlay serves re-requests
+        # (and stats) until the store lands, so no duplicate fetch.
+        key = (source_name, z, x, y)
+        with self._lock:
+            self._pending[key] = {
+                "data": data, "content_type": ctype, "size": len(data),
+                "etag": resp.headers.get("etag"), "expires_at": now + ttl}
+        # A thread, not an asyncio task: the store must land even if
+        # the requesting loop/task goes away right after responding.
+        def _write_behind():
+            try:
+                self._store(source, z, x, y, data, ctype, ext,
+                            resp.headers, now)
+                self._schedule_eviction(cap_bytes)
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "tile cache write-behind store failed for %s", key)
+            finally:
+                with self._lock:
+                    self._pending.pop(key, None)
+                    self._write_threads.discard(threading.current_thread())
+        thread = threading.Thread(target=_write_behind, daemon=True,
+                                  name=f"tile-store-{source_name}")
+        with self._lock:
+            self._write_threads.add(thread)
+        thread.start()
         max_age, etag = browser_cache_headers(
             source_name, z, x, y, expires_at=now + ttl, size=len(data),
             upstream_etag=resp.headers.get("etag"), now=now)

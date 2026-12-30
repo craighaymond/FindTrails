@@ -75,8 +75,9 @@ def test_ttl_policy():
     # Stricter upstream caps the default for non-floor sources.
     assert compute_ttl(topo, httpx.Headers({"cache-control": "max-age=3600"}), now) == 3600
     # No headers -> per-source default.
-    assert compute_ttl(topo, httpx.Headers({}), now) == 14 * 86400
-    assert compute_ttl(TILE_SOURCES["terrarium"], httpx.Headers({}), now) == 90 * 86400
+    assert compute_ttl(topo, httpx.Headers({}), now) == 90 * 86400
+    assert compute_ttl(TILE_SOURCES["terrarium"], httpx.Headers({}), now) == 180 * 86400
+    assert compute_ttl(TILE_SOURCES["blm"], httpx.Headers({}), now) == 180 * 86400
 
 
 # --------------------------------------------------------------- caching ----
@@ -118,7 +119,10 @@ def test_stale_served_on_upstream_error_and_404_respected(tmp_path):
     cache = TileCache(tmp_path)
     transport, _ = make_transport(ok_tile({"etag": '"abc"'}))
     kw = dict(enabled=True, cap_bytes=10_000_000, transport=transport)
-    run(cache.get_tile("osm", 10, 100, 200, **kw))
+    async def seed():
+        await cache.get_tile("osm", 10, 100, 200, **kw)
+        await cache.flush_background()
+    run(seed())
     _expire(cache)
     down, calls = make_transport(lambda req, n: (_ for _ in ()).throw(
         httpx.ConnectError("offline", request=req)))
@@ -127,9 +131,15 @@ def test_stale_served_on_upstream_error_and_404_respected(tmp_path):
     assert (status, body, state) == (200, PNG, "stale")
     assert calls[0].headers.get("if-none-match") == '"abc"'  # conditional revalidation
     gone, _ = make_transport(lambda req, n: httpx.Response(404))
-    status, _, _, _, _ma, _et = run(cache.get_tile(
-        "osm", 10, 100, 200, enabled=True, cap_bytes=10_000_000, transport=gone))
-    assert status == 404
+    # SWR: stale served immediately; background revalidation sees the
+    # 404 and drops the entry (upstream deletion still respected).
+    async def gone_go():
+        r = await cache.get_tile("osm", 10, 100, 200, enabled=True,
+                                 cap_bytes=10_000_000, transport=gone)
+        await cache.flush_background()
+        return r
+    status, body, _, state, _ma, _et = run(gone_go())
+    assert (status, body, state) == (200, PNG, "stale")
     assert cache.stats()["tiles"] == 0  # upstream deletion respected
 
 
@@ -137,13 +147,21 @@ def test_revalidation_304_refreshes(tmp_path):
     cache = TileCache(tmp_path)
     transport, _ = make_transport(ok_tile({"etag": '"abc"'}))
     kw = dict(enabled=True, cap_bytes=10_000_000, transport=transport)
-    run(cache.get_tile("osm", 10, 100, 200, **kw))
+    async def seed():
+        await cache.get_tile("osm", 10, 100, 200, **kw)
+        await cache.flush_background()
+    run(seed())
     _expire(cache)
     not_mod, _ = make_transport(lambda req, n: httpx.Response(
         304, headers={"cache-control": "max-age=86400"}))
-    status, body, _, state, _ma, _et = run(cache.get_tile(
-        "osm", 10, 100, 200, enabled=True, cap_bytes=10_000_000, transport=not_mod))
-    assert (status, body, state) == (200, PNG, "revalidated")
+    async def reval_go():
+        r = await cache.get_tile("osm", 10, 100, 200, enabled=True,
+                                 cap_bytes=10_000_000, transport=not_mod)
+        await cache.flush_background()
+        return r
+    status, body, _, state, _ma, _et = run(reval_go())
+    # SWR serves stale now; background 304 refreshes expiry.
+    assert (status, body, state) == (200, PNG, "stale")
     # Fresh again: next call is a hit with no upstream.
     boom, calls = make_transport(lambda req, n: httpx.Response(500))
     _, _, _, state, _ma, _et = run(cache.get_tile(
@@ -301,8 +319,11 @@ def test_parallel_fetch_and_duplicate_dedupe(tmp_path):
 def test_touch_throttled_on_hits(tmp_path):
     cache = TileCache(tmp_path)
     transport, calls = make_transport(ok_tile())
-    run(cache.get_tile("opentopo", 5, 1, 2, enabled=True,
-                       cap_bytes=10**9, transport=transport))
+    async def seed():
+        await cache.get_tile("opentopo", 5, 1, 2, enabled=True,
+                             cap_bytes=10**9, transport=transport)
+        await cache.flush_background()
+    run(seed())
     entry = cache._lookup("opentopo", 5, 1, 2)
     before = entry["last_access"]
     # Fresh last_access: no SQLite write per hit (DB value unchanged),
@@ -389,3 +410,93 @@ def test_maps_have_light_placeholder_not_black():
     assert js.count('"background-color": "#dde3e6"') == 6
     # No basemap raster layer fades in (fade delays pop-in).
     assert js.count('"raster-fade-duration": 0') >= 18
+
+
+# ------------------------------------- SWR + write-behind (cache UX) ----
+
+def test_swr_serves_stale_immediately_and_refreshes(tmp_path):
+    cache = TileCache(tmp_path)
+    transport, _ = make_transport(ok_tile({"etag": '"abc"'}))
+    kw = dict(enabled=True, cap_bytes=10**9, transport=transport)
+    async def seed():
+        await cache.get_tile("osm", 10, 100, 200, **kw)
+        await cache.flush_background()
+    run(seed())
+    _expire(cache)
+    new_png = PNG + b"new"
+    async def slow_handler(request):
+        await asyncio.sleep(0.3)
+        return httpx.Response(200, content=new_png, headers={
+            "content-type": "image/png", "etag": '"def"'})
+    slow = httpx.MockTransport(slow_handler)
+    async def go():
+        t0 = time.perf_counter()
+        r = await cache.get_tile("osm", 10, 100, 200, enabled=True,
+                                 cap_bytes=10**9, transport=slow)
+        elapsed = time.perf_counter() - t0
+        await cache.flush_background()
+        r2 = await cache.get_tile("osm", 10, 100, 200, enabled=True,
+                                  cap_bytes=10**9, transport=slow)
+        return r, elapsed, r2
+    (status, body, _, state, max_age, _et), elapsed, r2 = run(go())
+    assert (status, body, state) == (200, PNG, "stale")
+    assert elapsed < 0.15  # did not wait for 300ms upstream
+    assert max_age == 60
+    assert r2[1] == new_png and r2[3] == "hit"  # background refreshed
+
+
+def test_must_revalidate_revalidates_synchronously(tmp_path):
+    cache = TileCache(tmp_path)
+    transport, _ = make_transport(ok_tile(
+        {"etag": '"abc"', "cache-control": "max-age=3600, must-revalidate"}))
+    kw = dict(enabled=True, cap_bytes=10**9, transport=transport)
+    async def seed():
+        await cache.get_tile("osm", 10, 100, 200, **kw)
+        await cache.flush_background()
+    run(seed())
+    _expire(cache)
+    gone, _ = make_transport(lambda req, n: httpx.Response(404))
+    status, _, _, _, _ma, _et = run(cache.get_tile(
+        "osm", 10, 100, 200, enabled=True, cap_bytes=10**9, transport=gone))
+    assert status == 404  # no stale serving when upstream forbids it
+    assert cache.stats()["tiles"] == 0
+
+
+def test_write_behind_miss_does_not_await_disk(tmp_path, monkeypatch):
+    cache = TileCache(tmp_path)
+    real_store = cache._store
+    def slow_store(*a, **k):
+        time.sleep(0.3)
+        return real_store(*a, **k)
+    monkeypatch.setattr(cache, "_store", slow_store)
+    transport, calls = make_transport(ok_tile())
+    async def go():
+        t0 = time.perf_counter()
+        r = await cache.get_tile("opentopo", 5, 1, 2, enabled=True,
+                                 cap_bytes=10**9, transport=transport)
+        elapsed = time.perf_counter() - t0
+        # Immediate re-request: pending overlay hit, no second fetch.
+        r2 = await cache.get_tile("opentopo", 5, 1, 2, enabled=True,
+                                  cap_bytes=10**9, transport=transport)
+        await cache.flush_background()
+        return r, elapsed, r2
+    r, elapsed, r2 = run(go())
+    assert r[3] == "miss" and elapsed < 0.15  # disk write not awaited
+    assert r2[3] == "hit" and len(calls) == 1
+    assert cache.stats() == {"tiles": 1, "bytes": len(PNG)}
+
+
+def test_tile_cache_size_setting_default_and_revert_button():
+    from pathlib import Path
+    root = Path(__file__).parent.parent
+    html = (root / "app" / "static" / "index.html").read_text()
+    js = (root / "app" / "static" / "app.js").read_text()
+    # User-settable in Settings, default 500 MB, bounded 10..10240.
+    assert 'id="set-tile-cache-max-mb"' in html
+    assert 'min="10" max="10240"' in html
+    assert "s.tile_cache_max_mb ?? 500" in js
+    # Small revert-to-default button resets the field to 500.
+    assert 'id="btn-tile-cache-default"' in html
+    assert "Default (500 MB)" in html
+    assert 'getElementById("btn-tile-cache-default")' in js
+    assert "input.value = 500" in js

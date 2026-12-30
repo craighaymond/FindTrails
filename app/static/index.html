@@ -984,7 +984,10 @@
               </label>
               <div class="field">
                 <label for="set-tile-cache-max-mb">Tile Cache Size Limit (MB)</label>
-                <input type="number" min="10" max="10240" step="50" id="set-tile-cache-max-mb" />
+                <span style="display:inline-flex;gap:6px;align-items:center;">
+                  <input type="number" min="10" max="10240" step="50" id="set-tile-cache-max-mb" />
+                  <button class="btn btn-ghost" id="btn-tile-cache-default" type="button" title="Revert tile cache size limit to the default (500 MB); takes effect when you Save Settings" style="padding:2px 8px;font-size:12px;">↩ Default (500 MB)</button>
+                </span>
               </div>
             </div>
             <div class="form-row">
