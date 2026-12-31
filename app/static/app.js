@@ -990,7 +990,7 @@ async function syncCampWaterOverlay(targetMap, loaded, enabled, sourceId, circle
     return;
   }
   const origLabel = btn ? btn.textContent : null;
-  if (btn) btn.textContent = "⏳ Camp & Water";
+  if (btn) btn.textContent = "Camp & Water…";
   bgTaskStart(`camp-water-${sourceId}`, "Loading campsites & water sources...");
   try {
     const res = await api(
@@ -10945,6 +10945,7 @@ let editorSnapSelectedId = null; // candidate previewed/ready to apply
 let editorSnapForSelection = ""; // selection key the candidates belong to
 let editorOptimizeTrail = null; // whole-trail chunk stepper state, or null
 let editorOptimizeTrailKept = new Set(); // chunk keys kept this session
+let editorOtHoldPreview = false; // hold-to-preview suggested swap (visual only)
 let editorSpaceHeld = false; // hold-space temporary pan in any mode
 let editorRightPan = null; // right-drag pan state {startX, startY, centerPx}
 let _editorSnapCache = null; // { zoom, index } projected-point grid; see _findEditorSnapPoint
@@ -12649,8 +12650,21 @@ function renderEditorGeometry(opts) {
   _updateTrimReadouts();
   _updateSegmentToolbar();
   if (!editorMap || !editorMapLoaded) return;
-  const activeSegs = getTrimmedEditorSegments();
+  let activeSegs = getTrimmedEditorSegments();
   const activeOrigins = getTrimmedOrigins();
+  // Hold-to-preview: temporarily swap the current chunk to its
+  // suggested geometry (line + stats). editorSegments is untouched;
+  // releasing the button re-renders the original exactly.
+  if (editorOtHoldPreview && editorOptimizeTrail) {
+    const _hc = _otCurrent();
+    if (_hc && activeSegs[_hc.sIdx]) {
+      const _range = editorSegments[_hc.sIdx].slice(_hc.start, _hc.end + 1);
+      const _suggested = _optimizePointsJs(_range, _hc.suggested).points;
+      activeSegs = activeSegs.map((seg, i) => i === _hc.sIdx
+        ? [...seg.slice(0, _hc.start), ..._suggested, ...seg.slice(_hc.end + 1)]
+        : seg);
+    }
+  }
   const _totalPtsAll = editorSegments.reduce((acc, seg) => acc + seg.length, 0);
   window.__editorMarkerStride = _totalPtsAll > EDITOR_MARKER_BUDGET
     ? Math.ceil(_totalPtsAll / EDITOR_MARKER_BUDGET) : 1;
@@ -12665,7 +12679,10 @@ function renderEditorGeometry(opts) {
     _selSrc.setData({ type: "FeatureCollection", features: _selSeg ? [{
       type: "Feature",
       geometry: { type: "LineString",
-        coordinates: _selSeg.slice(_sel.start, _sel.end + 1).map((p) => [p.lon, p.lat]) },
+        coordinates: (editorOtHoldPreview && editorOptimizeTrail
+          ? _optimizePointsJs(_selSeg.slice(_sel.start, _sel.end + 1),
+              _otCurrent()?.suggested || 2).points
+          : _selSeg.slice(_sel.start, _sel.end + 1)).map((p) => [p.lon, p.lat]) },
       properties: {},
     }] : [] });
     const _selPts = editorMap.getSource("ed-center-preview-pts");
@@ -12731,6 +12748,10 @@ function renderEditorGeometry(opts) {
           editorSelectedVertex.sIdx === sIdx && editorSelectedVertex.pIdx === pIdx;
         if (markerStride > 1 && pIdx % markerStride !== 0 &&
             pIdx !== seg.length - 1 && !isSelectedPt) continue;
+        if (editorOtHoldPreview && editorOptimizeTrail) {
+          const _hc = _otCurrent();
+          if (_hc && _hc.sIdx === sIdx && pIdx > _hc.start && pIdx < _hc.end) continue;
+        }
         const pt = seg[pIdx];
         const el = document.createElement("div");
         const isSelected = Boolean(editorSelectedVertex) &&
@@ -13790,9 +13811,23 @@ function _startOptimizeTrail() {
   toast(`Optimize trail: ${chunks.length} chunk(s) to review — ` +
     "decisions are staged, nothing changes until Apply all decisions.", "ok");
 }
+function _otSetHoldPreview(on) {
+  const next = Boolean(on) && Boolean(editorOptimizeTrail);
+  if (editorOtHoldPreview === next) return;
+  editorOtHoldPreview = next;
+  window.__otHoldPreview = next;
+  const btn = document.getElementById("btn-ed-ot-show-suggested");
+  if (btn) {
+    btn.setAttribute("aria-pressed", String(next));
+    btn.classList.toggle("active", next);
+    btn.textContent = next ? "👁 Showing suggested…" : "👁 Show suggested (hold)";
+  }
+  renderEditorGeometry();
+}
 function _otGoto(idx) {
   const st = editorOptimizeTrail;
   if (!st) return;
+  _otSetHoldPreview(false);
   st.idx = Math.max(0, Math.min(st.chunks.length - 1, idx));
   st.candidates = [];
   st.candidateFor = "";
@@ -13846,6 +13881,7 @@ function _otRender() {
     if (el) el.disabled = Boolean(dis);
   };
   setDis("btn-ed-ot-apply-suggested", chunk.removable <= 0);
+  setDis("btn-ed-ot-show-suggested", chunk.removable <= 0);
   setDis("btn-ed-ot-apply-similar", similar <= 0);
   setDis("btn-ed-ot-undo-chunk", !st.history.length);
   setDis("btn-ed-ot-back", st.idx <= 0);
@@ -14075,6 +14111,7 @@ function _otFinish() {
     `${sum.keep} kept, ${sum.skip} skipped. One Undo restores exactly.`, "ok");
 }
 function _cancelOptimizeTrail() {
+  _otSetHoldPreview(false);
   editorOptimizeTrail = null;
   editorPointSelection = null;
   _previewSnapCandidate(null);
@@ -15340,6 +15377,24 @@ document.getElementById("btn-ed-ot-apply-suggested")?.addEventListener("click", 
   const chunk = _otCurrent();
   if (chunk) _otDecide({ type: "geometry", target: chunk.suggested });
 });
+{
+  const holdBtn = document.getElementById("btn-ed-ot-show-suggested");
+  if (holdBtn) {
+    const release = () => _otSetHoldPreview(false);
+    holdBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); _otSetHoldPreview(true); });
+    holdBtn.addEventListener("pointerup", release);
+    holdBtn.addEventListener("pointerleave", release);
+    holdBtn.addEventListener("pointercancel", release);
+    holdBtn.addEventListener("keydown", (e) => {
+      if ((e.key === " " || e.key === "Enter") && !e.repeat) { e.preventDefault(); _otSetHoldPreview(true); }
+    });
+    holdBtn.addEventListener("keyup", (e) => {
+      if (e.key === " " || e.key === "Enter") { e.preventDefault(); release(); }
+    });
+    holdBtn.addEventListener("blur", release);
+    holdBtn.addEventListener("click", (e) => e.preventDefault());
+  }
+}
 document.getElementById("btn-ed-ot-snap-find")?.addEventListener("click", _otFindSnapCandidates);
 document.getElementById("btn-ed-ot-keep")?.addEventListener("click", () => _otDecide({ type: "keep" }));
 document.getElementById("btn-ed-ot-skip")?.addEventListener("click", () => _otDecide({ type: "skip" }));
@@ -18751,19 +18806,6 @@ let latestUpdateInfo = null;
 let _lastUpdateCheckAt = 0;
 let _updatePollTimer = null;
 const UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
-const UPDATE_NOTIFIED_KEY = "findtrails.notifiedUpdateVer";
-
-function _hasOpenModal() {
-  return Boolean(document.querySelector(".modal:not(.hidden)"));
-}
-
-function _getNotifiedUpdateVersion() {
-  try { return sessionStorage.getItem(UPDATE_NOTIFIED_KEY) || ""; } catch { return ""; }
-}
-
-function _setNotifiedUpdateVersion(ver) {
-  try { sessionStorage.setItem(UPDATE_NOTIFIED_KEY, String(ver || "")); } catch {}
-}
 
 function _updateVersionPillUI(currentVer, updateInfo = null) {
   const verEl = document.getElementById("app-version-label");
@@ -18773,7 +18815,7 @@ function _updateVersionPillUI(currentVer, updateInfo = null) {
   const avail = Boolean(updateInfo?.update_available && updateInfo?.latest_version);
   if (currentVer) {
     pillEl.textContent = avail
-      ? `v${currentVer} • ⬆ v${updateInfo.latest_version}`
+      ? `⬆ Update now v${updateInfo.latest_version}`
       : `v${currentVer}`;
   }
   pillEl.classList.toggle("has-update", avail);
@@ -18789,27 +18831,11 @@ async function checkAppUpdate(force = false, showFeedback = false) {
     latestUpdateInfo = info;
     _updateVersionPillUI(info.current_version, info);
 
-    const pill = document.getElementById("btn-open-update");
     if (info.update_available) {
-      if (pill) {
-        pill.textContent = `⬆ Update v${info.latest_version}`;
-        pill.classList.remove("hidden");
-      }
-      const installerReady = !info.is_frozen || Boolean(info.asset_url);
-      if (showFeedback) {
-        _setNotifiedUpdateVersion(info.latest_version);
-        openUpdateModal();
-      } else if (installerReady && _getNotifiedUpdateVersion() !== String(info.latest_version || "")) {
-        if (!_hasOpenModal()) {
-          _setNotifiedUpdateVersion(info.latest_version);
-          openUpdateModal();
-        } else {
-          _setNotifiedUpdateVersion(info.latest_version);
-          toast(`FindTrails v${info.latest_version} is available — click the version pill or Update button to upgrade.`, "ok");
-        }
-      }
+      // No auto-popup: the glowing version pill is the indicator.
+      // Modal opens only when the user clicks the pill / checks manually.
+      if (showFeedback) openUpdateModal();
     } else {
-      if (pill) pill.classList.add("hidden");
       if (showFeedback) {
         if (info.error) {
           toast(`Could not check updates: ${info.error}`, "warn");
@@ -18845,7 +18871,6 @@ function openUpdateModal() {
   document.getElementById("update-modal").classList.remove("hidden");
 }
 
-document.getElementById("btn-open-update").addEventListener("click", openUpdateModal);
 document.getElementById("version-corner-badge")?.addEventListener("click", async () => {
   if (latestUpdateInfo?.update_available) {
     openUpdateModal();

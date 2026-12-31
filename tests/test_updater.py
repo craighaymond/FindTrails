@@ -85,7 +85,7 @@ def test_updater_uses_etag_304_and_short_ttl_when_asset_pending(monkeypatch: pyt
     assert calls[1].get("If-None-Match") == '"abc123"'
 
 
-def test_version_pill_in_brand_row_and_periodic_auto_popup_wired() -> None:
+def test_version_pill_glows_update_now_no_auto_popup() -> None:
     html = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
     css = (ROOT / "app" / "static" / "styles.css").read_text(encoding="utf-8")
     js = (ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
@@ -103,8 +103,23 @@ def test_version_pill_in_brand_row_and_periodic_auto_popup_wired() -> None:
     assert ".brand-title-row" in css
     assert ".version-pill.has-update" in css
 
-    # Periodic automatic update check + automatic modal popup on newly discovered versions
+    # Periodic check, but NO auto-popup: glowing "Update now" pill only;
+    # modal opens on pill click / manual check (showFeedback).
     assert "UPDATE_CHECK_INTERVAL_MS" in js
     assert "function _scheduleUpdatePoll(" in js
     assert "_scheduleUpdatePoll();" in js
-    assert "openUpdateModal();" in js
+    assert "⬆ Update now v${updateInfo.latest_version}" in js
+    assert "version-pill-glow" in css
+    assert "prefers-reduced-motion" in css
+    assert "notifiedUpdateVer" not in js
+    assert 'id="btn-open-update"' not in html
+    check_fn = js[js.index("async function checkAppUpdate"):js.index("function openUpdateModal")]
+    assert "if (showFeedback) openUpdateModal();" in check_fn
+    assert check_fn.count("openUpdateModal()") == 1
+
+    # Text-only buttons: no icons on Gallery/Public Lands/Camp & Water/Snapshot/Weather
+    for label in ("Gallery", "Weather", "Public Lands", "Camp &amp; Water", "Snapshot"):
+        assert f">{label}</button>" in html
+    for icon_label in ("🖼 Gallery</button>", "🌧 Weather</button>", "🏞 Public Lands</button>",
+                       "⛺ Camp &amp; Water</button>", "📷 Snapshot</button>"):
+        assert icon_label not in html

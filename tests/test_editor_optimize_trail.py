@@ -258,7 +258,8 @@ def test_optimize_trail_ui_wiring():
                    "_applyOptimizeTrailDecisionsJs",
                    "_summarizeOptimizeTrailJs",
                    "_startOptimizeTrail", "_otApplySimilar",
-                   "_otUndoChunk", "_otFinish",
+                   "_otUndoChunk", "_otFinish", "_otSetHoldPreview",
+                   "editorOtHoldPreview", "pointerdown", "pointerup",
                    "one undo step for the whole trail",
                    "planTrailChunks"):
         assert needle in JS, needle

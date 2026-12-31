@@ -854,6 +854,21 @@ def test_p0_16_optimize_trail_chunk_stepper(editor):
     chunk_fid = page.inner_text("#ed-ot-fidelity")
     assert "Chunk fidelity" in chunk_fid and "/100" in chunk_fid, chunk_fid
     assert sequence(page) == before, "stepper mutated before decisions"
+    # Hold-to-preview: temporary swap while held, release restores,
+    # geometry/sequence never mutated.
+    stats_before = page.inner_text("#editor-live-stats")
+    page.dispatch_event("#btn-ed-ot-show-suggested", "pointerdown")
+    page.wait_for_timeout(400)
+    assert page.evaluate("window.__otHoldPreview") is True
+    assert "Showing suggested" in page.inner_text("#btn-ed-ot-show-suggested")
+    stats_held = page.inner_text("#editor-live-stats")
+    assert stats_held != stats_before, (stats_before, stats_held)
+    assert sequence(page) == before, "hold preview mutated geometry"
+    page.dispatch_event("#btn-ed-ot-show-suggested", "pointerup")
+    page.wait_for_timeout(400)
+    assert page.evaluate("window.__otHoldPreview") is False
+    assert page.inner_text("#editor-live-stats") == stats_before
+    assert sequence(page) == before, "release did not restore exactly"
     # Chunk 1: geometry suggested (staged only).
     page.click("#btn-ed-ot-apply-suggested")
     page.wait_for_timeout(400)

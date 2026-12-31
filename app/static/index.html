@@ -37,7 +37,6 @@
     </nav>
     <div class="topbar-right">
       <button class="pill pill-btn attention-pill hidden" id="btn-open-attention" type="button" title="Some GPX files have warnings or errors that need attention">⚠ Needs Attention</button>
-      <button class="pill pill-btn update-pill hidden" id="btn-open-update" type="button" title="A new release of FindTrails is available">⬆ Update</button>
       <a class="pill pill-btn icon-only-pill" href="https://github.com/craighaymond/FindTrails/issues/new/choose" target="_blank" rel="noopener" title="Click to file a bug" aria-label="Click to file a bug">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M8 2l1.88 1.88"/><path d="M14.12 3.88L16 2"/>
@@ -47,7 +46,7 @@
           <path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"/><path d="M22 13h-4"/><path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"/>
         </svg>
       </a>
-      <button class="pill pill-btn" id="btn-open-gallery" type="button" title="View snapshots saved in the app">🖼 Gallery</button>
+      <button class="pill pill-btn" id="btn-open-gallery" type="button" title="View snapshots saved in the app">Gallery</button>
       <button class="pill pill-btn support-pill" id="btn-open-support" type="button" title="Support FindTrails">♥ Support</button>
       <button class="pill pill-btn" id="watcher-pill" type="button" title="Click to toggle automatic import of .gpx files from your Downloads folder">Auto-Import: Off</button>
       <button class="btn btn-sm btn-danger" id="btn-shutdown" type="button" title="Stop the local FindTrails server and exit">Exit App</button>
@@ -201,10 +200,10 @@
           <button class="map-btn" id="btn-terrain" title="Toggle 3D Mountain Terrain & Tilt">3D Terrain</button>
           <button class="map-btn" id="btn-box-zoom" title="Drag a box on the map to zoom into a region (or hold Shift + Drag anytime)">⬚ Box Zoom</button>
           <button class="map-btn drone-btn hidden" id="btn-map-drone" type="button" title="3D Satellite Drone Chase of the selected trail">🚁 Drone Chase</button>
-          <button class="map-btn" id="btn-weather" title="Overlay live RainViewer storm radar & Open-Meteo trailhead forecast">🌧 Weather</button>
-          <button class="map-btn" id="btn-public-lands" title="Overlay U.S. Public Lands boundaries (BLM, USFS, NPS, State)">🏞 Public Lands</button>
-          <button class="map-btn" id="btn-camp-water" title="Show public/free campsites & water sources (springs, drinking water, waterfalls)">⛺ Camp &amp; Water</button>
-          <button class="map-btn" id="btn-map-snapshot" title="Capture a shareable image or printable trail card of this map view">📷 Snapshot</button>
+          <button class="map-btn" id="btn-weather" title="Overlay live RainViewer storm radar & Open-Meteo trailhead forecast">Weather</button>
+          <button class="map-btn" id="btn-public-lands" title="Overlay U.S. Public Lands boundaries (BLM, USFS, NPS, State)">Public Lands</button>
+          <button class="map-btn" id="btn-camp-water" title="Show public/free campsites & water sources (springs, drinking water, waterfalls)">Camp &amp; Water</button>
+          <button class="map-btn" id="btn-map-snapshot" title="Capture a shareable image or printable trail card of this map view">Snapshot</button>
           <button class="map-btn" id="btn-explore-from-map" title="Jump to this exact area in Explore and find other trails nearby">🧭 Explore Here</button>
         </div>
         <div class="public-lands-legend hidden" id="public-lands-legend">
@@ -699,10 +698,10 @@
           <button class="map-btn" id="btn-explore-terrain" type="button">3D Terrain</button>
           <button class="map-btn" id="btn-explore-box-zoom" type="button" title="Drag a box to zoom into an area">⬚ Box Zoom</button>
           <button class="map-btn drone-btn hidden" id="btn-explore-drone" type="button" title="3D Satellite Drone Chase of the selected trail">🚁 Drone Chase</button>
-          <button class="map-btn" id="btn-explore-weather" type="button" title="Overlay live storm radar & local forecast">🌧 Weather</button>
-          <button class="map-btn" id="btn-explore-public-lands" type="button" title="Overlay U.S. Public Lands boundaries (BLM, USFS, NPS, State)">🏞 Public Lands</button>
-          <button class="map-btn" id="btn-explore-camp-water" type="button" title="Show public/free campsites & water sources">⛺ Camp &amp; Water</button>
-          <button class="map-btn" id="btn-explore-snapshot" type="button" title="Capture a shareable image or printable map of this view">📷 Snapshot</button>
+          <button class="map-btn" id="btn-explore-weather" type="button" title="Overlay live storm radar & local forecast">Weather</button>
+          <button class="map-btn" id="btn-explore-public-lands" type="button" title="Overlay U.S. Public Lands boundaries (BLM, USFS, NPS, State)">Public Lands</button>
+          <button class="map-btn" id="btn-explore-camp-water" type="button" title="Show public/free campsites & water sources">Camp &amp; Water</button>
+          <button class="map-btn" id="btn-explore-snapshot" type="button" title="Capture a shareable image or printable map of this view">Snapshot</button>
         </div>
 
         <div class="explore-top-bar" id="explore-top-bar">
@@ -1470,6 +1469,7 @@
           <span class="muted" id="ed-ot-status" aria-live="polite"></span>
           <span style="flex-basis:100%;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <button class="btn btn-sm btn-primary" id="btn-ed-ot-apply-suggested" type="button">✓ Apply suggested</button>
+            <button class="btn btn-sm" id="btn-ed-ot-show-suggested" type="button" aria-pressed="false" title="Hold to temporarily swap this chunk to the suggested geometry — release to restore the original. Nothing is applied.">👁 Show suggested (hold)</button>
             <button class="btn btn-sm" id="btn-ed-ot-snap-find" type="button" title="Find mapped trails/roads this chunk could snap to — preview first, nothing changes until you apply">🧲 Snap candidates…</button>
             <label class="small"><input type="checkbox" id="ed-ot-snap-highways" /> include larger roads</label>
             <button class="btn btn-sm" id="btn-ed-ot-keep" type="button" title="Keep this chunk exactly as-is and mark it reviewed (not re-asked this session)">Keep original</button>
@@ -1799,7 +1799,7 @@
       </div>
       <div id="gallery-list-wrap">
         <div id="gallery-empty" class="empty-state hidden">
-          No snapshots yet. Open <b>📷 Snapshot</b> on the map and choose <b>Save to Gallery</b>.
+          No snapshots yet. Open <b>Snapshot</b> on the map and choose <b>Save to Gallery</b>.
         </div>
         <div id="gallery-grid" class="gallery-grid" aria-busy="false"></div>
         <div class="snapshot-actions" style="justify-content:center;margin-top:10px;">
