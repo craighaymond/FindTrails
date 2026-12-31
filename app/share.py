@@ -354,7 +354,7 @@ def copy_files_to_clipboard(
     try:
         proc = runner(
             argv, input=stdin, capture_output=True, text=True,
-            timeout=CLIPBOARD_TIMEOUT_S,
+            timeout=CLIPBOARD_TIMEOUT_S, shell=False,
         )
     except subprocess.TimeoutExpired as exc:
         raise ShareError("Copying to the clipboard timed out") from exc
@@ -377,7 +377,7 @@ def reveal_files(
     try:
         proc = runner(
             argv, capture_output=True, text=True,
-            timeout=CLIPBOARD_TIMEOUT_S,
+            timeout=CLIPBOARD_TIMEOUT_S, shell=False,
         )
     except subprocess.TimeoutExpired as exc:
         raise ShareError("Opening the file manager timed out") from exc

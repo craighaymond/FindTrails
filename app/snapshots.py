@@ -99,13 +99,24 @@ def _clean_meta(raw: Any) -> dict[str, Any]:
 
 
 def _paths(snapshot_id: str, fmt: str) -> tuple[Path, Path]:
+    if not _ID_RE.match(snapshot_id):
+        raise ValueError("Invalid snapshot id")
     ext = "jpg" if fmt == "jpeg" else "png"
-    base = snapshots_dir() / snapshot_id
+    root = snapshots_dir().resolve()
+    base = (root / snapshot_id).resolve()
+    if base.parent != root:
+        raise ValueError("Invalid snapshot id")
     return base.with_suffix(f".{ext}"), base.with_suffix(".json")
 
 
 def _thumb_path(snapshot_id: str) -> Path:
-    return snapshots_dir() / f"{snapshot_id}.thumb.jpg"
+    if not _ID_RE.match(snapshot_id):
+        raise ValueError("Invalid snapshot id")
+    root = snapshots_dir().resolve()
+    path = (root / f"{snapshot_id}.thumb.jpg").resolve()
+    if path.parent != root:
+        raise ValueError("Invalid snapshot id")
+    return path
 
 
 def _valid_thumb(thumb: bytes | None) -> bool:

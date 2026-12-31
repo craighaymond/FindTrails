@@ -72,40 +72,43 @@ def extract_trail_candidates(title: str, snippet: str = "", fallback_query: str 
 
 
 def _platform_from_url(url: str) -> str:
-    host = urlparse(url).netloc.lower().removeprefix("www.")
-    if "youtube.com" in host or "youtu.be" in host:
+    host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+
+    def _is(domain: str) -> bool:
+        return host == domain or host.endswith("." + domain)
+    if _is("youtube.com") or _is("youtu.be"):
         return "YouTube"
-    if "reddit.com" in host:
+    if _is("reddit.com"):
         return "Reddit"
-    if "strava.com" in host:
+    if _is("strava.com"):
         return "Strava"
-    if "trailforks.com" in host:
+    if _is("trailforks.com"):
         return "Trailforks"
-    if "instagram.com" in host:
+    if _is("instagram.com"):
         return "Instagram"
-    if "alltrails.com" in host:
+    if _is("alltrails.com"):
         return "AllTrails"
-    if "komoot.com" in host:
+    if _is("komoot.com"):
         return "Komoot"
-    if "wikiloc.com" in host:
+    if _is("wikiloc.com"):
         return "Wikiloc"
-    if "outdooractive.com" in host:
+    if _is("outdooractive.com"):
         return "Outdooractive"
-    if "summitpost.org" in host:
+    if _is("summitpost.org"):
         return "SummitPost"
-    if "walkhighlands.co.uk" in host:
+    if _is("walkhighlands.co.uk"):
         return "Walkhighlands"
-    if "doc.govt.nz" in host:
+    if _is("doc.govt.nz"):
         return "NZ DOC"
-    if "pc.gc.ca" in host:
+    if _is("pc.gc.ca"):
         return "Parks Canada"
-    if "trailpeak.com" in host:
+    if _is("trailpeak.com"):
         return "TrailPeak"
-    if "hikearizona.com" in host:
+    if _is("hikearizona.com"):
         return "HikeArizona"
-    if "peakbagger.com" in host:
+    if _is("peakbagger.com"):
         return "Peakbagger"
-    if "wikipedia.org" in host:
+    if _is("wikipedia.org"):
         return "Wikipedia"
     return host or "Web"
 

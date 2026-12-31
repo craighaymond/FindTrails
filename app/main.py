@@ -60,6 +60,7 @@ from app.security import (
     host_is_allowed,
     merge_settings_update,
     origin_is_same_site,
+    get_or_create_token,
     public_settings,
     token_matches,
 )
@@ -422,8 +423,9 @@ async def api_auth_bootstrap(request: Request) -> Response:
     response = JSONResponse(content={"ok": True})
     response.set_cookie(
         TOKEN_COOKIE,
-        candidate.strip(),
+        get_or_create_token(),
         httponly=True,
+        secure=(request.url.scheme == "https"),
         samesite="lax",
         path="/",
         max_age=60 * 60 * 24 * 365,
@@ -3451,13 +3453,13 @@ def _parse_direct_coordinates(raw: str) -> tuple[float, float] | None:
         return None
     # Strip optional "lat:" / "lon:" / "lng:" labels and outer parentheses
     cleaned = re.sub(r"\b(?:lat(?:itude)?|lon(?:gitude)?|lng)\s*[:=]\s*", "", s, flags=re.IGNORECASE)
-    cleaned = cleaned.strip().strip("()[]")
+    cleaned = re.sub(r"\s+", " ", cleaned.strip().strip("()[]"))
 
     # 1. DMS: 33°30'51.1"N 112°00'44.3"W (or spaces instead of symbols)
     dms_re = re.compile(
-        r"""^\s*([NS])?\s*([+-]?\d{1,2})\s*[°d:\s]\s*(\d{1,2})\s*['m′:\s]\s*(\d{1,2}(?:\.\d+)?)\s*(?:["s″])?\s*([NS])?"""
-        r"""\s*[,;/\s]+\s*"""
-        r"""([EW])?\s*([+-]?\d{1,3})\s*[°d:\s]\s*(\d{1,2})\s*['m′:\s]\s*(\d{1,2}(?:\.\d+)?)\s*(?:["s″])?\s*([EW])?\s*$""",
+        r"""^ ?([NS])? ?([+-]?\d{1,2}) ?[°d: ] ?(\d{1,2}) ?['m′: ] ?(\d{1,2}(?:\.\d+)?) ?(?:["s″])? ?([NS])?"""
+        r"""(?: ?[,;/] ?| )"""
+        r"""([EW])? ?([+-]?\d{1,3}) ?[°d: ] ?(\d{1,2}) ?['m′: ] ?(\d{1,2}(?:\.\d+)?) ?(?:["s″])? ?([EW])? ?$""",
         re.IGNORECASE,
     )
     m = dms_re.match(cleaned)
@@ -3481,9 +3483,9 @@ def _parse_direct_coordinates(raw: str) -> tuple[float, float] | None:
 
     # 2. Degrees + decimal minutes (DM): 33° 30.85' N, 112° 00.74' W
     dm_re = re.compile(
-        r"""^\s*([NS])?\s*([+-]?\d{1,2})\s*[°d]\s*(\d{1,2}(?:\.\d+)?)\s*['m′]?\s*([NS])?"""
-        r"""\s*[,;/\s]+\s*"""
-        r"""([EW])?\s*([+-]?\d{1,3})\s*[°d]\s*(\d{1,2}(?:\.\d+)?)\s*['m′]?\s*([EW])?\s*$""",
+        r"""^ ?([NS])? ?([+-]?\d{1,2}) ?[°d] ?(\d{1,2}(?:\.\d+)?) ?['m′]? ?([NS])?"""
+        r"""(?: ?[,;/] ?| )"""
+        r"""([EW])? ?([+-]?\d{1,3}) ?[°d] ?(\d{1,2}(?:\.\d+)?) ?['m′]? ?([EW])? ?$""",
         re.IGNORECASE,
     )
     m = dm_re.match(cleaned)
@@ -3507,9 +3509,9 @@ def _parse_direct_coordinates(raw: str) -> tuple[float, float] | None:
 
     # 3. Decimal degrees: 33.5142, -112.0123 | 33.5142 -112.0123 | 33.5142°N 112.0123°W
     dd_re = re.compile(
-        r"""^\s*([NS])?\s*([+-]?\d{1,2}(?:\.\d+)?)\s*°?\s*([NS])?"""
-        r"""\s*[,;/\s]+\s*"""
-        r"""([EW])?\s*([+-]?\d{1,3}(?:\.\d+)?)\s*°?\s*([EW])?\s*$""",
+        r"""^ ?([NS])? ?([+-]?\d{1,2}(?:\.\d+)?) ?°? ?([NS])?"""
+        r"""(?: ?[,;/] ?| )"""
+        r"""([EW])? ?([+-]?\d{1,3}(?:\.\d+)?) ?°? ?([EW])? ?$""",
         re.IGNORECASE,
     )
     m = dd_re.match(cleaned)
