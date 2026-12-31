@@ -1,5 +1,5 @@
 fastapi>=0.115.0
-uvicorn[standard]>=0.32.0
+uvicorn[standard]>=0.58.0
 python-multipart>=0.0.12
 gpxpy>=1.6.2
 reverse_geocoder>=1.5.1
