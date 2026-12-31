@@ -1,0 +1,188 @@
+"""Device Navigator (#17): stats, exact check, copy-first delete."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from app import device_courses as dc
+from app import device_navigator as dn
+from app import devices
+
+
+def gpx(name: str, lat: float = 40.0, lon: float = -105.0) -> bytes:
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="t" xmlns="http://www.topografix.com/GPX/1/1">
+<trk><name>{name}</name><trkseg>
+<trkpt lat="{lat}" lon="{lon}"><ele>1600</ele><time>2025-06-01T10:00:00Z</time></trkpt>
+<trkpt lat="{lat + 0.01}" lon="{lon}"><ele>1650</ele></trkpt>
+<trkpt lat="{lat + 0.02}" lon="{lon}"><ele>1600</ele></trkpt>
+</trkseg></trk></gpx>""".encode()
+
+
+def make_device(tmp_path: Path) -> Path:
+    root = tmp_path / "fenix6pro"
+    for folder in ("Courses", "NewFiles", "Activity"):
+        (root / "GARMIN" / folder).mkdir(parents=True)
+    (root / "GARMIN" / "Courses" / "Alpha.gpx").write_bytes(gpx("Alpha Loop"))
+    (root / "GARMIN" / "Courses" / "Beta.gpx").write_bytes(
+        gpx("Beta Ridge", lat=41.0))
+    (root / "GARMIN" / "Activity" / "run.gpx").write_bytes(
+        gpx("Morning Run", lat=42.0))
+    (root / "GARMIN" / "GarminDevice.xml").write_text(
+        "<Device><Description>fenix 6 Pro</Description>"
+        "<SoftwareVersion>27.00</SoftwareVersion>"
+        "<UnitId>12345</UnitId></Device>")
+    devices.confirm_device_root(str(root))
+    return root
+
+
+def library_with_alpha(tmp_path: Path) -> list[dict]:
+    lib_file = tmp_path / "library" / "Alpha.gpx"
+    lib_file.parent.mkdir(parents=True, exist_ok=True)
+    lib_file.write_bytes(gpx("Alpha Loop"))  # byte-identical to device
+    info = dc.parse_course_bytes(gpx("Alpha Loop"), "Alpha.gpx")
+    identity = info["_identity"]
+    return [{
+        "id": 7, "name": "Alpha Loop", "file_path": str(lib_file),
+        "start_lat": identity[0][0][0], "start_lon": identity[0][0][1],
+        "end_lat": identity[0][1][0], "end_lon": identity[0][1][1],
+        "distance_km": identity[1], "source": "created",
+    }]
+
+
+def test_navigator_state_stats_capacity_storage_versions(tmp_path):
+    root = make_device(tmp_path)
+    out = dn.navigator_state(
+        root_dir=str(root), library_trails=library_with_alpha(tmp_path))
+    stats = out["stats"]
+    assert stats["connected"] is True
+    assert stats["trail_count"] == 2
+    assert stats["trail_limit"] == 100  # fenix 6 Pro table limit
+    assert stats["trail_percent"] == 2.0
+    assert stats["activity_count"] == 1
+    assert stats["versions"]["software"] == "27.00"
+    assert stats["versions"]["model"] == "fenix 6 Pro"
+    assert stats["storage"]["free_bytes"] > 0
+    assert stats["storage"]["total_bytes"] >= stats["storage"]["free_bytes"]
+    assert stats["refreshed_at"]
+    assert out["guidance"] is None
+    assert [c["kind"] for c in out["courses"]] == ["course", "course"]
+    assert out["activities"][0]["kind"] == "activity"
+    assert out["library"][0]["on_device"] is True
+
+
+def test_navigator_limit_override_percent(tmp_path):
+    root = make_device(tmp_path)
+    out = dn.navigator_state(root_dir=str(root), limit_override=4,
+                             library_trails=[])
+    assert out["stats"]["trail_limit"] == 4
+    assert out["stats"]["trail_percent"] == 50.0
+
+
+def test_delete_check_exact_file_and_missing(tmp_path):
+    root = make_device(tmp_path)
+    alpha = str(root / "GARMIN" / "Courses" / "Alpha.gpx")
+    beta = str(root / "GARMIN" / "Courses" / "Beta.gpx")
+    results = dn.delete_check(
+        [alpha, beta], library_trails=library_with_alpha(tmp_path))
+    by_path = {r["file_path"]: r for r in results}
+    assert by_path[alpha]["exact"] is True
+    assert by_path[alpha]["kind"] == "file"
+    assert by_path[beta]["exact"] is False
+    # Check deletes nothing.
+    assert Path(alpha).exists() and Path(beta).exists()
+
+
+def test_delete_exact_local_copy_deletes(tmp_path):
+    root = make_device(tmp_path)
+    alpha = root / "GARMIN" / "Courses" / "Alpha.gpx"
+    results = dn.delete_device_items(
+        [str(alpha)], confirm=True, copy_first_if_missing=False,
+        library_trails=library_with_alpha(tmp_path))
+    assert results[0]["deleted"] is True
+    assert results[0]["status"] == "deleted_exact_local_copy_exists"
+    assert not alpha.exists()
+
+
+def test_delete_missing_without_copy_first_keeps_device_file(tmp_path):
+    root = make_device(tmp_path)
+    beta = root / "GARMIN" / "Courses" / "Beta.gpx"
+    results = dn.delete_device_items(
+        [str(beta)], confirm=True, copy_first_if_missing=False,
+        library_trails=library_with_alpha(tmp_path))
+    assert results[0]["deleted"] is False
+    assert results[0]["status"] == "needs_copy"
+    assert beta.exists()
+
+
+def test_delete_missing_copy_first_verified_then_deletes(tmp_path, monkeypatch):
+    monkeypatch.setattr(dc, "BACKUPS_DIR", tmp_path / "backups")
+    root = make_device(tmp_path)
+    beta = root / "GARMIN" / "Courses" / "Beta.gpx"
+    order: list[str] = []
+
+    def fake_offload(paths):
+        order.append("offload")
+        Path(paths[0]).unlink()
+        return [{"deleted": True, "library_status": "imported",
+                 "backup_path": str(tmp_path / "backups" / "Beta.gpx.bak")}]
+
+    results = dn.delete_device_items(
+        [str(beta)], confirm=True, copy_first_if_missing=True,
+        library_trails=library_with_alpha(tmp_path), _offload=fake_offload)
+    assert order == ["offload"]
+    assert results[0]["deleted"] is True
+    assert results[0]["status"] == "copied_then_deleted"
+    assert not beta.exists()
+
+
+def test_delete_copy_failure_keeps_device_file(tmp_path):
+    root = make_device(tmp_path)
+    beta = root / "GARMIN" / "Courses" / "Beta.gpx"
+
+    def failing_offload(paths):
+        return [{"deleted": False, "error": "import not verified"}]
+
+    results = dn.delete_device_items(
+        [str(beta)], confirm=True, copy_first_if_missing=True,
+        library_trails=[], _offload=failing_offload)
+    assert results[0]["deleted"] is False
+    assert results[0]["status"] == "error"
+    assert beta.exists()
+
+
+def test_delete_requires_confirm():
+    try:
+        dn.delete_device_items(["x.gpx"], confirm=False,
+                               copy_first_if_missing=True)
+    except ValueError as exc:
+        assert "confirmation" in str(exc)
+    else:
+        raise AssertionError("expected ValueError")
+
+
+def test_platform_guidance_plain_language():
+    mac = dn.platform_guidance("darwin")
+    assert mac["show_openmtp"] is True
+    assert "won't show up on a Mac by itself" in mac["text"]
+    assert "OpenMTP" in mac["text"]
+    win = dn.platform_guidance("win32")
+    assert win["show_openmtp"] is False
+    assert "Refresh" in win["text"]
+
+
+def test_navigator_wiring():
+    root = Path(__file__).resolve().parent.parent
+    index = (root / "app/static/index.html").read_text()
+    app_js = (root / "app/static/app.js").read_text()
+    main = (root / "app/main.py").read_text()
+    assert 'data-tab="devices"' in index
+    assert 'id="tab-devices"' in index
+    assert "Device Navigator" in index
+    assert "/api/devices/navigator" in app_js
+    assert "delete-check" in app_js
+    assert "copy_first_if_missing" in app_js
+    assert "application/x-findtrails-devnav" in app_js
+    assert "Get OpenMTP (free)" in app_js
+    assert "loadDeviceNavigator" in app_js
+    assert '@app.get("/api/devices/navigator")' in main
+    assert '@app.post("/api/devices/navigator/delete")' in main

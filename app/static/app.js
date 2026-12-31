@@ -24805,6 +24805,266 @@ document.getElementById("btn-device-courses-offload")?.addEventListener("click",
 });
 
 
+/* ---- Device Navigator (#17): two-pane live device management ---- */
+const DEVNAV_FOLDER_KEY = "findtrails.devnav.watchFolder";
+let devnavState = { library: [], courses: [], activities: [], stats: null,
+                    targetDir: "", libSel: new Set(), devSel: new Set(),
+                    loaded: false };
+
+function _devnavFmtBytes(n) {
+  if (n == null) return "unknown";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let v = Number(n), i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
+function _devnavCustomDir() {
+  return document.getElementById("devnav-custom-dir")?.value?.trim() || "";
+}
+async function loadDeviceNavigator() {
+  const custom = _devnavCustomDir();
+  try { localStorage.setItem(DEVNAV_FOLDER_KEY, custom); } catch {}
+  const list = document.getElementById("devnav-device-list");
+  if (!devnavState.loaded) list.innerHTML = `<div class="empty-state small">Reading device…</div>`;
+  try {
+    const data = await api(`/api/devices/navigator${custom ? `?root_dir=${encodeURIComponent(custom)}` : ""}`);
+    devnavState = { ...devnavState, library: data.library || [],
+      courses: data.courses || [], activities: data.activities || [],
+      stats: data.stats || null, targetDir: data.target_dir || "",
+      guidance: data.guidance || null, loaded: true };
+    devnavState.libSel = new Set([...devnavState.libSel].filter((id) =>
+      devnavState.library.some((t) => t.id === id)));
+    devnavState.devSel = new Set([...devnavState.devSel].filter((fp) =>
+      [...devnavState.courses, ...devnavState.activities]
+        .some((c) => c.file_path === fp)));
+    renderDeviceNavigator();
+  } catch (err) {
+    list.innerHTML = `<div class="empty-state small">Could not read device: ${escapeHtml(err.message)}</div>`;
+  }
+}
+function renderDeviceNavigator() {
+  const s = devnavState.stats || {};
+  const guidance = document.getElementById("devnav-guidance");
+  if (devnavState.guidance) {
+    const g = devnavState.guidance;
+    guidance.classList.remove("hidden");
+    guidance.innerHTML = `<strong>${escapeHtml(g.title)}.</strong> ${escapeHtml(g.text)}` +
+      (g.show_openmtp ? ` <a class="btn btn-sm" href="${escapeHtml(g.openmtp_url)}" target="_blank" rel="noopener">Get OpenMTP (free)</a>` : "") +
+      ` <button class="btn btn-sm" type="button" id="devnav-guidance-refresh">Refresh</button>`;
+    document.getElementById("devnav-guidance-refresh")
+      ?.addEventListener("click", loadDeviceNavigator);
+  } else {
+    guidance.classList.add("hidden");
+    guidance.innerHTML = "";
+  }
+  const versions = Object.entries(s.versions || {})
+    .map(([k, v]) => `${k}: ${v}`).join(" · ");
+  const cap = s.capacity || {};
+  const trailLine = s.trail_limit
+    ? `<strong>${s.trail_count}/${s.trail_limit} trails (${s.trail_percent}%)</strong>` +
+      (cap.state === "full" || cap.state === "over"
+        ? " — at the limit; new sends may be dropped by the watch."
+        : cap.state === "near" ? ` — only ${cap.remaining} slot(s) left.` : "")
+    : `<strong>${s.trail_count ?? 0} trails</strong> (limit unknown for this model)`;
+  const bar = s.trail_limit
+    ? `<div class="device-capacity-bar"><div class="device-capacity-fill ${escapeHtml(cap.state || "")}" style="width:${Math.min(100, s.trail_percent || 0)}%"></div></div>` : "";
+  const storage = s.storage || {};
+  document.getElementById("devnav-stats").innerHTML = `
+    <div class="devnav-device-name">⌚ ${escapeHtml(s.device_name || "Garmin Device")}${s.connected ? "" : " — not connected"}</div>
+    ${versions ? `<div class="muted small">${escapeHtml(versions)}</div>` : ""}
+    <div>${trailLine} · <strong>${s.activity_count ?? 0} activities</strong></div>
+    ${bar}
+    <div class="muted small">Storage free ${_devnavFmtBytes(storage.free_bytes)} of ${_devnavFmtBytes(storage.total_bytes)} · refreshed ${s.refreshed_at ? new Date(s.refreshed_at).toLocaleTimeString() : ""}</div>`;
+
+  const q = (document.getElementById("devnav-library-search")?.value || "").toLowerCase();
+  const lib = devnavState.library.filter((t) =>
+    !q || String(t.name).toLowerCase().includes(q));
+  document.getElementById("devnav-library-list").innerHTML = lib.length
+    ? lib.map((t) => `<label class="devnav-row" draggable="true" data-drag-kind="library" data-drag-id="${t.id}">
+        <input type="checkbox" class="devnav-lib-check" data-id="${t.id}" ${devnavState.libSel.has(t.id) ? "checked" : ""} aria-label="Select ${escapeHtml(t.name)} to send" />
+        <span class="devnav-row-main"><span class="devnav-row-name">${escapeHtml(t.name)}</span>
+        <span class="devnav-row-meta">${[t.distance_km != null ? `${Number(t.distance_km).toFixed(1)} km` : null, t.source || null, t.filename].filter(Boolean).map(escapeHtml).join(" · ")}</span>
+        ${t.on_device ? `<span class="device-course-badges"><span class="device-course-badge ok">✓ On device</span></span>` : ""}</span>
+      </label>`).join("")
+    : `<div class="empty-state small">No trails in My Trails${q ? " match that search" : ""}.</div>`;
+  document.getElementById("devnav-library-count").textContent =
+    `${devnavState.libSel.size} selected · ${devnavState.library.length} in FindTrails`;
+
+  const devRow = (c) => `<label class="devnav-row" draggable="true" data-drag-kind="device" data-drag-id="${escapeHtml(c.file_path)}">
+      <input type="checkbox" class="devnav-dev-check" data-path="${escapeHtml(c.file_path)}" ${devnavState.devSel.has(c.file_path) ? "checked" : ""} aria-label="Select ${escapeHtml(c.name)}" />
+      <span class="devnav-row-main"><span class="devnav-row-name">${escapeHtml(c.name)}</span>
+      <span class="devnav-row-meta">${[c.folder, c.date || null, c.distance_km != null ? `${Number(c.distance_km).toFixed(1)} km` : null, c.size_kb != null ? `${Math.round(c.size_kb)} KB` : null, c.filename].filter(Boolean).map(escapeHtml).join(" · ")}</span>
+      <span class="device-course-badges">${c.in_library ? `<span class="device-course-badge ok">✓ In My Trails</span>` : c.name_in_library ? `<span class="device-course-badge">Name in My Trails</span>` : `<span class="device-course-badge warn">Not in FindTrails</span>`}${c.duplicate_on_device ? `<span class="device-course-badge warn">Duplicate on device</span>` : ""}</span></span>
+    </label>`;
+  const devHtml = [];
+  devHtml.push(`<div class="devnav-section">Trails / courses (${devnavState.courses.length})</div>`);
+  devHtml.push(devnavState.courses.length
+    ? devnavState.courses.map(devRow).join("")
+    : `<div class="empty-state small">No courses on the device.</div>`);
+  devHtml.push(`<div class="devnav-section">Activities (${devnavState.activities.length})</div>`);
+  devHtml.push(devnavState.activities.length
+    ? devnavState.activities.map(devRow).join("")
+    : `<div class="empty-state small">No activities on the device.</div>`);
+  document.getElementById("devnav-device-list").innerHTML = devHtml.join("");
+  document.getElementById("devnav-device-count").textContent =
+    `${devnavState.devSel.size} selected on device`;
+  document.getElementById("devnav-send").disabled = devnavState.libSel.size === 0;
+  for (const id of ["devnav-import", "devnav-offload", "devnav-delete"]) {
+    document.getElementById(id).disabled = devnavState.devSel.size === 0;
+  }
+}
+async function _devnavSend(ids) {
+  let sent = 0, failed = 0;
+  for (const id of ids) {
+    try {
+      await apiSendWithCapacityConfirm(`/api/trails/${id}/send-to-usb`,
+        { target_dir: devnavState.targetDir || _devnavCustomDir(),
+          include_turn_cues: true });
+      sent++;
+    } catch { failed++; }
+  }
+  toast(failed ? `Sent ${sent}; ${failed} failed` : `✓ Sent ${sent} trail(s) to device`,
+        failed ? "warn" : "ok");
+  devnavState.libSel.clear();
+  await loadDeviceNavigator();
+}
+async function _devnavImport(paths) {
+  const out = await api("/api/devices/import", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ file_paths: paths,
+      device_name: devnavState.stats?.device_name || "Garmin Device" }),
+  });
+  const bad = (out.results || []).filter((r) => r.status === "error");
+  toast(bad.length ? `Copied ${(out.results || []).length - bad.length}; ${bad.length} failed`
+                   : `✓ Copied ${paths.length} item(s) to FindTrails`,
+        bad.length ? "warn" : "ok");
+  devnavState.devSel.clear();
+  refreshLibraryProgressive?.();
+  await loadDeviceNavigator();
+}
+async function _devnavDelete(paths) {
+  // Exact-local check first; nothing is deleted by the check.
+  const check = await api("/api/devices/navigator/delete-check", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ file_paths: paths }),
+  });
+  const missing = (check.results || []).filter((r) => !r.exact);
+  let copyFirst = false;
+  if (missing.length) {
+    const names = missing.map((r) => r.filename || r.file_path);
+    copyFirst = window.confirm(
+      `${missing.length} of ${paths.length} item(s) have no exact copy in FindTrails:\n\n` +
+      names.slice(0, 12).join("\n") + (names.length > 12 ? `\n…and ${names.length - 12} more` : "") +
+      `\n\nOK = copy them to FindTrails first (verified), then delete from the device.\n` +
+      `Cancel = delete nothing.`);
+    if (!copyFirst) { toast("Delete cancelled — nothing removed from the device"); return; }
+  } else if (!window.confirm(
+      `Delete ${paths.length} item(s) from the device?\n\nAn exact copy of each already exists in FindTrails.`)) {
+    return;
+  }
+  const out = await api("/api/devices/navigator/delete", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ file_paths: paths, confirm: true,
+      copy_first_if_missing: copyFirst }),
+  });
+  const kept = (out.results || []).filter((r) => !r.deleted);
+  toast(kept.length
+    ? `Deleted ${out.deleted}; ${kept.length} kept on device (${kept[0].error || kept[0].status || "not verified"})`
+    : `✓ Deleted ${out.deleted} item(s) from the device`,
+    kept.length ? "warn" : "ok");
+  devnavState.devSel.clear();
+  refreshLibraryProgressive?.();
+  await loadDeviceNavigator();
+}
+document.querySelector('.tab-btn[data-tab="devices"]')
+  ?.addEventListener("click", () => {
+    const input = document.getElementById("devnav-custom-dir");
+    if (input && !input.value) {
+      try { input.value = localStorage.getItem(DEVNAV_FOLDER_KEY) || ""; } catch {}
+    }
+    loadDeviceNavigator();
+  });
+document.getElementById("devnav-refresh")?.addEventListener("click", loadDeviceNavigator);
+document.getElementById("devnav-choose-folder")?.addEventListener("click", () => {
+  const input = document.getElementById("devnav-custom-dir");
+  const value = window.prompt(
+    "Paste the watch folder path (the folder OpenMTP shows, or the mounted Garmin drive):",
+    input.value || "");
+  if (value !== null) { input.value = value.trim(); loadDeviceNavigator(); }
+});
+document.getElementById("devnav-library-search")
+  ?.addEventListener("input", renderDeviceNavigator);
+document.addEventListener("change", (e) => {
+  const cb = e.target;
+  if (!cb.classList) return;
+  if (cb.classList.contains("devnav-lib-check")) {
+    const id = Number(cb.dataset.id);
+    cb.checked ? devnavState.libSel.add(id) : devnavState.libSel.delete(id);
+    renderDeviceNavigator();
+  } else if (cb.classList.contains("devnav-dev-check")) {
+    cb.checked ? devnavState.devSel.add(cb.dataset.path)
+               : devnavState.devSel.delete(cb.dataset.path);
+    renderDeviceNavigator();
+  }
+});
+document.getElementById("devnav-send")?.addEventListener("click", () =>
+  _devnavSend([...devnavState.libSel]).catch((err) => toast(err.message, "err")));
+document.getElementById("devnav-import")?.addEventListener("click", () =>
+  _devnavImport([...devnavState.devSel]).catch((err) => toast(err.message, "err")));
+document.getElementById("devnav-delete")?.addEventListener("click", () =>
+  _devnavDelete([...devnavState.devSel]).catch((err) => toast(err.message, "err")));
+document.getElementById("devnav-offload")?.addEventListener("click", async () => {
+  const paths = [...devnavState.devSel];
+  if (!paths.length) return;
+  if (!window.confirm(
+      `Offload ${paths.length} item(s)?\n\nEach is backed up on this computer and copied to FindTrails (verified) first; it is deleted from the device only after that.`)) return;
+  try {
+    const out = await api("/api/devices/navigator/delete", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ file_paths: paths, confirm: true,
+        copy_first_if_missing: true }),
+    });
+    const kept = (out.results || []).filter((r) => !r.deleted);
+    toast(kept.length ? `Offloaded ${out.deleted}; ${kept.length} kept on device`
+                      : `✓ Offloaded ${out.deleted} item(s)`,
+          kept.length ? "warn" : "ok");
+    devnavState.devSel.clear();
+    refreshLibraryProgressive?.();
+    await loadDeviceNavigator();
+  } catch (err) { toast(err.message, "err"); }
+});
+/* Drag between panes = copy in that direction (never delete). */
+document.addEventListener("dragstart", (e) => {
+  const row = e.target.closest?.(".devnav-row");
+  if (!row) return;
+  e.dataTransfer.setData("application/x-findtrails-devnav", JSON.stringify(
+    { kind: row.dataset.dragKind, id: row.dataset.dragId }));
+  e.dataTransfer.effectAllowed = "copy";
+});
+for (const [paneId, acceptKind, action] of [
+  ["devnav-device-pane", "library", (id) => _devnavSend([Number(id)])],
+  ["devnav-library-pane", "device", (id) => _devnavImport([id])],
+]) {
+  const pane = document.getElementById(paneId);
+  if (!pane) continue;
+  pane.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    pane.classList.add("drop-hover");
+  });
+  pane.addEventListener("dragleave", () => pane.classList.remove("drop-hover"));
+  pane.addEventListener("drop", (e) => {
+    e.preventDefault();
+    pane.classList.remove("drop-hover");
+    try {
+      const payload = JSON.parse(
+        e.dataTransfer.getData("application/x-findtrails-devnav") || "{}");
+      if (payload.kind === acceptKind && payload.id) {
+        action(payload.id).catch((err) => toast(err.message, "err"));
+      }
+    } catch {}
+  });
+}
+
 /* ==================== MOVEABLE MAP POPUPS ==================== */
 (function _initDraggableMapPopups() {
   let dragState = null;

@@ -32,6 +32,7 @@
         <span class="badge hidden" id="queue-badge">0</span>
       </button>
       <button type="button" class="tab-btn" data-tab="ideas" id="tab-btn-ideas" role="tab" aria-selected="false" aria-controls="tab-ideas">Trail Ideas</button>
+      <button type="button" class="tab-btn" data-tab="devices" id="tab-btn-devices" role="tab" aria-selected="false" aria-controls="tab-devices">Devices</button>
       <button type="button" class="tab-btn" data-tab="settings" id="tab-btn-settings" role="tab" aria-selected="false" aria-controls="tab-settings">Settings</button>
     </nav>
     <div class="topbar-right">
@@ -848,6 +849,47 @@
             Enter a broad idea like <b>Arizona hike</b> or <b>Phoenix mountain bike trail</b> and click <b>Find Trail Ideas</b>.
             <div class="muted small" style="margin-top:6px;">
               Works immediately with Google News &amp; Wikipedia; add a free <b>YouTube Data API</b> or <b>Brave Search API</b> key in <b>Settings</b> to pull recent YouTube, Reddit, Strava, Trailforks, and Instagram posts!
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: DEVICES (Device Navigator) -->
+    <section id="tab-devices" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-devices">
+      <div class="devnav">
+        <div class="devnav-head">
+          <div>
+            <h2>Device Navigator</h2>
+            <p class="muted small">Drag trails between FindTrails (left) and your live-connected device (right), or use the buttons. Dragging copies; deleting from the device always checks for an exact local copy first.</p>
+          </div>
+          <div class="devnav-head-actions">
+            <input type="text" id="devnav-custom-dir" placeholder="Watch folder (optional)" aria-label="Watch folder path" />
+            <button class="btn btn-sm" id="devnav-choose-folder" type="button">Choose watch folder…</button>
+            <button class="btn btn-sm" id="devnav-refresh" type="button">↻ Refresh</button>
+          </div>
+        </div>
+        <div id="devnav-guidance" class="devnav-guidance hidden" role="status"></div>
+        <div class="devnav-panes">
+          <div class="devnav-pane" id="devnav-library-pane">
+            <div class="devnav-pane-head">
+              <h3>FindTrails</h3>
+              <input type="search" id="devnav-library-search" placeholder="Search My Trails…" aria-label="Search My Trails" />
+            </div>
+            <div class="devnav-list" id="devnav-library-list"></div>
+            <div class="devnav-pane-foot">
+              <span class="muted small" id="devnav-library-count"></span>
+              <button class="btn btn-sm" id="devnav-send" type="button" disabled>Send to device →</button>
+            </div>
+          </div>
+          <div class="devnav-pane" id="devnav-device-pane">
+            <div class="devnav-stats" id="devnav-stats"></div>
+            <div class="devnav-list" id="devnav-device-list"></div>
+            <div class="devnav-pane-foot">
+              <span class="muted small" id="devnav-device-count"></span>
+              <button class="btn btn-sm" id="devnav-import" type="button" disabled>← Copy to FindTrails</button>
+              <button class="btn btn-sm" id="devnav-offload" type="button" disabled>Offload (copy + delete)</button>
+              <button class="btn btn-sm btn-danger" id="devnav-delete" type="button" disabled>Delete from device</button>
             </div>
           </div>
         </div>

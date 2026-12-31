@@ -145,8 +145,8 @@ def test_all_modals_are_dialogs():
 
 def test_tabs_and_live_regions():
     assert 'role="tablist"' in HTML
-    assert HTML.count('role="tab"') == 6  # + My Trips
-    assert HTML.count('role="tabpanel"') == 6
+    assert HTML.count('role="tab"') == 7  # + Devices (#17)
+    assert HTML.count('role="tabpanel"') == 7
     assert 'id="toast-container" class="toast-container" role="status" aria-live="polite"' in HTML
     assert 'role="progressbar"' in HTML
     assert 'id="reconnecting-banner"' in HTML

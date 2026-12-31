@@ -2291,6 +2291,66 @@ async def api_offload_device_courses(req: CourseOffloadRequest) -> dict[str, Any
             "offloaded": sum(1 for r in results if r.get("deleted"))}
 
 
+@app.get("/api/devices/navigator")
+def api_device_navigator(root_dir: str | None = Query(default=None)) -> dict[str, Any]:
+    """Device Navigator two-pane state + stats header (#17)."""
+    from app.device_navigator import navigator_state
+
+    try:
+        return navigator_state(
+            root_dir=root_dir,
+            limit_override=load_settings().device_course_limit_override,
+            library_trails=list_trails(include_geojson=False),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+class NavigatorDeleteRequest(BaseModel):
+    file_paths: list[str] = Field(..., min_length=1, max_length=500)
+    confirm: bool = False
+    copy_first_if_missing: bool = False
+
+
+@app.post("/api/devices/navigator/delete-check")
+async def api_navigator_delete_check(req: NavigatorDeleteRequest) -> dict[str, Any]:
+    """Exact-local verdict per device item; deletes nothing."""
+    from app.device_navigator import delete_check
+
+    loop = asyncio.get_running_loop()
+    results = await loop.run_in_executor(
+        get_worker_pool(),
+        lambda: delete_check(
+            req.file_paths,
+            library_trails=list_trails(include_geojson=False)),
+    )
+    return {"results": results,
+            "missing": sum(1 for r in results if not r.get("exact"))}
+
+
+@app.post("/api/devices/navigator/delete")
+async def api_navigator_delete(req: NavigatorDeleteRequest) -> dict[str, Any]:
+    """Copy-first delete: exact local copy, or verified copy, then delete."""
+    from app.device_navigator import delete_device_items
+
+    if not req.confirm:
+        raise HTTPException(
+            status_code=400, detail="Delete requires explicit confirmation.")
+    loop = asyncio.get_running_loop()
+    results = await loop.run_in_executor(
+        get_worker_pool(),
+        lambda: delete_device_items(
+            req.file_paths,
+            confirm=req.confirm,
+            copy_first_if_missing=req.copy_first_if_missing,
+            library_trails=list_trails(include_geojson=False),
+            settings=load_settings(),
+        ),
+    )
+    return {"results": results,
+            "deleted": sum(1 for r in results if r.get("deleted"))}
+
+
 @app.post("/api/devices/import")
 async def api_import_device_trails(req: DeviceImportRequest) -> dict[str, Any]:
     import asyncio
