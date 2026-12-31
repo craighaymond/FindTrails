@@ -4075,3 +4075,18 @@ body.drone-elev-open .drone-hud {
 @media (prefers-reduced-motion: reduce) {
   #btn-ed-optimize-points.ed-optimize-glow { animation: none; box-shadow: 0 0 10px 2px rgba(250, 204, 21, 0.8); }
 }
+.ed-snap-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 5px 8px; border-radius: 6px; cursor: pointer;
+  border: 1px solid rgba(148, 163, 184, 0.35); background: rgba(15, 20, 25, 0.55);
+}
+.ed-snap-row:hover, .ed-snap-row:focus-visible { border-color: #22d3ee; outline: none; }
+.ed-snap-row.ed-snap-selected { border-color: #22d3ee; background: rgba(34, 211, 238, 0.14); }
+.ed-snap-rank {
+  font-weight: 700; color: #0f1419; background: #22d3ee; border-radius: 999px;
+  min-width: 22px; text-align: center; padding: 1px 6px;
+}
+.ed-snap-chip {
+  border: 1px solid rgba(148, 163, 184, 0.5); border-radius: 999px; padding: 0 7px;
+}
+.ed-snap-warn { color: #fbbf24; }

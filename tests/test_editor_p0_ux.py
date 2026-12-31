@@ -715,3 +715,65 @@ def test_p0_14_box_select_optimize_points(editor):
     page.wait_for_timeout(300)
     assert flat(sequence(page)) == before, "undo did not restore exact sequence"
     close_editor(editor)
+
+
+def test_p0_15_snap_to_candidates(editor):
+    """Box-select, find snap candidates (seeded discovered cache), preview
+    ranked/deduped rows, apply only on confirm; outside exact, undo exact."""
+    import app.database as database
+
+    pts = _line(40)[8:28]
+    coords = [[lon + 0.0001, lat] for lat, lon, _ele in pts]
+    database.upsert_discovered_trails([{
+        "cache_key": "p0-snap-trail", "source": "official",
+        "source_id": "p0-snap", "source_label": "Official source",
+        "name": "Mapped Hiker Trail", "country": "United States",
+        "state": "Arizona", "region": "", "distance_km": 2.4,
+        "route_type": "One-Way", "difficulty": "", "surface": "",
+        "activities": "[]", "description": "", "url": "",
+        "min_lat": min(c[1] for c in coords), "max_lat": max(c[1] for c in coords),
+        "min_lon": min(c[0] for c in coords), "max_lon": max(c[0] for c in coords),
+        "start_lat": coords[0][1], "start_lon": coords[0][0],
+        "geojson": json.dumps({"type": "LineString", "coordinates": coords}),
+    }])
+    page = open_editor(editor, "hiker")
+    before = flat(sequence(page))
+    page.click('.editor-mode-btn[data-mode="box-select"]')
+    page.wait_for_timeout(200)
+    box = page.evaluate(
+        """(() => {
+          const r = editorMap.getCanvas().getBoundingClientRect();
+          const seg = getTrimmedEditorSegments()[0];
+          const a = editorMap.project([seg[10].lon, seg[10].lat]);
+          const b = editorMap.project([seg[25].lon, seg[25].lat]);
+          return { x0: r.x + Math.min(a.x, b.x) - 18, y0: r.y + Math.min(a.y, b.y) - 18,
+                   x1: r.x + Math.max(a.x, b.x) + 18, y1: r.y + Math.max(a.y, b.y) + 18 };
+        })()""")
+    page.mouse.move(box["x0"], box["y0"])
+    page.mouse.down()
+    page.mouse.move(box["x1"], box["y1"], steps=12)
+    page.mouse.up()
+    page.wait_for_timeout(400)
+    assert flat(sequence(page)) == before, "box select mutated geometry"
+    page.click("#btn-ed-optimize-points")
+    page.wait_for_timeout(300)
+    page.click("#btn-ed-snap-find")
+    page.wait_for_selector(".ed-snap-row", timeout=30000)
+    rows = page.inner_text("#ed-snap-list")
+    assert "Official source" in rows and "My Library" in rows, rows  # identical geometry deduped, sources merged
+    assert "fit" in rows and "covered" in rows
+    assert flat(sequence(page)) == before, "preview mutated geometry"
+    sel = page.evaluate("({...editorPointSelection})")
+    shot(editor, "15-snap-candidates")
+    page.click("[data-snap-apply]")
+    page.wait_for_timeout(400)
+    after = flat(sequence(page))
+    assert after != before
+    assert after[:sel["start"]] == before[:sel["start"]]
+    tail = len(before) - sel["end"] - 1
+    assert after[len(after) - tail:] == before[sel["end"] + 1:]
+    assert after[sel["start"]] == before[sel["start"]]  # endpoint preserved
+    page.click("#btn-ed-undo")
+    page.wait_for_timeout(300)
+    assert flat(sequence(page)) == before, "undo did not restore exact sequence"
+    close_editor(editor)

@@ -1389,6 +1389,12 @@
           <button class="btn btn-sm btn-primary" id="btn-ed-optimize-apply" type="button">✓ Apply</button>
           <button class="btn btn-sm btn-ghost" id="btn-ed-optimize-cancel" type="button">✕ Cancel</button>
           <button class="btn btn-sm btn-ghost" id="btn-ed-optimize-clear" type="button">Clear selection</button>
+          <span style="flex-basis:100%;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-sm" id="btn-ed-snap-find" type="button" title="Find mapped trails/roads this selection could snap to — preview first, nothing changes until you apply">🧲 Snap to mapped trail/road…</button>
+            <label class="small"><input type="checkbox" id="ed-snap-highways" /> include larger roads</label>
+            <span class="muted small" id="ed-snap-status" aria-live="polite"></span>
+          </span>
+          <span id="ed-snap-list" style="flex-basis:100%;display:none;flex-direction:column;gap:4px;max-height:240px;overflow:auto;" role="listbox" aria-label="Snap-to candidates, best fit first"></span>
         </span>
         <span class="small muted editor-origin-legend" aria-label="Segment origin legend">
           <span class="editor-legend-item"><i class="editor-legend-line editor-legend-original" aria-hidden="true"></i>Original (solid line)</span>

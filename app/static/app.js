@@ -10915,6 +10915,9 @@ let editorCenterCut = null; // null | { active: true, pointA: loc|null, pointB: 
 let editorRotateArmed = false; // next map click rotates a closed loop to start there
 let editorPointSelection = null; // { sIdx, start, end } contiguous range, or null
 let editorOptimizeOpen = false; // optimize-points panel visible
+let editorSnapCandidates = []; // ranked snap-to candidates for the selection
+let editorSnapSelectedId = null; // candidate previewed/ready to apply
+let editorSnapForSelection = ""; // selection key the candidates belong to
 let editorSpaceHeld = false; // hold-space temporary pan in any mode
 let editorRightPan = null; // right-drag pan state {startX, startY, centerPx}
 let _editorSnapCache = null; // { zoom, index } projected-point grid; see _findEditorSnapPoint
@@ -12951,6 +12954,178 @@ function _applyOptimizePoints() {
     `(max deviation ${res.maxDeviationM.toFixed(1)} m). Undo restores exactly.`, "ok");
 }
 
+function _clearSnapCandidates() {
+  editorSnapCandidates = [];
+  editorSnapSelectedId = null;
+  editorSnapForSelection = "";
+  const list = document.getElementById("ed-snap-list");
+  if (list) { list.style.display = "none"; list.innerHTML = ""; }
+  const status = document.getElementById("ed-snap-status");
+  if (status) status.textContent = "";
+  const src = editorMap && editorMapLoaded ? editorMap.getSource("ed-snap-preview") : null;
+  if (src) src.setData({ type: "FeatureCollection", features: [] });
+}
+
+function _previewSnapCandidate(cand) {
+  editorSnapSelectedId = cand ? cand.id : null;
+  document.querySelectorAll(".ed-snap-row").forEach((row) => {
+    const active = Boolean(cand) && row.dataset.snapId === cand.id;
+    row.classList.toggle("ed-snap-selected", active);
+    row.setAttribute("aria-selected", String(active));
+  });
+  const src = editorMap && editorMapLoaded ? editorMap.getSource("ed-snap-preview") : null;
+  if (!src) return;
+  src.setData(cand ? {
+    type: "FeatureCollection",
+    features: [{
+      type: "Feature", properties: {},
+      geometry: { type: "LineString",
+        coordinates: cand.points.map((p) => [p.lon, p.lat]) },
+    }],
+  } : { type: "FeatureCollection", features: [] });
+}
+
+async function _findSnapCandidates() {
+  const sel = editorPointSelection;
+  const seg = sel ? editorSegments[sel.sIdx] : null;
+  if (!seg) return;
+  const rangePts = seg.slice(sel.start, sel.end + 1);
+  const key = `${sel.sIdx}:${sel.start}:${sel.end}:${rangePts.length}`;
+  const status = document.getElementById("ed-snap-status");
+  const btn = document.getElementById("btn-ed-snap-find");
+  if (status) status.textContent = "Searching mapped trails/roads…";
+  if (btn) btn.disabled = true;
+  try {
+    const data = await api("/api/editor/snap-candidates", {
+      method: "POST",
+      body: JSON.stringify({
+        points: rangePts.map((p) => ({ lat: p.lat, lon: p.lon, ele: p.ele ?? null })),
+        trail_id: editorOriginal?.trail_id ?? null,
+        allow_highways: Boolean(document.getElementById("ed-snap-highways")?.checked),
+      }),
+    });
+    // Selection may have changed while searching: never show stale fits.
+    const cur = editorPointSelection;
+    if (!cur || `${cur.sIdx}:${cur.start}:${cur.end}` !== key.split(":").slice(0, 3).join(":")) return;
+    editorSnapCandidates = data.candidates || [];
+    editorSnapForSelection = key;
+    _renderSnapCandidates(data.source_notes || []);
+  } catch (err) {
+    if (status) status.textContent = `Snap search failed: ${err.message || err}`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function _renderSnapCandidates(sourceNotes) {
+  const list = document.getElementById("ed-snap-list");
+  const status = document.getElementById("ed-snap-status");
+  if (!list) return;
+  list.innerHTML = "";
+  const notes = sourceNotes.length ? ` ${sourceNotes.join(" ")}` : "";
+  if (!editorSnapCandidates.length) {
+    list.style.display = "none";
+    if (status) status.textContent =
+      `No mapped trail/road fits this selection well enough — geometry optimize (no snap) is the safe option.${notes}`;
+    _previewSnapCandidate(null);
+    return;
+  }
+  if (status) status.textContent =
+    `${editorSnapCandidates.length} candidate(s), best fit first — hover/click to preview (cyan), Apply only when it follows the real trail.${notes}`;
+  for (const cand of editorSnapCandidates) {
+    const row = document.createElement("div");
+    row.className = "ed-snap-row";
+    row.dataset.snapId = cand.id;
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", "false");
+    row.tabIndex = 0;
+    const warn = cand.warnings.length
+      ? ` <span class="ed-snap-warn">⚠ ${escapeHtml(cand.warnings.join("; "))}</span>` : "";
+    row.innerHTML =
+      `<span class="ed-snap-rank">#${cand.rank}</span>` +
+      `<strong>${escapeHtml(cand.name)}</strong>` +
+      `<span class="ed-snap-chip">${escapeHtml(cand.sources.join(" + "))}</span>` +
+      `<span>fit ${cand.fit_score} • mean ${cand.mean_deviation_m} m / max ${cand.max_deviation_m} m • ` +
+      `${cand.coverage_pct}% covered • ${cand.point_count} pts • distance ${cand.distance_delta_m >= 0 ? "+" : "−"}${Math.abs(cand.distance_delta_m)} m</span>${warn}` +
+      `<button class="btn btn-sm btn-primary" type="button" data-snap-apply="${cand.id}">Apply snap</button>`;
+    row.addEventListener("mouseenter", () => _previewSnapCandidate(cand));
+    row.addEventListener("focus", () => _previewSnapCandidate(cand));
+    row.addEventListener("click", (e) => {
+      if (e.target.closest("[data-snap-apply]")) _applySnapCandidate(cand);
+      else _previewSnapCandidate(cand);
+    });
+    row.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); _previewSnapCandidate(cand); }
+    });
+    list.appendChild(row);
+  }
+  list.style.display = "flex";
+  _previewSnapCandidate(editorSnapCandidates[0]);
+}
+
+function _applySnapCandidate(cand) {
+  const sel = editorPointSelection;
+  const seg = sel ? editorSegments[sel.sIdx] : null;
+  if (!seg || !cand || cand.points.length < 2) return;
+  const rangePts = seg.slice(sel.start, sel.end + 1);
+  // Endpoints stay the original objects exactly; interior follows the
+  // mapped line. ele/time/HR are interpolated by position when the
+  // candidate carries no elevation, so recorded data is not silently lost.
+  const interp = (field) => (frac) => {
+    const pos = frac * (rangePts.length - 1);
+    const lo = Math.floor(pos), hi = Math.min(rangePts.length - 1, lo + 1);
+    const a = rangePts[lo][field], b = rangePts[hi][field];
+    if (a == null || b == null) return a ?? b ?? null;
+    if (field === "time") {
+      const ta = Date.parse(a), tb = Date.parse(b);
+      return Number.isFinite(ta) && Number.isFinite(tb)
+        ? new Date(ta + (tb - ta) * (pos - lo)).toISOString() : a;
+    }
+    return a + (b - a) * (pos - lo);
+  };
+  const eleAt = interp("ele"), timeAt = interp("time"), hrAt = interp("hr");
+  const snapped = cand.points.map((p, i) => {
+    if (i === 0) return { ...rangePts[0] };
+    if (i === cand.points.length - 1) return { ...rangePts[rangePts.length - 1] };
+    const frac = i / (cand.points.length - 1);
+    return {
+      lat: p.lat, lon: p.lon,
+      ele: p.ele != null ? p.ele : eleAt(frac),
+      time: timeAt(frac), hr: hrAt(frac),
+    };
+  });
+  _editorPushUndo();
+  editorSegments[sel.sIdx] = [
+    ...seg.slice(0, sel.start), ...snapped, ...seg.slice(sel.end + 1),
+  ];
+  _markSegmentModified(sel.sIdx);
+  editorSelectedSegment = sel.sIdx;
+  editorSelectedVertex = { sIdx: sel.sIdx, pIdx: sel.start };
+  editorPointSelection = null;
+  editorOptimizeOpen = false;
+  _clearSnapCandidates();
+  syncEditorTrimSliders();
+  renderEditorGeometry();
+  toast(`Snapped ${rangePts.length} → ${snapped.length} points to ${cand.name} ` +
+    `(${cand.sources.join(" + ")}). Undo restores exactly.`, "ok");
+}
+
+// Hook for a future full "Optimize trail": enumerate whole-segment ranges
+// and run each through the same range pipeline (geometry optimize +
+// optional snap candidates). Not exposed in the UI yet.
+function _planFullTrailOptimize(segments) {
+  return (segments || [])
+    .map((seg, sIdx) => ({ sIdx, start: 0, end: seg.length - 1, pointCount: seg.length }))
+    .filter((r) => r.pointCount > 2);
+}
+if (typeof window !== "undefined") {
+  window.FindTrailsOptimize = {
+    optimizeRange: _optimizePointsJs,
+    planFullTrailOptimize: _planFullTrailOptimize,
+    findSnapCandidates: _findSnapCandidates,
+  };
+}
+
 function attachEditorBoxSelect(targetMap) {
   if (!targetMap) return;
   const container = targetMap.getContainer();
@@ -13016,6 +13191,7 @@ function attachEditorBoxSelect(targetMap) {
     };
     editorSelectedSegment = best.sIdx;
     editorOptimizeOpen = false;
+    _clearSnapCandidates();
     renderEditorGeometry();
     const count = editorPointSelection.end - editorPointSelection.start + 1;
     toast(`${count} points selected on segment ${best.sIdx + 1} — ` +
@@ -13191,6 +13367,10 @@ function ensureEditorMap() {
       type: "geojson",
       data: { type: "FeatureCollection", features: [] },
     });
+    editorMap.addSource("ed-snap-preview", {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    });
     editorMap.addLayer({
       id: "ed-lines-casing",
       type: "line",
@@ -13286,6 +13466,20 @@ function ensureEditorMap() {
       source: "ed-center-preview",
       layout: { "line-join": "round", "line-cap": "round" },
       paint: { "line-color": "#38bdf8", "line-width": 5, "line-opacity": 1.0 },
+    });
+    editorMap.addLayer({
+      id: "ed-snap-preview-casing",
+      type: "line",
+      source: "ed-snap-preview",
+      layout: { "line-join": "round", "line-cap": "round" },
+      paint: { "line-color": "#0b1116", "line-width": 10, "line-opacity": 0.9 },
+    });
+    editorMap.addLayer({
+      id: "ed-snap-preview-line",
+      type: "line",
+      source: "ed-snap-preview",
+      layout: { "line-join": "round", "line-cap": "round" },
+      paint: { "line-color": "#22d3ee", "line-width": 5, "line-opacity": 1.0 },
     });
     editorMap.addLayer({
       id: "ed-center-preview-pts-layer",
@@ -14105,13 +14299,16 @@ document.getElementById("btn-ed-optimize-points")?.addEventListener("click", () 
 });
 document.getElementById("ed-optimize-target")?.addEventListener("input", _syncOptimizePointsUI);
 document.getElementById("btn-ed-optimize-apply")?.addEventListener("click", _applyOptimizePoints);
+document.getElementById("btn-ed-snap-find")?.addEventListener("click", _findSnapCandidates);
 document.getElementById("btn-ed-optimize-cancel")?.addEventListener("click", () => {
   editorOptimizeOpen = false;
+  _clearSnapCandidates();
   _syncOptimizePointsUI();
 });
 document.getElementById("btn-ed-optimize-clear")?.addEventListener("click", () => {
   editorPointSelection = null;
   editorOptimizeOpen = false;
+  _clearSnapCandidates();
   renderEditorGeometry();
 });
 document.getElementById("btn-ed-seg-range-del")?.addEventListener("click", () => _applyBulkSegmentRange("delete"));

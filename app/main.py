@@ -337,6 +337,13 @@ class SaveEditedTrailRequest(BaseModel):
     mode: str = Field(default="as_new", pattern="^(as_new|overwrite)$")
 
 
+class SnapCandidatesRequest(BaseModel):
+    points: list[EditPoint] = Field(min_length=3, max_length=5_000)
+    trail_id: int | None = None
+    activity: str = Field(default="hiking", max_length=32)
+    allow_highways: bool = False
+
+
 # Paths reachable without the API token. The index/static shell contains no
 # secrets; /api/health is liveness-only for the launcher; the Strava callback
 # is protected by a one-time OAuth state nonce; bootstrap exchanges the
@@ -1453,6 +1460,79 @@ def _build_editable_payload(
         ),
         "dropped_data_warnings": warnings,
     }
+
+
+@app.post("/api/editor/snap-candidates")
+async def api_editor_snap_candidates(req: SnapCandidatesRequest) -> dict[str, Any]:
+    """All applicable snap-to candidates for a selected editor range.
+
+    Sources: live OpenStreetMap trails/unnamed trails/roads, cached
+    discovered trails (official/regional included), and library trails.
+    Identical geometry is deduped (sources merged); ranking is legality,
+    then deviation/coverage/confidence. Nothing is applied here — the
+    editor previews and the user confirms.
+    """
+    import math as _math
+
+    from app.database import list_trails_in_bbox, query_discovered_in_bbox
+    from app.http_client import _post_overpass
+    from app.snap_candidates import (
+        geojson_raw_candidates,
+        osm_raw_candidates,
+        rank_snap_candidates,
+    )
+
+    selection = [(p.lat, p.lon, p.ele) for p in req.points]
+    lats = [p[0] for p in selection]
+    lons = [p[1] for p in selection]
+    pad_lat = 0.0025
+    pad_lon = 0.0025 / max(0.15, _math.cos(_math.radians(sum(lats) / len(lats))))
+    south, north = min(lats) - pad_lat, max(lats) + pad_lat
+    west, east = min(lons) - pad_lon, max(lons) + pad_lon
+    raw: list[dict[str, Any]] = []
+    source_notes: list[str] = []
+
+    # Live OSM (skip when the selection spans too much area to query sanely).
+    if (north - south) * (east - west) <= 0.05:
+        highways = ("path|track|bridleway|footway|cycleway|steps|residential|"
+                    "unclassified|tertiary|living_street|service|pedestrian")
+        if req.allow_highways:
+            highways += "|primary|secondary|primary_link|secondary_link|tertiary_link"
+        bb = f"{south:.5f},{west:.5f},{north:.5f},{east:.5f}"
+        query = (f'[out:json][timeout:20];way["highway"~"^({highways})$"]'
+                 f'["access"!~"^(private|no)$"]({bb});out geom;')
+        try:
+            elements = await _post_overpass(query, timeout=25.0)
+            raw.extend(osm_raw_candidates(elements, req.activity, req.allow_highways))
+        except Exception:
+            source_notes.append("OpenStreetMap lookup failed — showing cached/library candidates only.")
+    else:
+        source_notes.append("Selection too large for a live OpenStreetMap lookup — showing cached/library candidates only.")
+
+    def _cached_and_library() -> list[dict[str, Any]]:
+        found: list[dict[str, Any]] = []
+        discovered = query_discovered_in_bbox(
+            south, north, west, east, limit=300, include_unnamed=True)
+        found.extend(geojson_raw_candidates(discovered, "Discovered trails"))
+        library = [
+            t for t in list_trails_in_bbox(south, north, west, east, limit=200)
+            if t["id"] != req.trail_id
+            and (t.get("source") or "") not in ("planned_trip", "connector")
+        ]
+        for t in library:
+            t["source_label"] = "My Library"
+        found.extend(geojson_raw_candidates(library, "My Library", confidence=0.8))
+        return found
+
+    try:
+        raw.extend(await asyncio.get_running_loop().run_in_executor(
+            get_worker_pool(), _cached_and_library))
+    except Exception:
+        source_notes.append("Cached/library candidate lookup failed.")
+
+    candidates = rank_snap_candidates(selection, raw)
+    return {"candidates": candidates, "source_notes": source_notes,
+            "considered": len(raw)}
 
 
 @app.post("/api/trails/{trail_id}/save-edit")
