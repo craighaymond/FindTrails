@@ -2009,6 +2009,15 @@ function initMap() {
     map.on("click", "trail-lines-layer", openPopupForFeature);
     map.on("click", "trail-lines-unnamed-layer", openPopupForFeature);
     map.on("click", "trail-lines-labels", openPopupForFeature);
+    // Click empty map (no trail/cluster/pin/label hit) deselects.
+    map.on("click", (e) => {
+      if (state.isBoxZoom || state.selectedTrailId == null) return;
+      const pad = 10;
+      const box = [[e.point.x - pad, e.point.y - pad], [e.point.x + pad, e.point.y + pad]];
+      const hitLayers = ["clusters", "cluster-count", "unclustered-point", "trail-pins-layer", "trail-pins-label", "trail-lines-layer", "trail-lines-casing", "trail-lines-unnamed-layer", "trail-lines-unnamed-casing", "trail-lines-labels"].filter((id) => map.getLayer(id));
+      const hits = hitLayers.length ? map.queryRenderedFeatures(box, { layers: hitLayers }) : [];
+      if (!hits.length) _deselectLibraryTrail();
+    });
 
     _attachPinDragHandlers(map, { layerId: "trail-pins-layer", sourceId: "trail-pins" });
 
@@ -3859,6 +3868,19 @@ function renderTrailList() {
       if (node) scheduleProfilePrefetch(Number(node.dataset.id));
     });
   }
+}
+
+function _deselectLibraryTrail() {
+  if (state.selectedTrailId == null) return false;
+  state.selectedTrailId = null;
+  renderTrailList();
+  updateSelectedTrailStyle();
+  clearSelectedTrailCallout();
+  document.getElementById("elev-drawer")?.classList.add("hidden");
+  if (typeof setMapEndpoints === "function") {
+    setMapEndpoints(state.map, state.mapLoaded, "selected-endpoints", null, null);
+  }
+  return true;
 }
 
 function updateSelectedTrailStyle() {
