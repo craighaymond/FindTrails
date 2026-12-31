@@ -24990,6 +24990,30 @@ function _devnavFmtBytes(n) {
 function _devnavCustomDir() {
   return document.getElementById("devnav-custom-dir")?.value?.trim() || "";
 }
+/* Per-item transfer progress: count + current name, so a long offload/
+   copy/delete/send visibly shows the app is working. Operations loop
+   one item per request (same validated endpoints) to report honestly. */
+function _devnavItemName(pathOrId) {
+  const dev = [...devnavState.courses, ...devnavState.activities]
+    .find((c) => c.file_path === pathOrId);
+  if (dev) return dev.name || dev.filename || String(pathOrId);
+  const lib = devnavState.library.find((t) => t.id === pathOrId);
+  return lib?.name || String(pathOrId);
+}
+function _devnavProgress(label, done, total, currentName) {
+  const box = document.getElementById("devnav-progress");
+  if (!box) return;
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  box.classList.remove("hidden");
+  box.setAttribute("aria-valuenow", String(pct));
+  document.getElementById("devnav-progress-fill").style.width = `${pct}%`;
+  document.getElementById("devnav-progress-label").textContent =
+    `${label} ${Math.min(done + (done < total ? 1 : 0), total)} of ${total}` +
+    (currentName ? ` — ${currentName}` : "") + ` (${pct}%)`;
+}
+function _devnavProgressDone() {
+  document.getElementById("devnav-progress")?.classList.add("hidden");
+}
 async function loadDeviceNavigator() {
   const custom = _devnavCustomDir();
   try { localStorage.setItem(DEVNAV_FOLDER_KEY, custom); } catch {}
@@ -25220,7 +25244,8 @@ refreshDeviceGroupMemberships();
 
 async function _devnavSend(ids) {
   let sent = 0, failed = 0;
-  for (const id of ids) {
+  for (const [i, id] of ids.entries()) {
+    _devnavProgress("Sending to device", i, ids.length, _devnavItemName(id));
     try {
       await apiSendWithCapacityConfirm(`/api/trails/${id}/send-to-usb`,
         { target_dir: devnavState.targetDir || _devnavCustomDir(),
@@ -25228,19 +25253,30 @@ async function _devnavSend(ids) {
       sent++;
     } catch { failed++; }
   }
+  _devnavProgressDone();
   toast(failed ? `Sent ${sent}; ${failed} failed` : `✓ Sent ${sent} trail(s) to device`,
         failed ? "warn" : "ok");
   devnavState.libSel.clear();
   await loadDeviceNavigator();
 }
 async function _devnavImport(paths) {
-  const out = await api("/api/devices/import", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ file_paths: paths,
-      device_name: devnavState.stats?.device_name || "Garmin Device" }),
-  });
-  const bad = (out.results || []).filter((r) => r.status === "error");
-  toast(bad.length ? `Copied ${(out.results || []).length - bad.length}; ${bad.length} failed`
+  const results = [];
+  for (const [i, fp] of paths.entries()) {
+    _devnavProgress("Copying to FindTrails", i, paths.length, _devnavItemName(fp));
+    try {
+      const out = await api("/api/devices/import", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ file_paths: [fp],
+          device_name: devnavState.stats?.device_name || "Garmin Device" }),
+      });
+      results.push(...(out.results || []));
+    } catch (err) {
+      results.push({ file_path: fp, status: "error", error: err.message });
+    }
+  }
+  _devnavProgressDone();
+  const bad = results.filter((r) => r.status === "error");
+  toast(bad.length ? `Copied ${results.length - bad.length}; ${bad.length} failed`
                    : `✓ Copied ${paths.length} item(s) to FindTrails`,
         bad.length ? "warn" : "ok");
   devnavState.devSel.clear();
@@ -25267,15 +25303,26 @@ async function _devnavDelete(paths) {
       `Delete ${paths.length} item(s) from the device?\n\nAn exact copy of each already exists in FindTrails.`)) {
     return;
   }
-  const out = await api("/api/devices/navigator/delete", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ file_paths: paths, confirm: true,
-      copy_first_if_missing: copyFirst }),
-  });
-  const kept = (out.results || []).filter((r) => !r.deleted);
+  const results = [];
+  for (const [i, fp] of paths.entries()) {
+    _devnavProgress("Deleting from device", i, paths.length, _devnavItemName(fp));
+    try {
+      const out = await api("/api/devices/navigator/delete", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ file_paths: [fp], confirm: true,
+          copy_first_if_missing: copyFirst }),
+      });
+      results.push(...(out.results || []));
+    } catch (err) {
+      results.push({ file_path: fp, deleted: false, error: err.message });
+    }
+  }
+  _devnavProgressDone();
+  const deletedCount = results.filter((r) => r.deleted).length;
+  const kept = results.filter((r) => !r.deleted);
   toast(kept.length
-    ? `Deleted ${out.deleted}; ${kept.length} kept on device (${kept[0].error || kept[0].status || "not verified"})`
-    : `✓ Deleted ${out.deleted} item(s) from the device`,
+    ? `Deleted ${deletedCount}; ${kept.length} kept on device (${kept[0].error || kept[0].status || "not verified"})`
+    : `✓ Deleted ${deletedCount} item(s) from the device`,
     kept.length ? "warn" : "ok");
   devnavState.devSel.clear();
   refreshLibraryProgressive?.();
@@ -25402,13 +25449,24 @@ document.getElementById("devnav-offload")?.addEventListener("click", async () =>
         groupChoice = name?.trim() ? { name: name.trim() } : { no_group: true };
       }
     }
-    const out = await api("/api/devices/navigator/delete", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ file_paths: paths, confirm: true,
-        copy_first_if_missing: true }),
-    });
-    const kept = (out.results || []).filter((r) => !r.deleted);
-    const offloadedIds = (out.results || [])
+    const results = [];
+    for (const [i, fp] of paths.entries()) {
+      _devnavProgress("Offloading", i, paths.length, _devnavItemName(fp));
+      try {
+        const one = await api("/api/devices/navigator/delete", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ file_paths: [fp], confirm: true,
+            copy_first_if_missing: true }),
+        });
+        results.push(...(one.results || []));
+      } catch (err) {
+        results.push({ file_path: fp, deleted: false, error: err.message });
+      }
+    }
+    _devnavProgressDone();
+    const out = { results, deleted: results.filter((r) => r.deleted).length };
+    const kept = results.filter((r) => !r.deleted);
+    const offloadedIds = results
       .filter((r) => r.deleted && r.library_trail_id)
       .map((r) => r.library_trail_id);
     let groupNote = "";
@@ -25427,7 +25485,7 @@ document.getElementById("devnav-offload")?.addEventListener("click", async () =>
     devnavState.devSel.clear();
     refreshLibraryProgressive?.();
     await loadDeviceNavigator();
-  } catch (err) { toast(err.message, "err"); }
+  } catch (err) { _devnavProgressDone(); toast(err.message, "err"); }
 });
 /* Drag between panes = copy in that direction (never delete). */
 document.addEventListener("dragstart", (e) => {

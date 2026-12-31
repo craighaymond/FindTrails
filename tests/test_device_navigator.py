@@ -264,3 +264,22 @@ def test_navigator_right_pane_filters_sort_color_and_select_all():
     # Right pane slightly different color than left.
     assert "#devnav-device-pane" in css and "rgba(34,211,238" in css
     assert "#devnav-library-pane" in css
+
+
+def test_navigator_transfer_progress_bar_per_item():
+    """Offload/copy/delete/send show a progress bar with count + current
+    name, looping one item per request so progress is honest."""
+    root = Path(__file__).resolve().parent.parent
+    index = (root / "app/static/index.html").read_text()
+    app_js = (root / "app/static/app.js").read_text()
+    css = (root / "app/static/styles.css").read_text()
+    for needle in ('id="devnav-progress"', 'role="progressbar"',
+                   'id="devnav-progress-label"', 'id="devnav-progress-fill"'):
+        assert needle in index, needle
+    for needle in ('_devnavProgress("Offloading"',
+                   '_devnavProgress("Copying to FindTrails"',
+                   '_devnavProgress("Deleting from device"',
+                   '_devnavProgress("Sending to device"',
+                   "_devnavProgressDone()", "_devnavItemName(fp)"):
+        assert needle in app_js, needle
+    assert ".devnav-progress-fill" in css
