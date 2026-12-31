@@ -2353,6 +2353,151 @@ async def api_navigator_delete(req: NavigatorDeleteRequest) -> dict[str, Any]:
             "deleted": sum(1 for r in results if r.get("deleted"))}
 
 
+# ---- Device groups / trip packs (#24) ----
+class DeviceGroupRequest(BaseModel):
+    name: str = ""
+    notes: str = ""
+    start_date: str = ""
+    end_date: str = ""
+    trail_ids: list[int] = Field(default_factory=list, max_length=500)
+
+
+class DeviceGroupTrailsRequest(BaseModel):
+    trail_ids: list[int] = Field(..., min_length=1, max_length=500)
+
+
+class DeviceGroupMatchRequest(BaseModel):
+    trail_ids: list[int] = Field(default_factory=list, max_length=500)
+
+
+class DeviceGroupOffloadRequest(BaseModel):
+    trail_ids: list[int] = Field(..., min_length=1, max_length=500)
+    group_id: int | None = None
+    name: str = ""
+    no_group: bool = False
+
+
+def _group_or_404(group):
+    if group is None:
+        raise HTTPException(status_code=404, detail="Device group not found")
+    return {"group": group}
+
+
+@app.get("/api/device-groups")
+def api_list_device_groups() -> dict[str, Any]:
+    from app.device_groups import list_groups, memberships
+    return {"groups": list_groups(), "memberships": memberships()}
+
+
+@app.post("/api/device-groups")
+def api_create_device_group(req: DeviceGroupRequest) -> dict[str, Any]:
+    from app.device_groups import create_group
+    try:
+        return _group_or_404(create_group(
+            req.name, req.trail_ids, notes=req.notes,
+            start_date=req.start_date, end_date=req.end_date))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.patch("/api/device-groups/{group_id}")
+def api_update_device_group(group_id: int,
+                            req: DeviceGroupRequest) -> dict[str, Any]:
+    from app.device_groups import update_group
+    try:
+        return _group_or_404(update_group(
+            group_id, req.model_dump(exclude_unset=True)))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/device-groups/{group_id}")
+def api_delete_device_group(group_id: int) -> dict[str, Any]:
+    from app.device_groups import delete_group
+    if not delete_group(group_id):
+        raise HTTPException(status_code=404, detail="Device group not found")
+    return {"ok": True}
+
+
+@app.post("/api/device-groups/{group_id}/trails")
+def api_add_device_group_trails(
+        group_id: int, req: DeviceGroupTrailsRequest) -> dict[str, Any]:
+    from app.device_groups import add_trails
+    return _group_or_404(add_trails(group_id, req.trail_ids))
+
+
+@app.delete("/api/device-groups/{group_id}/trails/{trail_id}")
+def api_remove_device_group_trail(group_id: int,
+                                  trail_id: int) -> dict[str, Any]:
+    from app.device_groups import remove_trail
+    return _group_or_404(remove_trail(group_id, trail_id))
+
+
+@app.post("/api/device-groups/match")
+def api_match_device_groups(req: DeviceGroupMatchRequest) -> dict[str, Any]:
+    """Exact-group recognition: prompt_needed False = re-offload of a
+    known group, do not ask for a new name."""
+    from app.device_groups import match_groups
+    return match_groups(req.trail_ids)
+
+
+@app.post("/api/device-groups/record-offload")
+def api_record_device_group_offload(
+        req: DeviceGroupOffloadRequest) -> dict[str, Any]:
+    from app.device_groups import record_offload
+    return {"group": record_offload(
+        req.trail_ids, group_id=req.group_id, name=req.name,
+        no_group=req.no_group)}
+
+
+@app.get("/api/device-groups/{group_id}/load-preview")
+def api_device_group_load_preview(
+        group_id: int,
+        root_dir: str | None = Query(default=None)) -> dict[str, Any]:
+    from app.device_courses import list_device_courses
+    from app.device_groups import load_preview
+    courses = list_device_courses(
+        root_dir=root_dir,
+        limit_override=load_settings().device_course_limit_override,
+        library_trails=list_trails(include_geojson=False))
+    capacity = courses.get("capacity") or {}
+    preview = load_preview(
+        group_id,
+        device_count=capacity.get("count", len(courses.get("courses") or [])),
+        device_limit=capacity.get("limit"),
+        on_device_trail_ids=[c["library_trail_id"]
+                             for c in courses.get("courses") or []
+                             if c.get("library_trail_id")])
+    if preview is None:
+        raise HTTPException(status_code=404, detail="Device group not found")
+    preview["target_dir"] = courses.get("target_dir") or ""
+    return preview
+
+
+@app.post("/api/device-groups/{group_id}/mark-loaded")
+def api_device_group_mark_loaded(group_id: int) -> dict[str, Any]:
+    from app.device_groups import get_group, mark_loaded
+    if get_group(group_id) is None:
+        raise HTTPException(status_code=404, detail="Device group not found")
+    mark_loaded(group_id)
+    return {"ok": True}
+
+
+@app.post("/api/device-groups/from-trip/{trip_id}")
+def api_device_group_from_trip(trip_id: int) -> dict[str, Any]:
+    from app.device_groups import group_from_trip
+    return _group_or_404(group_from_trip(trip_id))
+
+
+@app.post("/api/device-groups/{group_id}/to-trip")
+def api_device_group_to_trip(group_id: int) -> dict[str, Any]:
+    from app.device_groups import trip_from_group
+    trip = trip_from_group(group_id)
+    if trip is None:
+        raise HTTPException(status_code=404, detail="Device group not found")
+    return {"trip": _format_trip_response(trip)}
+
+
 @app.post("/api/devices/import")
 async def api_import_device_trails(req: DeviceImportRequest) -> dict[str, Any]:
     import asyncio

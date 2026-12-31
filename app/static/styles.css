@@ -4142,3 +4142,10 @@ body.drone-elev-open .drone-hud {
 .ed-fidelity-score.fid-poor { background:#f87171; }
 .ed-fidelity-detail { color:var(--muted, #94a3b8); }
 .ed-fidelity-warn { color:#fbbf24; flex-basis:100%; }
+
+/* Device groups (#24) */
+.devnav-groups{margin-top:14px;border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+.devnav-group-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:7px 4px;border-top:1px solid var(--border)}
+.devnav-group-row:first-child{border-top:0}
+.devnav-group-name{font-weight:700}
+.group-chip{display:inline-block;padding:0 7px;border-radius:999px;border:1px solid rgba(34,211,238,.55);color:#67e8f9;font-size:11px;margin-left:4px}

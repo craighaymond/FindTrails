@@ -427,6 +427,12 @@ def offload_courses(
                 )
                 status = res.status if hasattr(res, "status") else res.get("status")
                 result["library_status"] = status
+                _trail = (getattr(res, "trail", None)
+                          or getattr(res, "duplicate_of", None)
+                          or (res.get("trail") or res.get("duplicate_of")
+                              if isinstance(res, dict) else None))
+                if _trail and _trail.get("id"):
+                    result["library_trail_id"] = _trail["id"]
                 if not (status == "imported"
                         or str(status).startswith("duplicate")):
                     message = (res.message if hasattr(res, "message")

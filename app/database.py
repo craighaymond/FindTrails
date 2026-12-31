@@ -395,6 +395,10 @@ def init_db() -> None:
             """
         )
         conn.execute("INSERT OR IGNORE INTO library_meta (id, version) VALUES (1, 0)")
+        # Device groups / trip packs (#24): membership keyed by
+        # geometry identity; trail_id SET NULL keeps missing members.
+        from app.device_groups import ensure_tables as _ensure_groups
+        _ensure_groups(conn)
         for event in ("INSERT", "UPDATE", "DELETE"):
             conn.execute(
                 f"""

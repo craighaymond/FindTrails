@@ -3623,6 +3623,9 @@ function getFilteredLibraryTrails() {
     if (mode === "long" && mi < 5) return false;
     if (mode === "rated" && !(Number(t.user_rating || 0) > 0)) return false;
     if (!_matchesDifficulty(libFilterState, t.difficulty)) return false;
+    const groupFilter = document.getElementById("filter-device-group")?.value || "";
+    if (groupFilter && !(window._deviceGroupMemberships?.[String(t.id)] || [])
+        .some((g) => String(g.id) === groupFilter)) return false;
     return true;
   });
   return _sortLibraryTrails(filtered);
@@ -15727,6 +15730,10 @@ async function _saveEditorTrail(mode) {
       closeEditorModal();
     }
     refreshLibrary();
+    if (mode !== "overwrite" && res.trail?.id &&
+        window.confirm("Add this saved trail to a device group (trip pack)?")) {
+      await window.addTrailsToDeviceGroupPrompt([Number(res.trail.id)]);
+    }
     if (pendingTripEdit && res.trail?.id && tripsState.current?.id === pendingTripEdit.tripId) {
       if (mode === "overwrite" && Number(res.trail.id) === Number(pendingTripEdit.trailId)) {
         openTrip(pendingTripEdit.tripId, { preserveSelection: true, fitMap: false });
@@ -24904,7 +24911,7 @@ document.getElementById("btn-device-courses-offload")?.addEventListener("click",
 
 /* ---- Device Navigator (#17): two-pane live device management ---- */
 const DEVNAV_FOLDER_KEY = "findtrails.devnav.watchFolder";
-let devnavState = { library: [], courses: [], activities: [], stats: null,
+let devnavState = { library: [], courses: [], activities: [], groups: [], stats: null,
                     targetDir: "", libSel: new Set(), devSel: new Set(),
                     loaded: false };
 /* Left pane reuses the My Trails standard filters: tri-state trail-type
@@ -24992,7 +24999,8 @@ async function loadDeviceNavigator() {
     const data = await api(`/api/devices/navigator${custom ? `?root_dir=${encodeURIComponent(custom)}` : ""}`);
     devnavState = { ...devnavState, library: data.library || [],
       courses: data.courses || [], activities: data.activities || [],
-      stats: data.stats || null, targetDir: data.target_dir || "",
+      stats: data.stats || null, groups: data.groups || [],
+      targetDir: data.target_dir || "",
       guidance: data.guidance || null, loaded: true };
     devnavState.libSel = new Set([...devnavState.libSel].filter((id) =>
       devnavState.library.some((t) => t.id === id)));
@@ -25046,7 +25054,7 @@ function renderDeviceNavigator() {
         <input type="checkbox" class="devnav-lib-check" data-id="${t.id}" ${devnavState.libSel.has(t.id) ? "checked" : ""} aria-label="Select ${escapeHtml(t.name)} to send" />
         <span class="devnav-row-main"><span class="devnav-row-name">${escapeHtml(t.name)}</span>
         <span class="devnav-row-meta">${[t.distance_km != null ? `${Number(t.distance_km).toFixed(1)} km` : null, t.source || null, t.filename].filter(Boolean).map(escapeHtml).join(" · ")}</span>
-        ${t.on_device ? `<span class="device-course-badges"><span class="device-course-badge ok">✓ On device</span></span>` : ""}</span>
+        ${t.on_device ? `<span class="device-course-badges"><span class="device-course-badge ok">✓ On device</span></span>` : ""}${(t.groups || []).map((g) => `<span class="group-chip">${escapeHtml(g.name)}</span>`).join("")}</span>
       </label>`).join("")
     : `<div class="empty-state small">${devnavState.library.length
         ? "No trails match those filters." : "No trails in My Trails."}</div>`;
@@ -25081,10 +25089,135 @@ function renderDeviceNavigator() {
     `${devCourses.length + devActs.length} of ` +
     `${devnavState.courses.length + devnavState.activities.length} on device`;
   document.getElementById("devnav-send").disabled = devnavState.libSel.size === 0;
+  const addGroupBtn = document.getElementById("devnav-add-to-group");
+  if (addGroupBtn) addGroupBtn.disabled = devnavState.libSel.size === 0;
+  _renderDeviceGroups();
   for (const id of ["devnav-import", "devnav-offload", "devnav-delete"]) {
     document.getElementById(id).disabled = devnavState.devSel.size === 0;
   }
 }
+
+/* ---- Device groups / trip packs (#24) ---- */
+window._deviceGroupMemberships = {};
+async function refreshDeviceGroupMemberships() {
+  try {
+    const data = await api("/api/device-groups");
+    window._deviceGroupMemberships = data.memberships || {};
+    const sel = document.getElementById("filter-device-group");
+    if (sel) {
+      const cur = sel.value;
+      sel.innerHTML = `<option value="">All device groups</option>` +
+        (data.groups || []).map((g) =>
+          `<option value="${g.id}">${escapeHtml(g.name)} (${g.trail_count})</option>`).join("");
+      sel.value = cur;
+    }
+    return data.groups || [];
+  } catch { return []; }
+}
+window.addTrailsToDeviceGroupPrompt = async function (ids) {
+  if (!ids?.length) { toast("Select a trail first", "warn"); return; }
+  const groups = await refreshDeviceGroupMemberships();
+  const list = groups.map((g, i) => `${i + 1}. ${g.name} (${g.trail_count})`).join("\n");
+  const answer = window.prompt(
+    `Add ${ids.length} trail(s) to which device group?\n\n${list ? list + "\n\n" : ""}` +
+    `Type a number for an existing group, or a new group name:`, "");
+  if (answer === null || !answer.trim()) return;
+  const n = Number(answer.trim());
+  try {
+    if (Number.isInteger(n) && groups[n - 1]) {
+      await api(`/api/device-groups/${groups[n - 1].id}/trails`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trail_ids: ids }) });
+      toast(`✓ Added to group “${groups[n - 1].name}”`);
+    } else {
+      const out = await api("/api/device-groups", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: answer.trim(), trail_ids: ids }) });
+      toast(`✓ Created group “${out.group.name}”`);
+    }
+    await refreshDeviceGroupMemberships();
+    if (devnavState.loaded) await loadDeviceNavigator();
+  } catch (err) { toast(err.message, "err"); }
+};
+function _renderDeviceGroups() {
+  const el = document.getElementById("devnav-groups-list");
+  if (!el) return;
+  const groups = devnavState.groups || [];
+  el.innerHTML = groups.length ? groups.map((g) => `
+    <div class="devnav-group-row" data-group-id="${g.id}">
+      <span class="devnav-group-name">${escapeHtml(g.name)}</span>
+      <span class="muted small">${g.trail_count} trail(s)${g.missing_count ? ` · ⚠ ${g.missing_count} missing from library` : ""}${g.start_date ? ` · ${escapeHtml(g.start_date)}${g.end_date ? " → " + escapeHtml(g.end_date) : ""}` : ""}${g.last_offloaded_at ? ` · offloaded ${new Date(g.last_offloaded_at).toLocaleDateString()}` : ""}</span>
+      <span class="muted small">${g.trails.map((t) => escapeHtml(t.name) + (t.missing ? " (missing)" : "")).join(", ")}</span>
+      <button class="btn btn-sm" type="button" data-group-action="load">Load to device →</button>
+      <button class="btn btn-sm" type="button" data-group-action="rename">Rename</button>
+      <button class="btn btn-sm" type="button" data-group-action="to-trip">Make trip</button>
+      <button class="btn btn-sm btn-danger" type="button" data-group-action="delete">Delete group</button>
+    </div>`).join("")
+    : `<div class="empty-state small">No device groups yet — offload trails from the device, or select trails on the left and “Add to group…”.</div>`;
+}
+async function _loadDeviceGroup(groupId) {
+  const custom = _devnavCustomDir();
+  const preview = await api(`/api/device-groups/${groupId}/load-preview` +
+    (custom ? `?root_dir=${encodeURIComponent(custom)}` : ""));
+  const lines = [
+    `Load group “${preview.group.name}” to the device?`,
+    preview.capacity_text + ".",
+    preview.already_on_device.length
+      ? `Already on device (skipped): ${preview.already_on_device.join(", ")}` : "",
+    preview.missing.length
+      ? `⚠ Missing from library (skipped): ${preview.missing.join(", ")}` : "",
+    preview.would_exceed
+      ? "⚠ This would exceed the device trail limit; the watch may drop courses." : "",
+  ].filter(Boolean).join("\n\n");
+  if (!window.confirm(lines)) return;
+  if (preview.to_send_ids.length) await _devnavSend(preview.to_send_ids);
+  await api(`/api/device-groups/${groupId}/mark-loaded`, { method: "POST" });
+  await loadDeviceNavigator();
+}
+document.getElementById("devnav-groups-list")?.addEventListener("click", async (e) => {
+  const btn = e.target.closest?.("[data-group-action]");
+  if (!btn) return;
+  const gid = Number(btn.closest("[data-group-id]")?.dataset.groupId);
+  const group = (devnavState.groups || []).find((g) => g.id === gid);
+  try {
+    if (btn.dataset.groupAction === "load") await _loadDeviceGroup(gid);
+    else if (btn.dataset.groupAction === "rename") {
+      const name = window.prompt("Group name:", group?.name || "");
+      if (name?.trim()) {
+        await api(`/api/device-groups/${gid}`, { method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: name.trim() }) });
+        await loadDeviceNavigator(); await refreshDeviceGroupMemberships();
+      }
+    } else if (btn.dataset.groupAction === "to-trip") {
+      const out = await api(`/api/device-groups/${gid}/to-trip`, { method: "POST" });
+      toast(`✓ Created trip “${out.trip.name}” in Route Builder`);
+    } else if (btn.dataset.groupAction === "delete") {
+      if (!window.confirm(`Delete group “${group?.name}”?\n\nLibrary trails and device copies are not deleted.`)) return;
+      await api(`/api/device-groups/${gid}`, { method: "DELETE" });
+      await loadDeviceNavigator(); await refreshDeviceGroupMemberships();
+    }
+  } catch (err) { toast(err.message, "err"); }
+});
+document.getElementById("devnav-add-to-group")?.addEventListener("click", () =>
+  window.addTrailsToDeviceGroupPrompt([...devnavState.libSel]));
+document.getElementById("btn-lib-add-to-group")?.addEventListener("click", () =>
+  window.addTrailsToDeviceGroupPrompt(
+    state.selectedTrailId ? [Number(state.selectedTrailId)] : []));
+document.getElementById("filter-device-group")?.addEventListener("change", () => {
+  if (typeof renderLibraryList === "function") renderLibraryList();
+});
+document.getElementById("btn-trip-device-group")?.addEventListener("click", async () => {
+  const tid = tripsState.current?.id;
+  if (!tid) { toast("Open a trip first", "warn"); return; }
+  try {
+    const out = await api(`/api/device-groups/from-trip/${tid}`, { method: "POST" });
+    toast(`✓ Device group “${out.group.name}” (${out.group.trail_count} trails) — load it from the Devices tab`);
+    await refreshDeviceGroupMemberships();
+  } catch (err) { toast(err.message, "err"); }
+});
+refreshDeviceGroupMemberships();
+
 async function _devnavSend(ids) {
   let sent = 0, failed = 0;
   for (const id of ids) {
@@ -25238,14 +25371,58 @@ document.getElementById("devnav-offload")?.addEventListener("click", async () =>
   if (!window.confirm(
       `Offload ${paths.length} item(s)?\n\nEach is backed up on this computer and copied to FindTrails (verified) first; it is deleted from the device only after that.`)) return;
   try {
+    /* Device groups (#24): recognize a known group by identity and
+       do NOT prompt for a new name on re-offload. */
+    const knownIds = [...devnavState.courses, ...devnavState.activities]
+      .filter((c) => paths.includes(c.file_path) && c.library_trail_id)
+      .map((c) => c.library_trail_id);
+    let groupChoice = { no_group: true };
+    let recognized = null;
+    if (knownIds.length === paths.length) {
+      const match = await api("/api/device-groups/match", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trail_ids: knownIds }) });
+      recognized = match.exact;
+      if (recognized) groupChoice = { group_id: recognized.id };
+      else if (match.partial?.length) {
+        const p = match.partial[0];
+        groupChoice = window.confirm(
+          `These overlap group “${p.name}” (${p.overlap} of ${p.group_count}).\n\nOK = update that group. Cancel = choose a new name or no group.`)
+          ? { group_id: p.id } : null;
+      }
+    }
+    if (!recognized && groupChoice === null || (!recognized && knownIds.length !== paths.length) ||
+        (!recognized && groupChoice?.no_group && knownIds.length === paths.length)) {
+      if (!recognized) {
+        const stamp = formatLocalDate(new Date());
+        const name = window.prompt(
+          "Save these offloaded trails as a device group (trip pack)?\n" +
+          "Type a group name, or leave blank for no group:",
+          `${devnavState.stats?.device_name || "Device"} ${stamp}`);
+        groupChoice = name?.trim() ? { name: name.trim() } : { no_group: true };
+      }
+    }
     const out = await api("/api/devices/navigator/delete", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ file_paths: paths, confirm: true,
         copy_first_if_missing: true }),
     });
     const kept = (out.results || []).filter((r) => !r.deleted);
-    toast(kept.length ? `Offloaded ${out.deleted}; ${kept.length} kept on device`
-                      : `✓ Offloaded ${out.deleted} item(s)`,
+    const offloadedIds = (out.results || [])
+      .filter((r) => r.deleted && r.library_trail_id)
+      .map((r) => r.library_trail_id);
+    let groupNote = "";
+    if (offloadedIds.length && !groupChoice.no_group) {
+      const rec = await api("/api/device-groups/record-offload", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trail_ids: offloadedIds, ...groupChoice }) });
+      if (rec.group) groupNote = recognized
+        ? ` · group “${rec.group.name}” updated (recognized, no new name needed)`
+        : ` · saved as group “${rec.group.name}”`;
+      await refreshDeviceGroupMemberships();
+    }
+    toast(kept.length ? `Offloaded ${out.deleted}; ${kept.length} kept on device${groupNote}`
+                      : `✓ Offloaded ${out.deleted} item(s)${groupNote}`,
           kept.length ? "warn" : "ok");
     devnavState.devSel.clear();
     refreshLibraryProgressive?.();

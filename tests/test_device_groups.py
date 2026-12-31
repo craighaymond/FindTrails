@@ -1,0 +1,134 @@
+"""Device groups / trip packs (#24)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from app import database, device_groups as dg
+
+
+@pytest.fixture()
+def db(tmp_path, monkeypatch):
+    monkeypatch.setattr(database, "DB_PATH", tmp_path / "library.db")
+    monkeypatch.setattr(database, "DATA_DIR", tmp_path)
+    database.init_db()
+    ids = []
+    with database.get_db() as conn:
+        for i, name in enumerate(("Alpha", "Beta", "Gamma")):
+            cur = conn.execute(
+                "INSERT INTO trails (name, filename, file_path, country, "
+                "state, source, sha256, distance_km, min_lat, max_lat, "
+                "min_lon, max_lon, center_lat, center_lon, start_lat, "
+                "start_lon, end_lat, end_lon, geojson, created_at) VALUES "
+                "(?, ?, ?, 'US', 'AZ', 'created', ?, 2.0, 0, 1, 0, 1, "
+                "0, 0, ?, -105.0, ?, -105.0, '{}', '2026-01-01')",
+                (name, f"{name}.gpx", str(tmp_path / f"{name}.gpx"),
+                 f"sha{i}", 40.0 + i, 40.02 + i))
+            ids.append(int(cur.lastrowid))
+    return ids
+
+
+def test_create_add_memberships_multi_group(db):
+    a, b, c = db
+    g1 = dg.create_group("Moab April", [a, b])
+    g2 = dg.create_group("Weekend", [b, c])
+    assert g1["trail_ids"] == [a, b]
+    assert dg.memberships()[str(b)] == [
+        {"id": g2["id"], "name": "Weekend"},
+        {"id": g1["id"], "name": "Moab April"}] or len(
+            dg.memberships()[str(b)]) == 2
+    dg.remove_trail(g1["id"], b)
+    assert dg.get_group(g1["id"])["trail_ids"] == [a]
+    # Deleting a group never deletes library trails.
+    assert dg.delete_group(g2["id"]) is True
+    assert database.get_trail_by_id(b, include_geojson=False) is not None
+
+
+def test_reoffload_exact_group_recognized_no_prompt(db):
+    a, b, _ = db
+    group = dg.record_offload([a, b], name="Moab April")
+    assert group["name"] == "Moab April"
+    assert group["last_offloaded_at"]
+    match = dg.match_groups([b, a])  # order does not matter
+    assert match["exact"]["id"] == group["id"]
+    assert match["prompt_needed"] is False
+    # Re-offload with no name updates the same group, creates nothing.
+    again = dg.record_offload([a, b])
+    assert again["id"] == group["id"]
+    assert len(dg.list_groups()) == 1
+    # Changed set prompts (partial overlap reported).
+    changed = dg.match_groups([a])
+    assert changed["exact"] is None
+    assert changed["prompt_needed"] is True
+    assert changed["partial"][0]["name"] == "Moab April"
+    # No-group choice records nothing.
+    assert dg.record_offload([a], no_group=True) is None
+    assert len(dg.list_groups()) == 1
+
+
+def test_missing_member_survives_trail_delete(db):
+    a, b, _ = db
+    group = dg.create_group("Pack", [a, b])
+    with database.get_db() as conn:
+        conn.execute("DELETE FROM trails WHERE id = ?", (a,))
+    after = dg.get_group(group["id"])
+    assert after["trail_count"] == 2
+    assert after["missing_count"] == 1
+    assert after["trails"][0]["name"] == "Alpha"  # snapshot kept
+    preview = dg.load_preview(group["id"], device_count=98,
+                              device_limit=100, on_device_trail_ids=[b])
+    assert preview["missing"] == ["Alpha"]
+    assert preview["already_on_device"] == ["Beta"]
+    assert preview["to_send_ids"] == []
+    assert preview["would_exceed"] is False
+
+
+def test_load_preview_capacity(db):
+    a, b, c = db
+    group = dg.create_group("Big", [a, b, c])
+    preview = dg.load_preview(group["id"], device_count=99,
+                              device_limit=100, on_device_trail_ids=[a])
+    assert preview["to_send_ids"] == [b, c]
+    assert preview["would_be"] == 101
+    assert preview["would_exceed"] is True
+    assert "99/100" in preview["capacity_text"]
+
+
+def test_trip_group_round_trip_dates(db):
+    a, b, _ = db
+    from app.trips import add_trails_to_trip, create_trip
+
+    trip = create_trip("Moab", "2027-04-01", "2027-04-05", "notes")
+    add_trails_to_trip(trip["id"], [a, b])
+    group = dg.group_from_trip(trip["id"])
+    assert group["name"] == "Moab"
+    assert group["start_date"] == "2027-04-01"
+    assert group["trail_ids"] == [a, b]
+    trip2 = dg.trip_from_group(group["id"])
+    assert trip2["name"] == "Moab"
+    assert trip2["start_date"] == "2027-04-01"
+
+
+def test_groups_wiring():
+    root = Path(__file__).resolve().parent.parent
+    index = (root / "app/static/index.html").read_text()
+    app_js = (root / "app/static/app.js").read_text()
+    main = (root / "app/main.py").read_text()
+    for needle in ('id="devnav-groups-list"', 'id="filter-device-group"',
+                   'id="btn-lib-add-to-group"',
+                   'id="btn-trip-device-group"',
+                   'id="devnav-add-to-group"',
+                   "Device groups (trip packs)"):
+        assert needle in index, needle
+    for needle in ("/api/device-groups", "record-offload",
+                   "recognized, no new name needed",
+                   "addTrailsToDeviceGroupPrompt",
+                   "Load to device", "capacity_text",
+                   "Add this saved trail to a device group"):
+        assert needle in app_js, needle
+    for needle in ('@app.get("/api/device-groups")',
+                   '@app.post("/api/device-groups/match")',
+                   '@app.post("/api/device-groups/record-offload")',
+                   "load-preview", "from-trip", "to-trip"):
+        assert needle in main, needle

@@ -289,6 +289,12 @@ def navigator_state(
         "refreshed_at": datetime.now(timezone.utc).isoformat(),
     }
 
+    try:
+        from app.device_groups import list_groups, memberships
+        groups = list_groups()
+        group_map = memberships()
+    except Exception:
+        groups, group_map = [], {}
     on_device_ids = {c["library_trail_id"] for c in courses
                      if c.get("in_library") and c.get("library_trail_id")}
     library = []
@@ -311,6 +317,7 @@ def navigator_state(
             "created_at": trail.get("created_at"),
             "source": trail.get("source") or "",
             "on_device": trail.get("id") in on_device_ids,
+            "groups": group_map.get(str(trail.get("id")), []),
         })
     library.sort(key=lambda t: str(t["name"]).lower())
 
@@ -322,6 +329,7 @@ def navigator_state(
         "target_dir": courses_out.get("target_dir") or "",
         "usb_devices": devices,
         "guidance": None if stats["connected"] else platform_guidance(),
+        "groups": groups,
     }
 
 
@@ -382,6 +390,7 @@ def delete_device_items(
             match = exact_local_match(raw, orig_name, index)
             result["exact_local"] = match["exact"]
             result["exact_kind"] = match["kind"]
+            result["library_trail_id"] = match.get("library_trail_id")
             if match["exact"]:
                 delete_file(file_path)
                 result["deleted"] = True
@@ -396,7 +405,8 @@ def delete_device_items(
                 out = offload([file_path])
                 first = out[0] if out else {}
                 result.update({k: first.get(k) for k in
-                               ("backup_path", "library_status", "error")
+                               ("backup_path", "library_status", "error",
+                                "library_trail_id")
                                if first.get(k) is not None})
                 result["deleted"] = bool(first.get("deleted"))
                 result["status"] = ("copied_then_deleted"
