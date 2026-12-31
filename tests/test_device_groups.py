@@ -220,3 +220,29 @@ def test_group_edit_merge_and_my_trails_section_wiring():
         assert needle in app_js, needle
     assert '@app.put("/api/device-groups/{group_id}/trails")' in main
     assert '@app.post("/api/device-groups/merge")' in main
+
+
+def test_group_on_device_badge_full_partial_and_missing():
+    from app.device_groups import annotate_on_device
+    groups = [
+        {"trail_count": 2, "trails": [{"trail_id": 1}, {"trail_id": 2}]},
+        {"trail_count": 3, "trails": [{"trail_id": 1}, {"trail_id": 9},
+                                      {"trail_id": None}]},
+        {"trail_count": 0, "trails": []},
+        {"trail_count": 1, "trails": [{"trail_id": 9}]},
+    ]
+    annotate_on_device(groups, {1, 2})
+    assert groups[0]["on_device"] is True
+    assert (groups[0]["on_device_count"],
+            groups[0]["on_device_total"]) == (2, 2)
+    assert groups[1]["on_device"] is False  # partial incl. missing
+    assert (groups[1]["on_device_count"],
+            groups[1]["on_device_total"]) == (1, 3)
+    assert groups[2]["on_device"] is False  # empty never "on device"
+    assert groups[3]["on_device_count"] == 0
+    root = Path(__file__).resolve().parent.parent
+    app_js = (root / "app/static/app.js").read_text()
+    assert "✓ On device" in app_js
+    assert "on device</span>" in app_js  # partial n/m badge
+    assert "annotate_on_device" in (
+        root / "app/device_navigator.py").read_text()

@@ -361,6 +361,23 @@ def record_offload(trail_ids: list[int], *, group_id: int | None = None,
         return _group_dict(conn, row) if row else None
 
 
+def annotate_on_device(groups: list[dict[str, Any]],
+                       on_device_trail_ids) -> list[dict[str, Any]]:
+    """Badge data vs the fetched device trails: a group is "on
+    device" only when 100% of its members identity-match a fetched
+    device course; otherwise report the partial n/m count. Missing
+    members count toward m (they cannot be on the device)."""
+    on_device = set(on_device_trail_ids or [])
+    for g in groups:
+        total = g.get("trail_count") or 0
+        count = sum(1 for tr in g.get("trails", [])
+                    if tr.get("trail_id") in on_device)
+        g["on_device_count"] = count
+        g["on_device_total"] = total
+        g["on_device"] = bool(total) and count == total
+    return groups
+
+
 def load_preview(group_id: int, *, device_count: int | None = None,
                  device_limit: int | None = None,
                  on_device_trail_ids: list[int] | None = None,

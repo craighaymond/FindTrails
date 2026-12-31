@@ -25061,6 +25061,7 @@ async function loadDeviceNavigator() {
       stats: data.stats || null, groups: data.groups || [],
       targetDir: data.target_dir || "",
       guidance: data.guidance || null, loaded: true };
+    if (data.groups) window._deviceGroups = data.groups;
     devnavState.libSel = new Set([...devnavState.libSel].filter((id) =>
       devnavState.library.some((t) => t.id === id)));
     devnavState.devSel = new Set([...devnavState.devSel].filter((fp) =>
@@ -25210,9 +25211,17 @@ window.addTrailsToDeviceGroupPrompt = async function (ids) {
   } catch (err) { toast(err.message, "err"); }
 };
 function _deviceGroupRowHtml(g, compact) {
+  /* On-device badge only from fetched device state: full match
+     shows "✓ On device", partial shows n/m on device. */
+  const badge = g.on_device_total == null ? ""
+    : g.on_device
+      ? ` <span class="device-course-badge ok">✓ On device</span>`
+      : g.on_device_count > 0
+        ? ` <span class="device-course-badge warn">${g.on_device_count}/${g.on_device_total} on device</span>`
+        : "";
   return `
     <div class="devnav-group-row" data-group-id="${g.id}">
-      <span class="devnav-group-name">${escapeHtml(g.name)}</span>
+      <span class="devnav-group-name">${escapeHtml(g.name)}${badge}</span>
       <span class="muted small">${g.trail_count} trail(s)${g.missing_count ? ` · ⚠ ${g.missing_count} missing from library` : ""}${g.start_date ? ` · ${escapeHtml(g.start_date)}${g.end_date ? " → " + escapeHtml(g.end_date) : ""}` : ""}${g.last_offloaded_at ? ` · offloaded ${new Date(g.last_offloaded_at).toLocaleDateString()}` : ""}</span>
       ${compact ? "" : `<span class="muted small">${g.trails.map((t) => escapeHtml(t.name) + (t.missing ? " (missing)" : "")).join(", ")}</span>`}
       <button class="btn btn-sm" type="button" data-group-action="load">Load to device →</button>

@@ -322,6 +322,11 @@ def navigator_state(
         groups, group_map = [], {}
     on_device_ids = {c["library_trail_id"] for c in courses
                      if c.get("in_library") and c.get("library_trail_id")}
+    try:
+        from app.device_groups import annotate_on_device
+        groups = annotate_on_device(groups, on_device_ids)
+    except Exception:
+        pass
     library = []
     for trail in library_trails:
         fp = trail.get("file_path") or ""
