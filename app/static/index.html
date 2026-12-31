@@ -916,14 +916,41 @@
             <div class="devnav-list" id="devnav-library-list"></div>
             <div class="devnav-pane-foot">
               <span class="muted small" id="devnav-library-count"></span>
+              <button class="btn btn-sm" id="devnav-lib-select-all" type="button" title="Select all trails matching the current filters">Select all</button>
+              <button class="btn btn-sm" id="devnav-lib-deselect-all" type="button" title="Deselect trails matching the current filters">Deselect all</button>
               <button class="btn btn-sm" id="devnav-send" type="button" disabled>Send to device →</button>
             </div>
           </div>
-          <div class="devnav-pane" id="devnav-device-pane">
+          <div class="devnav-pane devnav-device-pane" id="devnav-device-pane">
             <div class="devnav-stats" id="devnav-stats"></div>
+            <div class="devnav-filters">
+              <div class="devnav-pane-head" style="padding:0;border:0">
+                <h3>On device</h3>
+                <input type="search" id="devnav-device-search" placeholder="Search device…" aria-label="Search device contents" />
+              </div>
+              <div class="chip-bar" id="devnav-device-chips" role="group" aria-label="Show or hide device content types">
+                <button type="button" class="filter-chip active" aria-pressed="true" data-dev-show="courses">Courses</button>
+                <button type="button" class="filter-chip active" aria-pressed="true" data-dev-show="activities">Activities</button>
+                <button type="button" class="filter-chip" aria-pressed="false" data-dev-library="in" title="Show only items already in FindTrails">In FindTrails</button>
+                <button type="button" class="filter-chip" aria-pressed="false" data-dev-library="not" title="Show only items not in FindTrails">Not in FindTrails</button>
+              </div>
+              <div class="devnav-sort-row">
+                <span class="import-subwindow-title">SORT</span>
+                <select id="devnav-device-sort" class="lib-sort-select" aria-label="Sort device contents">
+                  <option value="name_asc">Sort: Name (A → Z)</option>
+                  <option value="date_desc">Sort: Date (Newest)</option>
+                  <option value="date_asc">Sort: Date (Oldest)</option>
+                  <option value="dist_desc">Sort: Distance (Longest)</option>
+                  <option value="dist_asc">Sort: Distance (Shortest)</option>
+                  <option value="size_desc">Sort: Size (Largest)</option>
+                </select>
+              </div>
+            </div>
             <div class="devnav-list" id="devnav-device-list"></div>
             <div class="devnav-pane-foot">
               <span class="muted small" id="devnav-device-count"></span>
+              <button class="btn btn-sm" id="devnav-dev-select-all" type="button" title="Select all device items matching the current filters">Select all</button>
+              <button class="btn btn-sm" id="devnav-dev-deselect-all" type="button" title="Deselect device items matching the current filters">Deselect all</button>
               <button class="btn btn-sm" id="devnav-import" type="button" disabled>← Copy to FindTrails</button>
               <button class="btn btn-sm" id="devnav-offload" type="button" disabled>Offload (copy + delete)</button>
               <button class="btn btn-sm btn-danger" id="devnav-delete" type="button" disabled>Delete from device</button>

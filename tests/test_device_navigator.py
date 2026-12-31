@@ -241,3 +241,26 @@ def test_navigator_left_pane_reuses_my_trails_filters_and_sort():
     assert "_sortLibraryTrails(filtered," in app_js
     assert 'document.getElementById("devnav-sort")' in app_js
     assert "showing ${lib.length} of" in app_js
+
+
+def test_navigator_right_pane_filters_sort_color_and_select_all():
+    root = Path(__file__).resolve().parent.parent
+    index = (root / "app/static/index.html").read_text()
+    app_js = (root / "app/static/app.js").read_text()
+    css = (root / "app/static/styles.css").read_text()
+    for needle in ('id="devnav-device-search"', 'id="devnav-device-chips"',
+                   'data-dev-show="courses"', 'data-dev-show="activities"',
+                   'data-dev-library="in"', 'data-dev-library="not"',
+                   'id="devnav-device-sort"',
+                   'id="devnav-lib-select-all"', 'id="devnav-lib-deselect-all"',
+                   'id="devnav-dev-select-all"', 'id="devnav-dev-deselect-all"'):
+        assert needle in index, needle
+    for needle in ("devnavDeviceFilter", "_devnavFilteredDevice",
+                   "_devnavVisibleDevicePaths",
+                   "Select all / Deselect all respect current filters",
+                   "_devnavFilteredLibrary()) devnavState.libSel.add",
+                   "_devnavVisibleDevicePaths()) devnavState.devSel.add"):
+        assert needle in app_js, needle
+    # Right pane slightly different color than left.
+    assert "#devnav-device-pane" in css and "rgba(34,211,238" in css
+    assert "#devnav-library-pane" in css

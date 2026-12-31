@@ -261,5 +261,8 @@ def test_optimize_trail_ui_wiring():
                    "_otUndoChunk", "_otFinish", "_otSetHoldPreview",
                    "editorOtHoldPreview", "pointerdown", "pointerup",
                    "one undo step for the whole trail",
+                   "ed-ot-active-flow", "_setTrailFlowFeature",
+                   "__otAntsActive", "prefers-reduced-motion",
+                   "ed-ot-suggested-pts", "__otSuggestedMarkerCount",
                    "planTrailChunks"):
         assert needle in JS, needle

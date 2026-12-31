@@ -849,6 +849,8 @@ def test_p0_16_optimize_trail_chunk_stepper(editor):
     page.click("#btn-ed-optimize-trail")
     page.wait_for_timeout(500)
     assert "Chunk 1 of 7" in page.inner_text("#ed-ot-progress")
+    # Marching ants mark the active chunk segment.
+    assert page.evaluate("window.__otAntsActive") is True
     info = page.inner_text("#ed-ot-chunk-info")
     assert "straight" in info and "Saddle" in info, info
     chunk_fid = page.inner_text("#ed-ot-fidelity")
@@ -860,6 +862,9 @@ def test_p0_16_optimize_trail_chunk_stepper(editor):
     page.dispatch_event("#btn-ed-ot-show-suggested", "pointerdown")
     page.wait_for_timeout(400)
     assert page.evaluate("window.__otHoldPreview") is True
+    # Proposed point markers shown while held (chunk 1 suggested = 2).
+    assert page.evaluate("window.__otSuggestedMarkerCount") == 2
+    shot(editor, "16-optimize-trail-hold-suggested")
     assert "Showing suggested" in page.inner_text("#btn-ed-ot-show-suggested")
     stats_held = page.inner_text("#editor-live-stats")
     assert stats_held != stats_before, (stats_before, stats_held)
@@ -867,6 +872,7 @@ def test_p0_16_optimize_trail_chunk_stepper(editor):
     page.dispatch_event("#btn-ed-ot-show-suggested", "pointerup")
     page.wait_for_timeout(400)
     assert page.evaluate("window.__otHoldPreview") is False
+    assert page.evaluate("window.__otSuggestedMarkerCount") == 0
     assert page.inner_text("#editor-live-stats") == stats_before
     assert sequence(page) == before, "release did not restore exactly"
     # Chunk 1: geometry suggested (staged only).
@@ -924,6 +930,8 @@ def test_p0_16_optimize_trail_chunk_stepper(editor):
     # Skipped chunk (switchback segment head) survives exact as prefix.
     assert after[2][:10] == before[2][:10], "skipped chunk changed"
     # ONE undo restores the whole trail exactly.
+    # Ants cleared once the stepper finishes.
+    assert page.evaluate("window.__otAntsActive") is False
     page.click("#btn-ed-undo")
     page.wait_for_timeout(400)
     assert sequence(page) == before, "one undo did not restore exact trail"

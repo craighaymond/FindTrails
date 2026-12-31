@@ -12688,6 +12688,37 @@ function renderEditorGeometry(opts) {
     const _selPts = editorMap.getSource("ed-center-preview-pts");
     if (_selPts) _selPts.setData({ type: "FeatureCollection", features: [] });
   }
+  // Marching/crawling ants on the ACTIVE Optimize-trail chunk only, so
+  // the segment under review is unmistakable. Reuses the shared trail-
+  // flow overlay (Start->End direction, pauses when hidden/moving,
+  // static dash under prefers-reduced-motion). Cleared whenever the
+  // stepper is not active (finish/cancel/close re-render).
+  const _otChunk = editorOptimizeTrail ? _otCurrent() : null;
+  const _otSeg = _otChunk ? editorSegments[_otChunk.sIdx] : null;
+  const _otPts = _otSeg
+    ? (editorOtHoldPreview
+        ? _optimizePointsJs(_otSeg.slice(_otChunk.start, _otChunk.end + 1),
+            _otChunk.suggested).points
+        : _otSeg.slice(_otChunk.start, _otChunk.end + 1))
+    : null;
+  window.__otAntsActive = Boolean(_otPts && _otPts.length >= 2);
+  // Hold-to-preview also shows the PROPOSED point markers (not just
+  // the suggested line): one marker per suggested point while held,
+  // cleared on release. Original interior handles are already hidden
+  // during hold, so proposed vs original points never mix.
+  const _sugPts = (editorOtHoldPreview && _otPts) ? _otPts : [];
+  window.__otSuggestedMarkerCount = _sugPts.length;
+  const _sugSrc = editorMap.getSource("ed-ot-suggested-pts");
+  if (_sugSrc) _sugSrc.setData({ type: "FeatureCollection",
+    features: _sugPts.map((pt) => ({ type: "Feature",
+      geometry: { type: "Point", coordinates: [pt.lon, pt.lat] },
+      properties: {} })) });
+  _setTrailFlowFeature("editor-optimize-trail", editorMap,
+    "ed-ot-active-flow", "ed-ot-active-flow-layer",
+    window.__otAntsActive
+      ? { type: "LineString",
+          coordinates: _otPts.map((p) => [p.lon, p.lat]) }
+      : null);
   const draftFeats =
     editorDraftSeg.length >= 2
       ? [{ type: "Feature", geometry: { type: "LineString", coordinates: editorDraftSeg.map((p) => [p.lon, p.lat]) }, properties: {} }]
@@ -14478,6 +14509,24 @@ function ensureEditorMap() {
       source: "ed-center-preview",
       layout: { "line-join": "round", "line-cap": "round" },
       paint: { "line-color": "#38bdf8", "line-width": 5, "line-opacity": 1.0 },
+    });
+    // Crawling-ants overlay for the active Optimize-trail chunk.
+    _ensureTrailFlowLayer(editorMap, "ed-ot-active-flow",
+      "ed-ot-active-flow-layer", { width: 2.6 });
+    editorMap.addSource("ed-ot-suggested-pts", {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    });
+    editorMap.addLayer({
+      id: "ed-ot-suggested-pts-layer",
+      type: "circle",
+      source: "ed-ot-suggested-pts",
+      paint: {
+        "circle-radius": 8.5,
+        "circle-color": "#22c55e",
+        "circle-stroke-width": 2.5,
+        "circle-stroke-color": "#ffffff",
+      },
     });
     editorMap.addLayer({
       id: "ed-snap-preview-casing",
@@ -24861,6 +24910,36 @@ let devnavState = { library: [], courses: [], activities: [], stats: null,
 /* Left pane reuses the My Trails standard filters: tri-state trail-type
    chips, difficulty tiers, and the same sort options. */
 const devnavFilterState = _createChipFilterState();
+/* Right pane: show/hide courses vs activities, in/not-in FindTrails,
+   search, and sort. Select all / Deselect all on BOTH panes respect
+   the current filters (only visible rows are (de)selected). */
+const devnavDeviceFilter = { courses: true, activities: true, library: "" };
+function _devnavFilteredDevice(kind) {
+  if (!devnavDeviceFilter[kind]) return [];
+  const q = (document.getElementById("devnav-device-search")?.value || "")
+    .trim().toLowerCase();
+  const sort = document.getElementById("devnav-device-sort")?.value || "name_asc";
+  const rows = (devnavState[kind] || []).filter((c) => {
+    if (devnavDeviceFilter.library === "in" && !c.in_library) return false;
+    if (devnavDeviceFilter.library === "not" && c.in_library) return false;
+    if (q && !`${c.name || ""} ${c.filename || ""} ${c.folder || ""}`
+        .toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const by = {
+    name_asc: (a, b) => String(a.name).localeCompare(String(b.name)),
+    date_desc: (a, b) => String(b.date || "").localeCompare(String(a.date || "")),
+    date_asc: (a, b) => String(a.date || "").localeCompare(String(b.date || "")),
+    dist_desc: (a, b) => (b.distance_km || 0) - (a.distance_km || 0),
+    dist_asc: (a, b) => (a.distance_km || 0) - (b.distance_km || 0),
+    size_desc: (a, b) => (b.size_kb || 0) - (a.size_kb || 0),
+  }[sort] || (() => 0);
+  return rows.sort(by);
+}
+function _devnavVisibleDevicePaths() {
+  return [..._devnavFilteredDevice("courses"),
+          ..._devnavFilteredDevice("activities")].map((c) => c.file_path);
+}
 function _devnavFilteredLibrary() {
   const q = (document.getElementById("devnav-library-search")?.value || "")
     .trim().toLowerCase();
@@ -24981,18 +25060,26 @@ function renderDeviceNavigator() {
       <span class="devnav-row-meta">${[c.folder, c.date || null, c.distance_km != null ? `${Number(c.distance_km).toFixed(1)} km` : null, c.size_kb != null ? `${Math.round(c.size_kb)} KB` : null, c.filename].filter(Boolean).map(escapeHtml).join(" · ")}</span>
       <span class="device-course-badges">${c.in_library ? `<span class="device-course-badge ok">✓ In My Trails</span>` : c.name_in_library ? `<span class="device-course-badge">Name in My Trails</span>` : `<span class="device-course-badge warn">Not in FindTrails</span>`}${c.duplicate_on_device ? `<span class="device-course-badge warn">Duplicate on device</span>` : ""}</span></span>
     </label>`;
+  const devCourses = _devnavFilteredDevice("courses");
+  const devActs = _devnavFilteredDevice("activities");
   const devHtml = [];
-  devHtml.push(`<div class="devnav-section">Trails / courses (${devnavState.courses.length})</div>`);
-  devHtml.push(devnavState.courses.length
-    ? devnavState.courses.map(devRow).join("")
-    : `<div class="empty-state small">No courses on the device.</div>`);
-  devHtml.push(`<div class="devnav-section">Activities (${devnavState.activities.length})</div>`);
-  devHtml.push(devnavState.activities.length
-    ? devnavState.activities.map(devRow).join("")
-    : `<div class="empty-state small">No activities on the device.</div>`);
+  if (devnavDeviceFilter.courses) {
+    devHtml.push(`<div class="devnav-section">Trails / courses (${devCourses.length} of ${devnavState.courses.length})</div>`);
+    devHtml.push(devCourses.length ? devCourses.map(devRow).join("")
+      : `<div class="empty-state small">No courses match those filters.</div>`);
+  }
+  if (devnavDeviceFilter.activities) {
+    devHtml.push(`<div class="devnav-section">Activities (${devActs.length} of ${devnavState.activities.length})</div>`);
+    devHtml.push(devActs.length ? devActs.map(devRow).join("")
+      : `<div class="empty-state small">No activities match those filters.</div>`);
+  }
+  if (!devHtml.length) devHtml.push(
+    `<div class="empty-state small">Courses and activities are hidden — turn a chip back on.</div>`);
   document.getElementById("devnav-device-list").innerHTML = devHtml.join("");
   document.getElementById("devnav-device-count").textContent =
-    `${devnavState.devSel.size} selected on device`;
+    `${devnavState.devSel.size} selected · showing ` +
+    `${devCourses.length + devActs.length} of ` +
+    `${devnavState.courses.length + devnavState.activities.length} on device`;
   document.getElementById("devnav-send").disabled = devnavState.libSel.size === 0;
   for (const id of ["devnav-import", "devnav-offload", "devnav-delete"]) {
     document.getElementById(id).disabled = devnavState.devSel.size === 0;
@@ -25084,6 +25171,48 @@ _wireDifficultyChipBar("#devnav-diff-chips", devnavFilterState,
   renderDeviceNavigator);
 document.getElementById("devnav-sort")
   ?.addEventListener("change", renderDeviceNavigator);
+document.getElementById("devnav-device-search")
+  ?.addEventListener("input", renderDeviceNavigator);
+document.getElementById("devnav-device-sort")
+  ?.addEventListener("change", renderDeviceNavigator);
+document.querySelectorAll("#devnav-device-chips [data-dev-show]")
+  .forEach((chip) => chip.addEventListener("click", () => {
+    const kind = chip.dataset.devShow;
+    devnavDeviceFilter[kind] = !devnavDeviceFilter[kind];
+    chip.classList.toggle("active", devnavDeviceFilter[kind]);
+    chip.setAttribute("aria-pressed", String(devnavDeviceFilter[kind]));
+    renderDeviceNavigator();
+  }));
+document.querySelectorAll("#devnav-device-chips [data-dev-library]")
+  .forEach((chip) => chip.addEventListener("click", () => {
+    const val = chip.dataset.devLibrary;
+    devnavDeviceFilter.library =
+      devnavDeviceFilter.library === val ? "" : val;
+    document.querySelectorAll("#devnav-device-chips [data-dev-library]")
+      .forEach((c) => {
+        const on = c.dataset.devLibrary === devnavDeviceFilter.library;
+        c.classList.toggle("active", on);
+        c.setAttribute("aria-pressed", String(on));
+      });
+    renderDeviceNavigator();
+  }));
+/* Select all / Deselect all respect current filters on both panes. */
+document.getElementById("devnav-lib-select-all")?.addEventListener("click", () => {
+  for (const t of _devnavFilteredLibrary()) devnavState.libSel.add(t.id);
+  renderDeviceNavigator();
+});
+document.getElementById("devnav-lib-deselect-all")?.addEventListener("click", () => {
+  for (const t of _devnavFilteredLibrary()) devnavState.libSel.delete(t.id);
+  renderDeviceNavigator();
+});
+document.getElementById("devnav-dev-select-all")?.addEventListener("click", () => {
+  for (const fp of _devnavVisibleDevicePaths()) devnavState.devSel.add(fp);
+  renderDeviceNavigator();
+});
+document.getElementById("devnav-dev-deselect-all")?.addEventListener("click", () => {
+  for (const fp of _devnavVisibleDevicePaths()) devnavState.devSel.delete(fp);
+  renderDeviceNavigator();
+});
 document.addEventListener("change", (e) => {
   const cb = e.target;
   if (!cb.classList) return;
