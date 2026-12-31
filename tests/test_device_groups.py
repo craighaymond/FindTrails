@@ -67,6 +67,28 @@ def test_reoffload_exact_group_recognized_no_prompt(db):
     assert len(dg.list_groups()) == 1
 
 
+def test_group_created_before_offload_survives_interruption(db):
+    """Regression: a 100-course MTP offload was refreshed/interrupted
+    before the post-batch record ran, so 96 courses were deleted but
+    no group existed. The group is now created empty before the first
+    delete and each trail added as it offloads, so a partial/interrupted
+    offload still leaves a visible group with what was removed."""
+    a, b, c = db
+    group = dg.create_group("fenix 6 Pro Solar 2026-12-31", [])
+    assert group["trail_count"] == 0
+    assert [g["id"] for g in dg.list_groups()] == [group["id"]]
+    # Incremental adds as items succeed (batch never finishes).
+    dg.add_trails(group["id"], [a])
+    dg.add_trails(group["id"], [b])
+    partial = dg.list_groups()[0]
+    assert partial["trail_ids"] == [a, b]
+    # Final record replaces with the full offloaded set + timestamp.
+    done = dg.record_offload([a, b, c], group_id=group["id"])
+    assert done["trail_ids"] == [a, b, c]
+    assert done["last_offloaded_at"]
+    assert len(dg.list_groups()) == 1
+
+
 def test_missing_member_survives_trail_delete(db):
     a, b, _ = db
     group = dg.create_group("Pack", [a, b])
@@ -125,8 +147,21 @@ def test_groups_wiring():
                    "recognized, no new name needed",
                    "addTrailsToDeviceGroupPrompt",
                    "Load to device", "capacity_text",
-                   "Add this saved trail to a device group"):
+                   "Add this saved trail to a device group",
+                   # Group created before first delete + incremental adds,
+                   # so an interrupted offload cannot lose the group.
+                   "Create the group BEFORE deleting anything",
+                   "trail_ids: []",
+                   "/trails`, {",
+                   "_highlightDeviceGroup",
+                   "no group saved",
+                   "A device transfer is still running"):
         assert needle in app_js, needle
+    # Group creation must precede the per-item delete loop.
+    handler = app_js.index('getElementById("devnav-offload")?.addEventListener')
+    assert handler < app_js.index(
+        "Create the group BEFORE deleting anything") < app_js.index(
+        'api("/api/devices/navigator/delete"', handler)
     for needle in ('@app.get("/api/device-groups")',
                    '@app.post("/api/device-groups/match")',
                    '@app.post("/api/device-groups/record-offload")',

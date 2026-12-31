@@ -25000,7 +25000,22 @@ function _devnavItemName(pathOrId) {
   const lib = devnavState.library.find((t) => t.id === pathOrId);
   return lib?.name || String(pathOrId);
 }
+let _devnavTransferActive = false;
+window.addEventListener("beforeunload", (e) => {
+  if (!_devnavTransferActive) return;
+  e.preventDefault();
+  e.returnValue = "A device transfer is still running.";
+});
+function _highlightDeviceGroup(groupId) {
+  const row = document.querySelector(
+    `.devnav-group-row[data-group-id="${groupId}"]`);
+  if (!row) return;
+  row.scrollIntoView({ behavior: "smooth", block: "center" });
+  row.classList.add("devnav-group-highlight");
+  setTimeout(() => row.classList.remove("devnav-group-highlight"), 4000);
+}
 function _devnavProgress(label, done, total, currentName) {
+  _devnavTransferActive = true;
   const box = document.getElementById("devnav-progress");
   if (!box) return;
   const pct = total ? Math.round((done / total) * 100) : 0;
@@ -25012,6 +25027,7 @@ function _devnavProgress(label, done, total, currentName) {
     (currentName ? ` — ${currentName}` : "") + ` (${pct}%)`;
 }
 function _devnavProgressDone() {
+  _devnavTransferActive = false;
   document.getElementById("devnav-progress")?.classList.add("hidden");
 }
 async function loadDeviceNavigator() {
@@ -25167,6 +25183,9 @@ function _renderDeviceGroups() {
   const el = document.getElementById("devnav-groups-list");
   if (!el) return;
   const groups = devnavState.groups || [];
+  const title = document.getElementById("devnav-groups-title");
+  if (title) title.textContent =
+    `Device groups (trip packs)${groups.length ? ` — ${groups.length}` : ""}`;
   el.innerHTML = groups.length ? groups.map((g) => `
     <div class="devnav-group-row" data-group-id="${g.id}">
       <span class="devnav-group-name">${escapeHtml(g.name)}</span>
@@ -25444,12 +25463,30 @@ document.getElementById("devnav-offload")?.addEventListener("click", async () =>
         const stamp = formatLocalDate(new Date());
         const name = window.prompt(
           "Save these offloaded trails as a device group (trip pack)?\n" +
-          "Type a group name, or leave blank for no group:",
+          "Type a group name, or leave blank / Cancel for no group:",
           `${devnavState.stats?.device_name || "Device"} ${stamp}`);
         groupChoice = name?.trim() ? { name: name.trim() } : { no_group: true };
       }
     }
+    /* Create the group BEFORE deleting anything, and add each trail
+       as it offloads. Recording only after the whole batch meant a
+       long MTP offload (Windows asks per file) that was refreshed,
+       interrupted, or timed out deleted the courses but never saved
+       the group. If group creation fails, delete nothing. */
+    let groupId = groupChoice.group_id || null;
+    let groupName = recognized?.name || "";
+    let createdGroup = false;
+    if (!groupChoice.no_group && !groupId && groupChoice.name) {
+      const created = await api("/api/device-groups", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: groupChoice.name, trail_ids: [] }) });
+      groupId = created.group.id;
+      groupName = created.group.name;
+      createdGroup = true;
+      groupChoice = { group_id: groupId };
+    }
     const results = [];
+    let groupAddFailures = 0;
     for (const [i, fp] of paths.entries()) {
       _devnavProgress("Offloading", i, paths.length, _devnavItemName(fp));
       try {
@@ -25459,6 +25496,15 @@ document.getElementById("devnav-offload")?.addEventListener("click", async () =>
             copy_first_if_missing: true }),
         });
         results.push(...(one.results || []));
+        const done = (one.results || []).find(
+          (r) => r.deleted && r.library_trail_id);
+        if (groupId && done) {
+          try {
+            await api(`/api/device-groups/${groupId}/trails`, {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ trail_ids: [done.library_trail_id] }) });
+          } catch { groupAddFailures++; }
+        }
       } catch (err) {
         results.push({ file_path: fp, deleted: false, error: err.message });
       }
@@ -25469,22 +25515,39 @@ document.getElementById("devnav-offload")?.addEventListener("click", async () =>
     const offloadedIds = results
       .filter((r) => r.deleted && r.library_trail_id)
       .map((r) => r.library_trail_id);
-    let groupNote = "";
-    if (offloadedIds.length && !groupChoice.no_group) {
-      const rec = await api("/api/device-groups/record-offload", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ trail_ids: offloadedIds, ...groupChoice }) });
-      if (rec.group) groupNote = recognized
-        ? ` · group “${rec.group.name}” updated (recognized, no new name needed)`
-        : ` · saved as group “${rec.group.name}”`;
+    let groupNote = groupChoice.no_group ? " · no group saved" : "";
+    if (groupId && offloadedIds.length) {
+      try {
+        const rec = await api("/api/device-groups/record-offload", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ trail_ids: offloadedIds, group_id: groupId }) });
+        if (rec.group) groupName = rec.group.name;
+      } catch {
+        /* Group already exists with incrementally-added members;
+           a failed final record must not lose it or hide success. */
+        groupAddFailures++;
+      }
+      groupNote = recognized
+        ? ` · group “${groupName}” updated (recognized, no new name needed)`
+        : ` · saved as group “${groupName}” below`;
+      if (groupAddFailures) {
+        groupNote += ` (⚠ ${groupAddFailures} group update(s) failed — check the group below)`;
+      }
       await refreshDeviceGroupMemberships();
+    } else if (groupId && createdGroup && !offloadedIds.length) {
+      /* Nothing actually offloaded: do not leave an empty group. */
+      try { await api(`/api/device-groups/${groupId}`, { method: "DELETE" }); }
+      catch {}
+      groupId = null;
+      groupNote = " · no group saved (nothing offloaded)";
     }
     toast(kept.length ? `Offloaded ${out.deleted}; ${kept.length} kept on device${groupNote}`
                       : `✓ Offloaded ${out.deleted} item(s)${groupNote}`,
-          kept.length ? "warn" : "ok");
+          kept.length || groupAddFailures ? "warn" : "ok");
     devnavState.devSel.clear();
     refreshLibraryProgressive?.();
     await loadDeviceNavigator();
+    if (groupId) _highlightDeviceGroup(groupId);
   } catch (err) { _devnavProgressDone(); toast(err.message, "err"); }
 });
 /* Drag between panes = copy in that direction (never delete). */

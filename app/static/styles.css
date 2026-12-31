@@ -4155,3 +4155,4 @@ body.drone-elev-open .drone-hud {
 .devnav-group-row:first-child{border-top:0}
 .devnav-group-name{font-weight:700}
 .group-chip{display:inline-block;padding:0 7px;border-radius:999px;border:1px solid rgba(34,211,238,.55);color:#67e8f9;font-size:11px;margin-left:4px}
+.devnav-group-highlight{background:rgba(74,222,128,.18);outline:2px solid rgba(74,222,128,.7);border-radius:8px}
