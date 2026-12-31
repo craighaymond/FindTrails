@@ -196,7 +196,11 @@ def test_mtp_delete_is_validated_and_env_passed(monkeypatch):
         "mtp::fenix 6 Pro|Internal Storage|GARMIN|Courses|Alpha.gpx")
     assert calls["env"]["FT_MTP_FILE"] == "Alpha.gpx"
     assert "Alpha.gpx" not in calls["ps"]  # names via env, never script text
-    assert "InvokeVerb('delete')" in calls["ps"]
+    # WPD delete, not Shell: Explorer InvokeVerb('delete') prompts
+    # for confirmation on every file (100 courses = 100 popups).
+    assert "InvokeVerb" not in calls["ps"]
+    assert "IPortableDeviceContent" in calls["ps"]
+    assert "WpdDelete" in calls["ps"]
     # Undetected device / wrong folder fail closed before any script runs.
     calls.clear()
     with pytest.raises(PermissionError):

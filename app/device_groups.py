@@ -219,6 +219,78 @@ def remove_trail(group_id: int, trail_id: int) -> dict | None:
         return _group_dict(conn, row) if row else None
 
 
+def set_members(group_id: int, trail_ids: list[int]) -> dict | None:
+    """Edit a group: replace membership with exactly these trails.
+
+    Missing-member rows (trail deleted from library) are dropped only
+    because the user explicitly saved a new member list.
+    """
+    with get_db() as conn:
+        ensure_tables(conn)
+        row = conn.execute(
+            "SELECT * FROM device_groups WHERE id = ?",
+            (group_id,)).fetchone()
+        if not row:
+            return None
+        _add_members(conn, group_id, trail_ids, replace=True)
+        return _group_dict(conn, row)
+
+
+def merge_groups(target_id: int, source_ids: list[int],
+                 name: str = "", delete_sources: bool = True,
+                 ) -> dict | None:
+    """Merge source groups into target, deduped by identity.
+
+    Missing members survive the merge (identity rows copied as-is).
+    Source groups are deleted by default; library/device copies are
+    never touched.
+    """
+    sources = [s for s in dict.fromkeys(source_ids) if s != target_id]
+    if not sources:
+        raise ValueError("Pick at least one other group to merge")
+    with get_db() as conn:
+        ensure_tables(conn)
+        row = conn.execute(
+            "SELECT * FROM device_groups WHERE id = ?",
+            (target_id,)).fetchone()
+        if not row:
+            return None
+        for sid in sources:
+            if conn.execute("SELECT 1 FROM device_groups WHERE id = ?",
+                            (sid,)).fetchone() is None:
+                raise ValueError(f"Device group {sid} not found")
+        pos = conn.execute(
+            "SELECT COALESCE(MAX(position), -1) + 1 AS p "
+            "FROM device_group_trails WHERE group_id = ?",
+            (target_id,)).fetchone()["p"]
+        for sid in sources:
+            for m in conn.execute(
+                    "SELECT * FROM device_group_trails WHERE group_id = ? "
+                    "ORDER BY position", (sid,)).fetchall():
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO device_group_trails "
+                    "(group_id, identity_key, trail_id, name_snapshot, "
+                    "sha256, position) VALUES (?, ?, ?, ?, ?, ?)",
+                    (target_id, m["identity_key"], m["trail_id"],
+                     m["name_snapshot"], m["sha256"], pos))
+                if cur.rowcount:
+                    pos += 1
+            if delete_sources:
+                conn.execute(
+                    "DELETE FROM device_groups WHERE id = ?", (sid,))
+        if (name or "").strip():
+            conn.execute(
+                "UPDATE device_groups SET name = ? WHERE id = ?",
+                (name.strip(), target_id))
+        conn.execute(
+            "UPDATE device_groups SET updated_at = ? WHERE id = ?",
+            (_now(), target_id))
+        row = conn.execute(
+            "SELECT * FROM device_groups WHERE id = ?",
+            (target_id,)).fetchone()
+        return _group_dict(conn, row)
+
+
 def memberships() -> dict[str, list[dict[str, Any]]]:
     """trail_id -> [{id, name}] for My Trails chips/filter."""
     out: dict[str, list[dict[str, Any]]] = {}

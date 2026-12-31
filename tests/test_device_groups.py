@@ -167,3 +167,56 @@ def test_groups_wiring():
                    '@app.post("/api/device-groups/record-offload")',
                    "load-preview", "from-trip", "to-trip"):
         assert needle in main, needle
+
+
+def test_edit_group_replaces_members(db):
+    a, b, c = db
+    group = dg.create_group("Ski weekend", [a, b])
+    edited = dg.set_members(group["id"], [b, c])
+    assert edited["trail_ids"] == [b, c]
+    assert dg.set_members(group["id"], [])["trail_count"] == 0
+    assert dg.set_members(99999, [a]) is None
+    # Editing never deletes library trails.
+    assert database.get_trail_by_id(a, include_geojson=False) is not None
+
+
+def test_merge_groups_dedupes_and_deletes_sources(db):
+    a, b, c = db
+    target = dg.create_group("Moab", [a, b])
+    source = dg.create_group("Moab extra", [b, c])  # b duplicates
+    merged = dg.merge_groups(target["id"], [source["id"]],
+                             name="Moab all")
+    assert merged["name"] == "Moab all"
+    assert merged["trail_ids"] == [a, b, c]
+    assert dg.get_group(source["id"]) is None
+    # Keep-sources variant + error cases.
+    other = dg.create_group("Other", [c])
+    kept = dg.merge_groups(target["id"], [other["id"]],
+                           delete_sources=False)
+    assert kept["trail_ids"] == [a, b, c]
+    assert dg.get_group(other["id"]) is not None
+    with pytest.raises(ValueError):
+        dg.merge_groups(target["id"], [target["id"]])
+    with pytest.raises(ValueError):
+        dg.merge_groups(target["id"], [99999])
+    assert dg.merge_groups(99999, [other["id"]]) is None
+
+
+def test_group_edit_merge_and_my_trails_section_wiring():
+    root = Path(__file__).resolve().parent.parent
+    index = (root / "app/static/index.html").read_text()
+    app_js = (root / "app/static/app.js").read_text()
+    main = (root / "app/main.py").read_text()
+    assert 'id="lib-groups-list"' in index
+    assert 'id="lib-groups-title"' in index
+    for needle in ('data-group-action="edit"',
+                   'data-group-action="merge"',
+                   "_editDeviceGroup", "_mergeDeviceGroup",
+                   "/api/device-groups/merge",
+                   'method: "PUT"',
+                   "group-edit-overlay", "group-edit-map",
+                   "group-edit-highlight", "highlightTrail",
+                   "Click a trail on the left to highlight its route"):
+        assert needle in app_js, needle
+    assert '@app.put("/api/device-groups/{group_id}/trails")' in main
+    assert '@app.post("/api/device-groups/merge")' in main

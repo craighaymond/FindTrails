@@ -270,7 +270,6 @@ if ($existing) {
   # silently overwrite the device copy itself.
   $items = $dest.GetFolder.Items()
   $bak3 = $items | Where-Object { $_.Name -ieq ($fname0 + '.bak3') } | Select-Object -First 1
-  if ($bak3) { $bak3.InvokeVerb('delete') }
   $bak2 = $items | Where-Object { $_.Name -ieq ($fname0 + '.bak2') } | Select-Object -First 1
   if ($bak2) { $bak2.Name = $fname0 + '.bak3' }
   $bak1 = $items | Where-Object { $_.Name -ieq ($fname0 + '.bak') } | Select-Object -First 1
@@ -286,6 +285,14 @@ for ($i = 0; $i -lt 30; $i++) {
 }
 Write-Output 'OK'
 """
+    # Rotate .bak3 away via WPD (no Explorer confirmation popup);
+    # a missing .bak3 is fine, other failures surface.
+    try:
+        _wpd_delete_mtp(dev_name, storage_name, garmin_name, sub_name,
+                        gpx_path.name + ".bak3")
+    except RuntimeError as exc:
+        if "not found" not in str(exc).lower():
+            raise
     _run_mtp_ps(
         ps,
         env_vars={
@@ -531,6 +538,28 @@ Write-Output 'OK'
         return out_fp.read_bytes(), filename
 
 
+def _wpd_delete_mtp(dev_name: str, storage_name: str, garmin_name: str,
+                    folder_name: str, filename: str) -> None:
+    """Delete via WPD COM API — no Explorer per-file confirmation.
+
+    Fail-closed: any WPD error propagates; there is no silent Shell
+    fallback (that would reintroduce a popup per file).
+    """
+    from app.wpd_delete import wpd_delete_script
+
+    _run_mtp_ps(
+        wpd_delete_script(),
+        env_vars={
+            "FT_MTP_DEV": dev_name,
+            "FT_MTP_STORAGE": storage_name,
+            "FT_MTP_GARMIN": garmin_name,
+            "FT_MTP_SUB": folder_name,
+            "FT_MTP_FILE": filename,
+        },
+        timeout=60.0,
+    )
+
+
 def delete_device_file(
     file_path_str: str, devices: list[dict[str, Any]] | None = None
 ) -> None:
@@ -539,8 +568,9 @@ def delete_device_file(
     Filesystem: the same validated-root check as import, and only
     .gpx/.fit/.tcx under a detected/confirmed root. MTP: the same
     validated reference + currently-detected check as import, then
-    a Shell.Application delete with every name passed via env (never
-    interpolated into the script). Callers (offload) must already
+    a WPD (IPortableDeviceContent::Delete) delete with every name
+    passed via env (never interpolated) — no Explorer confirmation
+    popup per file, and no silent Shell fallback on failure. Callers (offload) must already
     hold a verified computer copy — this only deletes.
     """
     if not file_path_str.startswith(_MTP_PREFIX):
@@ -549,37 +579,8 @@ def delete_device_file(
         return
     dev_name, storage_name, garmin_name, folder_name, filename = (
         _validate_mtp_file_ref(file_path_str, devices=devices))
-    ps = """
-$sh = New-Object -ComObject Shell.Application
-$pc = $sh.NameSpace(17)
-$dev = $pc.Items() | Where-Object { $_.Name -eq $env:FT_MTP_DEV } | Select-Object -First 1
-if (-not $dev) { throw "Garmin MTP device '$($env:FT_MTP_DEV)' not found." }
-$st = $dev.GetFolder.Items() | Where-Object { $_.Name -eq $env:FT_MTP_STORAGE } | Select-Object -First 1
-if (-not $st) { throw "Storage '$($env:FT_MTP_STORAGE)' not found on device." }
-$garmin = $st.GetFolder.Items() | Where-Object { $_.Name -ieq $env:FT_MTP_GARMIN -and $_.IsFolder } | Select-Object -First 1
-if (-not $garmin) { throw "GARMIN folder not found on device." }
-$sub = $garmin.GetFolder.Items() | Where-Object { $_.Name -ieq $env:FT_MTP_SUB -and $_.IsFolder } | Select-Object -First 1
-if (-not $sub) { throw "Target folder '$($env:FT_MTP_SUB)' not found on device." }
-$fileItem = $sub.GetFolder.Items() | Where-Object { $_.Name -eq $env:FT_MTP_FILE } | Select-Object -First 1
-if (-not $fileItem) { throw "File '$($env:FT_MTP_FILE)' not found on device." }
-$fileItem.InvokeVerb('delete')
-Start-Sleep -Milliseconds 800
-$still = $sub.GetFolder.Items() | Where-Object { $_.Name -eq $env:FT_MTP_FILE } | Select-Object -First 1
-if ($still) { throw "Device still lists '$($env:FT_MTP_FILE)' after delete." }
-Write-Output 'deleted'
-"""
-    _run_mtp_ps(
-        ps,
-        env_vars={
-            "FT_MTP_DEV": dev_name,
-            "FT_MTP_STORAGE": storage_name,
-            "FT_MTP_GARMIN": garmin_name,
-            "FT_MTP_SUB": folder_name,
-            "FT_MTP_FILE": filename,
-        },
-        timeout=30.0,
-    )
-
+    _wpd_delete_mtp(dev_name, storage_name, garmin_name, folder_name,
+                    filename)
 
 def _read_garmin_device_name(garmin_dir: Path) -> str:
     xml_path = garmin_dir / "GarminDevice.xml"

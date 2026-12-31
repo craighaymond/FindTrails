@@ -2366,6 +2366,17 @@ class DeviceGroupTrailsRequest(BaseModel):
     trail_ids: list[int] = Field(..., min_length=1, max_length=500)
 
 
+class DeviceGroupSetMembersRequest(BaseModel):
+    trail_ids: list[int] = Field(default_factory=list, max_length=500)
+
+
+class DeviceGroupMergeRequest(BaseModel):
+    target_id: int
+    source_ids: list[int] = Field(..., min_length=1, max_length=100)
+    name: str = ""
+    delete_sources: bool = True
+
+
 class DeviceGroupMatchRequest(BaseModel):
     trail_ids: list[int] = Field(default_factory=list, max_length=500)
 
@@ -2431,6 +2442,26 @@ def api_remove_device_group_trail(group_id: int,
                                   trail_id: int) -> dict[str, Any]:
     from app.device_groups import remove_trail
     return _group_or_404(remove_trail(group_id, trail_id))
+
+
+@app.put("/api/device-groups/{group_id}/trails")
+def api_set_device_group_trails(
+        group_id: int,
+        req: DeviceGroupSetMembersRequest) -> dict[str, Any]:
+    """Edit group membership: replace with exactly these trails."""
+    from app.device_groups import set_members
+    return _group_or_404(set_members(group_id, req.trail_ids))
+
+
+@app.post("/api/device-groups/merge")
+def api_merge_device_groups(req: DeviceGroupMergeRequest) -> dict[str, Any]:
+    from app.device_groups import merge_groups
+    try:
+        return _group_or_404(merge_groups(
+            req.target_id, req.source_ids, name=req.name,
+            delete_sources=req.delete_sources))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/device-groups/match")

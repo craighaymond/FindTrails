@@ -25171,6 +25171,7 @@ async function refreshDeviceGroupMemberships() {
   try {
     const data = await api("/api/device-groups");
     window._deviceGroupMemberships = data.memberships || {};
+    window._deviceGroups = data.groups || [];
     const sel = document.getElementById("filter-device-group");
     if (sel) {
       const cur = sel.value;
@@ -25179,6 +25180,7 @@ async function refreshDeviceGroupMemberships() {
           `<option value="${g.id}">${escapeHtml(g.name)} (${g.trail_count})</option>`).join("");
       sel.value = cur;
     }
+    if (typeof _renderDeviceGroups === "function") _renderDeviceGroups();
     return data.groups || [];
   } catch { return []; }
 }
@@ -25207,24 +25209,281 @@ window.addTrailsToDeviceGroupPrompt = async function (ids) {
     if (devnavState.loaded) await loadDeviceNavigator();
   } catch (err) { toast(err.message, "err"); }
 };
-function _renderDeviceGroups() {
-  const el = document.getElementById("devnav-groups-list");
-  if (!el) return;
-  const groups = devnavState.groups || [];
-  const title = document.getElementById("devnav-groups-title");
-  if (title) title.textContent =
-    `Device groups (trip packs)${groups.length ? ` — ${groups.length}` : ""}`;
-  el.innerHTML = groups.length ? groups.map((g) => `
+function _deviceGroupRowHtml(g, compact) {
+  return `
     <div class="devnav-group-row" data-group-id="${g.id}">
       <span class="devnav-group-name">${escapeHtml(g.name)}</span>
       <span class="muted small">${g.trail_count} trail(s)${g.missing_count ? ` · ⚠ ${g.missing_count} missing from library` : ""}${g.start_date ? ` · ${escapeHtml(g.start_date)}${g.end_date ? " → " + escapeHtml(g.end_date) : ""}` : ""}${g.last_offloaded_at ? ` · offloaded ${new Date(g.last_offloaded_at).toLocaleDateString()}` : ""}</span>
-      <span class="muted small">${g.trails.map((t) => escapeHtml(t.name) + (t.missing ? " (missing)" : "")).join(", ")}</span>
+      ${compact ? "" : `<span class="muted small">${g.trails.map((t) => escapeHtml(t.name) + (t.missing ? " (missing)" : "")).join(", ")}</span>`}
       <button class="btn btn-sm" type="button" data-group-action="load">Load to device →</button>
+      <button class="btn btn-sm" type="button" data-group-action="edit">Edit</button>
+      <button class="btn btn-sm" type="button" data-group-action="merge">Merge…</button>
       <button class="btn btn-sm" type="button" data-group-action="rename">Rename</button>
       <button class="btn btn-sm" type="button" data-group-action="to-trip">Make trip</button>
       <button class="btn btn-sm btn-danger" type="button" data-group-action="delete">Delete group</button>
-    </div>`).join("")
-    : `<div class="empty-state small">No device groups yet — offload trails from the device, or select trails on the left and “Add to group…”.</div>`;
+    </div>`;
+}
+function _renderDeviceGroups() {
+  const groups = devnavState.groups?.length
+    ? devnavState.groups : (window._deviceGroups || []);
+  const title = document.getElementById("devnav-groups-title");
+  if (title) title.textContent =
+    `Device groups (trip packs)${groups.length ? ` — ${groups.length}` : ""}`;
+  const libTitle = document.getElementById("lib-groups-title");
+  if (libTitle) libTitle.textContent =
+    `Device groups${groups.length ? ` — ${groups.length}` : ""}`;
+  const empty = `<div class="empty-state small">No device groups yet — offload trails from the device, or select trails and “Add to group…”.</div>`;
+  const el = document.getElementById("devnav-groups-list");
+  if (el) el.innerHTML = groups.length
+    ? groups.map((g) => _deviceGroupRowHtml(g, false)).join("") : empty;
+  const libEl = document.getElementById("lib-groups-list");
+  if (libEl) libEl.innerHTML = groups.length
+    ? groups.map((g) => _deviceGroupRowHtml(g, true)).join("") : empty;
+}
+async function _refreshAllDeviceGroups() {
+  const groups = await refreshDeviceGroupMemberships();
+  window._deviceGroups = groups;
+  if (devnavState.loaded) await loadDeviceNavigator();
+  else _renderDeviceGroups();
+  if (typeof renderLibraryList === "function") renderLibraryList();
+  return groups;
+}
+function _editDeviceGroup(group) {
+  document.getElementById("group-edit-overlay")?.remove();
+  const memberIds = new Set((group.trail_ids || []).map(Number));
+  let highlightedId = null;
+  const geoCache = new Map(); // trailId -> geometry
+  for (const f of (_libraryGeoCache?.lines?.features || [])) {
+    if (f.properties?.id != null && f.geometry)
+      geoCache.set(Number(f.properties.id), f.geometry);
+  }
+  const overlay = document.createElement("div");
+  overlay.id = "group-edit-overlay";
+  overlay.className = "group-edit-overlay";
+  overlay.innerHTML = `
+    <div class="group-edit-dialog" role="dialog" aria-modal="true"
+         aria-label="Edit device group">
+      <h3>Edit group “${escapeHtml(group.name)}”</h3>
+      <p class="muted small">Left: check the trails in this group.
+        Click a trail to see its route on the map. Saving replaces
+        the member list; library trails and device copies are never
+        deleted.</p>
+      <div class="group-edit-panes">
+        <div class="group-edit-left">
+          <input type="search" id="group-edit-search"
+                 placeholder="Filter trails…" aria-label="Filter trails">
+          <div class="group-edit-list" id="group-edit-list"></div>
+        </div>
+        <div class="group-edit-map-wrap">
+          <div id="group-edit-map" aria-label="Group trails map"></div>
+          <div class="muted small" id="group-edit-map-label">
+            Click a trail on the left to highlight its route.</div>
+        </div>
+      </div>
+      <div class="group-edit-foot">
+        <span class="muted small" id="group-edit-count"></span>
+        <button class="btn btn-sm" type="button" id="group-edit-cancel">Cancel</button>
+        <button class="btn btn-sm btn-primary" type="button" id="group-edit-save">Save group</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const listEl = overlay.querySelector("#group-edit-list");
+  const countEl = overlay.querySelector("#group-edit-count");
+  const labelEl = overlay.querySelector("#group-edit-map-label");
+  let editMap = null;
+  let editMapLoaded = false;
+  const close = () => { try { editMap?.remove(); } catch {} overlay.remove(); };
+  const trailById = (id) =>
+    (state.trails || []).find((t) => Number(t.id) === Number(id));
+  async function geometryFor(id) {
+    if (geoCache.has(Number(id))) return geoCache.get(Number(id));
+    try {
+      const trail = await api(`/api/trails/${id}`);
+      const geom = typeof trail.geojson === "string"
+        ? JSON.parse(trail.geojson) : trail.geojson;
+      const geometry = geom?.type === "Feature" ? geom.geometry : geom;
+      if (geometry) geoCache.set(Number(id), geometry);
+      return geometry || null;
+    } catch { return null; }
+  }
+  async function refreshMapLines(fitHighlighted = false) {
+    if (!editMap || !editMapLoaded) return;
+    const memberFeatures = [];
+    for (const id of memberIds) {
+      const geometry = await geometryFor(id);
+      if (geometry) memberFeatures.push({ type: "Feature", geometry,
+        properties: { id, name: trailById(id)?.name || "" } });
+    }
+    editMap.getSource("group-edit-lines")?.setData(
+      { type: "FeatureCollection", features: memberFeatures });
+    let highlight = { type: "FeatureCollection", features: [] };
+    if (highlightedId != null) {
+      const geometry = await geometryFor(highlightedId);
+      if (geometry) highlight = { type: "Feature", geometry,
+        properties: { id: highlightedId } };
+    }
+    editMap.getSource("group-edit-highlight")?.setData(highlight);
+    const focus = highlightedId != null
+      ? trailById(highlightedId) : null;
+    if (fitHighlighted && focus?.min_lon != null) {
+      editMap.fitBounds(
+        [[focus.min_lon, focus.min_lat], [focus.max_lon, focus.max_lat]],
+        { padding: 45, maxZoom: 15.5, duration: motionDuration(450) });
+    } else if (!fitHighlighted && memberFeatures.length) {
+      const members = [...memberIds].map(trailById)
+        .filter((t) => t?.min_lon != null);
+      if (members.length) editMap.fitBounds([
+        [Math.min(...members.map((t) => t.min_lon)),
+         Math.min(...members.map((t) => t.min_lat))],
+        [Math.max(...members.map((t) => t.max_lon)),
+         Math.max(...members.map((t) => t.max_lat))],
+      ], { padding: 45, maxZoom: 14, duration: 0 });
+    }
+  }
+  function highlightTrail(id) {
+    highlightedId = Number(id);
+    const t = trailById(id);
+    labelEl.textContent = t
+      ? `${t.name}${memberIds.has(Number(id)) ? " — in group" : " — not in group"}`
+      : "";
+    listEl.querySelectorAll(".group-edit-row").forEach((row) =>
+      row.classList.toggle("highlighted",
+        Number(row.dataset.trailId) === highlightedId));
+    refreshMapLines(true);
+  }
+  const renderList = () => {
+    const q = overlay.querySelector("#group-edit-search").value
+      .trim().toLowerCase();
+    const trails = (state.trails || []).filter((t) =>
+      !q || String(t.name || "").toLowerCase().includes(q));
+    listEl.innerHTML = trails.map((t) => `
+      <div class="group-edit-row ${Number(t.id) === highlightedId ? "highlighted" : ""}"
+           data-trail-id="${t.id}" tabindex="0" role="button"
+           aria-label="Show ${escapeHtml(t.name)} on map">
+        <input type="checkbox" data-trail-id="${t.id}"
+               aria-label="Include ${escapeHtml(t.name)} in group"
+               ${memberIds.has(Number(t.id)) ? "checked" : ""}>
+        <span>${escapeHtml(t.name)}</span>
+      </div>`).join("") ||
+      `<div class="empty-state small">No trails match.</div>`;
+    countEl.textContent = `${memberIds.size} trail(s) in group`;
+  };
+  listEl.addEventListener("click", (e) => {
+    const row = e.target.closest?.(".group-edit-row");
+    if (row) highlightTrail(row.dataset.trailId);
+  });
+  listEl.addEventListener("keydown", (e) => {
+    const row = e.target.closest?.(".group-edit-row");
+    if (row && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault(); highlightTrail(row.dataset.trailId);
+    }
+  });
+  listEl.addEventListener("change", (e) => {
+    const cb = e.target.closest?.("input[data-trail-id]");
+    if (!cb) return;
+    cb.checked ? memberIds.add(Number(cb.dataset.trailId))
+               : memberIds.delete(Number(cb.dataset.trailId));
+    countEl.textContent = `${memberIds.size} trail(s) in group`;
+    highlightTrail(cb.dataset.trailId);
+  });
+  overlay.querySelector("#group-edit-search")
+    .addEventListener("input", renderList);
+  overlay.querySelector("#group-edit-cancel")
+    .addEventListener("click", close);
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) close();
+  });
+  overlay.querySelector("#group-edit-save")
+    .addEventListener("click", async () => {
+      try {
+        const out = await api(`/api/device-groups/${group.id}/trails`, {
+          method: "PUT", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ trail_ids: [...memberIds] }) });
+        close();
+        toast(`✓ Group “${out.group.name}” now has ${out.group.trail_count} trail(s)`);
+        await _refreshAllDeviceGroups();
+      } catch (err) { toast(err.message, "err"); }
+    });
+  renderList();
+  if (MAPLIBRE_AVAILABLE) {
+    editMap = new maplibregl.Map({
+      container: "group-edit-map",
+      style: {
+        version: 8,
+        sources: { topo: { type: "raster",
+          tiles: ["/api/tiles/opentopo/{z}/{x}/{y}.png"],
+          tileSize: 256, maxzoom: 17,
+          attribution: "© OpenTopoMap • © OpenStreetMap" } },
+        layers: [
+          { id: "group-edit-bg", type: "background",
+            paint: { "background-color": "#0f1419" } },
+          { id: "group-edit-topo", type: "raster", source: "topo",
+            paint: { "raster-fade-duration": 0 } },
+        ],
+      },
+      center: [-111.48, 33.46], zoom: 9,
+    });
+    editMap.on("load", () => {
+      editMapLoaded = true;
+      editMap.addSource("group-edit-lines", { type: "geojson",
+        data: { type: "FeatureCollection", features: [] } });
+      editMap.addSource("group-edit-highlight", { type: "geojson",
+        data: { type: "FeatureCollection", features: [] } });
+      editMap.addLayer({ id: "group-edit-lines-casing", type: "line",
+        source: "group-edit-lines",
+        layout: { "line-join": "round", "line-cap": "round" },
+        paint: { "line-color": "#0b1116", "line-width": 6,
+                 "line-opacity": 0.8 } });
+      editMap.addLayer({ id: "group-edit-lines-main", type: "line",
+        source: "group-edit-lines",
+        layout: { "line-join": "round", "line-cap": "round" },
+        paint: { "line-color": "#ff6b2b", "line-width": 3.5 } });
+      editMap.addLayer({ id: "group-edit-highlight-casing", type: "line",
+        source: "group-edit-highlight",
+        layout: { "line-join": "round", "line-cap": "round" },
+        paint: { "line-color": "#0b1116", "line-width": 10,
+                 "line-opacity": 0.85 } });
+      editMap.addLayer({ id: "group-edit-highlight-main", type: "line",
+        source: "group-edit-highlight",
+        layout: { "line-join": "round", "line-cap": "round" },
+        paint: { "line-color": "#38bdf8", "line-width": 6 } });
+      const first = [...memberIds][0];
+      if (first != null) highlightTrail(first);
+      else refreshMapLines(false);
+    });
+  } else {
+    labelEl.textContent = "Map unavailable in this browser.";
+  }
+  overlay.querySelector("#group-edit-search").focus();
+}
+async function _mergeDeviceGroup(group) {
+  const groups = await refreshDeviceGroupMemberships();
+  const others = groups.filter((g) => g.id !== group.id);
+  if (!others.length) { toast("No other group to merge", "warn"); return; }
+  const list = others.map((g, i) =>
+    `${i + 1}. ${g.name} (${g.trail_count} trails)`).join("\n");
+  const answer = window.prompt(
+    `Merge which group into “${group.name}”?\n\n${list}\n\n` +
+    `Type a number (comma-separate for several):`, "");
+  if (answer === null || !answer.trim()) return;
+  const picked = [...new Set(answer.split(/[,\s]+/).map(Number)
+    .filter((n) => Number.isInteger(n) && others[n - 1]))]
+    .map((n) => others[n - 1]);
+  if (!picked.length) { toast("No valid group picked", "warn"); return; }
+  const deleteSources = window.confirm(
+    `Merge ${picked.map((g) => `“${g.name}”`).join(", ")} into ` +
+    `“${group.name}” (duplicates removed)?\n\n` +
+    `OK = also delete the merged-away group(s).\n` +
+    `Cancel = keep them as separate groups too.`);
+  const name = window.prompt("Name for the merged group:", group.name);
+  if (name === null) return;
+  const out = await api("/api/device-groups/merge", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target_id: group.id,
+      source_ids: picked.map((g) => g.id),
+      name: name.trim(), delete_sources: deleteSources }) });
+  toast(`✓ Merged into “${out.group.name}” (${out.group.trail_count} trails)`);
+  await _refreshAllDeviceGroups();
 }
 async function _loadDeviceGroup(groupId) {
   const custom = _devnavCustomDir();
@@ -25243,22 +25502,27 @@ async function _loadDeviceGroup(groupId) {
   if (!window.confirm(lines)) return;
   if (preview.to_send_ids.length) await _devnavSend(preview.to_send_ids);
   await api(`/api/device-groups/${groupId}/mark-loaded`, { method: "POST" });
-  await loadDeviceNavigator();
+  await _refreshAllDeviceGroups();
 }
-document.getElementById("devnav-groups-list")?.addEventListener("click", async (e) => {
+document.addEventListener("click", async (e) => {
   const btn = e.target.closest?.("[data-group-action]");
   if (!btn) return;
   const gid = Number(btn.closest("[data-group-id]")?.dataset.groupId);
-  const group = (devnavState.groups || []).find((g) => g.id === gid);
+  const groups = devnavState.groups?.length
+    ? devnavState.groups : (window._deviceGroups || []);
+  const group = groups.find((g) => g.id === gid);
+  if (!group) return;
   try {
     if (btn.dataset.groupAction === "load") await _loadDeviceGroup(gid);
+    else if (btn.dataset.groupAction === "edit") _editDeviceGroup(group);
+    else if (btn.dataset.groupAction === "merge") await _mergeDeviceGroup(group);
     else if (btn.dataset.groupAction === "rename") {
       const name = window.prompt("Group name:", group?.name || "");
       if (name?.trim()) {
         await api(`/api/device-groups/${gid}`, { method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name: name.trim() }) });
-        await loadDeviceNavigator(); await refreshDeviceGroupMemberships();
+        await _refreshAllDeviceGroups();
       }
     } else if (btn.dataset.groupAction === "to-trip") {
       const out = await api(`/api/device-groups/${gid}/to-trip`, { method: "POST" });
@@ -25266,7 +25530,7 @@ document.getElementById("devnav-groups-list")?.addEventListener("click", async (
     } else if (btn.dataset.groupAction === "delete") {
       if (!window.confirm(`Delete group “${group?.name}”?\n\nLibrary trails and device copies are not deleted.`)) return;
       await api(`/api/device-groups/${gid}`, { method: "DELETE" });
-      await loadDeviceNavigator(); await refreshDeviceGroupMemberships();
+      await _refreshAllDeviceGroups();
     }
   } catch (err) { toast(err.message, "err"); }
 });

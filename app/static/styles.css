@@ -4172,3 +4172,26 @@ body.drone-elev-open .drone-hud {
 .devnav-pane-foot{gap:6px;padding:8px 10px}
 .devnav-pane-foot .muted{flex-basis:100%;margin-right:0}
 .devnav-pane-foot .btn{padding:5px 7px;font-size:12px}
+
+/* Device groups in My Trails + Edit dialog */
+.lib-groups{margin-top:10px;border-top:1px solid var(--border);padding-top:8px}
+.lib-groups-head{display:flex;gap:8px;align-items:baseline;justify-content:space-between}
+#lib-groups-title{font-weight:700;font-size:12px;letter-spacing:.04em}
+.lib-groups .devnav-group-row{gap:6px;padding:6px 2px}
+.lib-groups .devnav-group-row .btn{padding:4px 7px;font-size:12px}
+.group-edit-overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:1200;display:flex;align-items:center;justify-content:center;padding:16px}
+.group-edit-dialog{background:var(--panel,#16202b);border:1px solid var(--border);border-radius:12px;max-width:520px;width:100%;max-height:85vh;display:flex;flex-direction:column;gap:10px;padding:16px}
+.group-edit-dialog h3{margin:0}
+.group-edit-list{overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px}
+.group-edit-row{display:flex;gap:8px;align-items:center;padding:5px 6px;cursor:pointer;border-radius:6px}
+.group-edit-row:hover{background:rgba(255,255,255,.05)}
+.group-edit-foot{display:flex;gap:8px;align-items:center;justify-content:flex-end}
+.group-edit-foot .muted{margin-right:auto}
+.group-edit-dialog{max-width:980px}
+.group-edit-panes{display:grid;grid-template-columns:minmax(240px,340px) 1fr;gap:12px;min-height:0}
+.group-edit-left{display:flex;flex-direction:column;gap:8px;min-height:0}
+.group-edit-left .group-edit-list{flex:1;max-height:52vh}
+.group-edit-map-wrap{display:flex;flex-direction:column;gap:6px;min-width:0}
+#group-edit-map{flex:1;min-height:380px;border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.group-edit-row.highlighted{background:rgba(56,189,248,.16);outline:1px solid rgba(56,189,248,.65)}
+@media(max-width:760px){.group-edit-panes{grid-template-columns:1fr}#group-edit-map{min-height:260px}.group-edit-left .group-edit-list{max-height:30vh}}
