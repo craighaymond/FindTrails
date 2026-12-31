@@ -3783,7 +3783,7 @@ function renderTrailList() {
   const el = document.getElementById("trail-list");
   const initialLoading = !state.libraryLoaded && !state.libraryLoadError;
   _setAriaBusy(el, initialLoading || (state.libraryLoading && !state.trails.length));
-  for (const [id, label] of [["btn-lib-group-filtered", "Add filtered to group"],
+  for (const [id, label] of [["btn-lib-group-filtered", "Group filtered"],
                              ["btn-lib-send-filtered", "Send filtered"]]) {
     const btn = document.getElementById(id);
     if (btn) {
@@ -25122,7 +25122,7 @@ function renderDeviceNavigator() {
         <input type="checkbox" class="devnav-lib-check" data-id="${t.id}" ${devnavState.libSel.has(t.id) ? "checked" : ""} aria-label="Select ${escapeHtml(t.name)} to send" />
         <span class="devnav-row-main"><span class="devnav-row-name">${escapeHtml(t.name)}</span>
         <span class="devnav-row-meta">${[t.distance_km != null ? `${Number(t.distance_km).toFixed(1)} km` : null, t.source || null, t.filename].filter(Boolean).map(escapeHtml).join(" · ")}</span>
-        ${t.on_device ? `<span class="device-course-badges"><span class="device-course-badge ok">✓ On device</span></span>` : ""}${(t.groups || []).map((g) => `<span class="group-chip">${escapeHtml(g.name)}</span>`).join("")}</span>
+        ${t.on_device ? `<span class="device-course-badge ok">✓ On device</span>` : ""}${(t.groups || []).map((g) => `<span class="group-chip">${escapeHtml(g.name)}</span>`).join("")}</span>
       </label>`).join("")
     : `<div class="empty-state small">${devnavState.library.length
         ? "No trails match those filters." : "No trails in My Trails."}</div>`;

@@ -99,7 +99,7 @@ def test_ski_chip_matches_stored_activities(editor):  # noqa: F811
     names = page.locator("#trail-list .trail-item-title-text").all_inner_texts()
     assert sorted(names) == ["Agassiz Face", "Sunrise Run 12"], names
     # Batch actions act on exactly that filtered set.
-    assert "Add filtered to group (2)" in page.locator(
+    assert "Group filtered (2)" in page.locator(
         "#btn-lib-group-filtered").inner_text()
     assert "Send filtered (2)" in page.locator(
         "#btn-lib-send-filtered").inner_text()

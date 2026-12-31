@@ -4156,3 +4156,19 @@ body.drone-elev-open .drone-hud {
 .devnav-group-name{font-weight:700}
 .group-chip{display:inline-block;padding:0 7px;border-radius:999px;border:1px solid rgba(34,211,238,.55);color:#67e8f9;font-size:11px;margin-left:4px}
 .devnav-group-highlight{background:rgba(74,222,128,.18);outline:2px solid rgba(74,222,128,.7);border-radius:8px}
+
+/* Recent-additions UI polish: keep controls one line, rows compact. */
+#lib-batch-actions .btn{white-space:nowrap;padding-inline:8px}
+.devnav-pane-head h3{white-space:nowrap;flex:none}
+.devnav-pane-head input{flex:1;min-width:0}
+.devnav-row .device-course-badge,.devnav-row .group-chip{vertical-align:1px;margin-left:5px;white-space:nowrap}
+.devnav-pane-foot .btn{white-space:nowrap}
+.devnav-group-row .btn{white-space:nowrap}
+.devnav-group-row .muted{flex:1 1 220px;min-width:0}
+.devnav-group-name{flex:none}
+@media(max-width:1100px){.devnav-group-row .muted{flex-basis:100%;order:2}.devnav-group-row .btn{order:3}}
+.devnav-group-row .muted:nth-of-type(2){flex:none}
+.devnav-group-row .muted:nth-of-type(3){flex:1 1 220px}
+.devnav-pane-foot{gap:6px;padding:8px 10px}
+.devnav-pane-foot .muted{flex-basis:100%;margin-right:0}
+.devnav-pane-foot .btn{padding:5px 7px;font-size:12px}
