@@ -251,7 +251,9 @@ def navigator_state(
     # without downloading, reported honestly as unknown).
     root: Path | None = None
     if root_dir and root_dir.strip():
-        root = Path(root_dir.strip()).expanduser()
+        from app.devices import confirm_device_root
+
+        root = confirm_device_root(root_dir)
     elif devices and not str(devices[0].get("drive") or "").startswith("mtp::"):
         drive = devices[0].get("drive")
         if drive:

@@ -317,7 +317,13 @@ def count_courses_at_target(
     never blocked by the capacity check itself failing.
     """
     try:
-        from app.devices import _MTP_PREFIX, _scan_windows_mtp_trails
+        from app.devices import (
+            _MTP_PREFIX,
+            _scan_windows_mtp_trails,
+            validate_device_target_dir,
+        )
+
+        target_dir = validate_device_target_dir(target_dir, devices=devices)
 
         if target_dir.startswith(_MTP_PREFIX):
             parts = target_dir[len(_MTP_PREFIX):].split("|")

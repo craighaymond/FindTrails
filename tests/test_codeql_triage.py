@@ -16,3 +16,14 @@ def test_coordinate_whitespace_collapsed_and_bounded():
 def test_snapshot_paths_reject_traversal():
     with pytest.raises(ValueError): _paths("../etc/passwd", "png")
     with pytest.raises(ValueError): _thumb_path("../../x")
+
+def test_count_courses_unvalidated_target_unknown(tmp_path):
+    from app.device_courses import count_courses_at_target
+    courses = tmp_path / "GARMIN" / "Courses"; courses.mkdir(parents=True)
+    (courses / "secret.gpx").write_text("<gpx/>")
+    assert count_courses_at_target(str(tmp_path / "GARMIN" / "NewFiles"), devices=[]) == (-1, set(), "")
+
+def test_navigator_rejects_drive_root():
+    from app.device_navigator import navigator_state
+    with pytest.raises(ValueError):
+        navigator_state(root_dir="/")
