@@ -1,0 +1,15 @@
+# Dependabot version updates. Vulnerability alerts and automated
+# security-fix pull requests are enabled in the repository settings;
+# this file adds scheduled weekly update pull requests.
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5

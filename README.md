@@ -4,6 +4,14 @@
 
 > *Human-conceived, AI-coded — built for the outdoor community.*
 
+> [!TIP]
+> **Checked in public, not taken on trust.** The source is scanned by
+> [GitHub CodeQL](https://github.com/craighaymond/FindTrails/security),
+> dependencies are watched by Dependabot, secret scanning with push
+> protection is on, and every [release](https://github.com/craighaymond/FindTrails/releases)
+> publishes SHA-256 digests you can verify — or look up on
+> [VirusTotal](SECURITY.md#checked-in-public). Details: [SECURITY.md](SECURITY.md).
+
 ![FindTrails — Fat Man's Pass (Topo & Elevation Profile)](docs/screenshot.png)
 
 ![FindTrails — Flatiron / Siphon Draw, Superstition Mountains (3D Satellite Terrain)](docs/screenshot-3d-satellite.png)
