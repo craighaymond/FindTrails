@@ -241,6 +241,7 @@ def navigator_state(
                     item.get("filename") or "").stem,
                 "folder": item.get("folder"),
                 "size_kb": item.get("size_kb"),
+                "size_bytes": item.get("size_bytes"),
                 "mtime": item.get("mtime") or 0,
                 "kind": "activity",
             })
@@ -273,6 +274,28 @@ def navigator_state(
             capacity = capacity_status(len(courses), limit)
     count = len(courses)
     versions = _device_versions(root)
+    storage = _storage(root)
+    # Activities share the device storage pool (no separate activity
+    # allocation on e.g. fenix 6 Pro). Report their total size always
+    # (per-file sizes are known even over MTP) and their percent of
+    # total device storage only when the total is actually known
+    # (mounted/custom folder) — never guessed over MTP.
+    def _act_bytes(a: dict[str, Any]) -> int | None:
+        if a.get("size_bytes"):
+            return int(a["size_bytes"])
+        if a.get("size_kb"):
+            return int(round(float(a["size_kb"]) * 1024))
+        return None
+
+    activity_sizes = [_act_bytes(a) for a in activities]
+    activity_bytes = (
+        sum(s for s in activity_sizes if s is not None)
+        if activities and all(s is not None for s in activity_sizes)
+        else (0 if not activities else None))
+    total_bytes = storage.get("total_bytes")
+    activity_percent = (
+        round(100.0 * activity_bytes / total_bytes, 3)
+        if activity_bytes is not None and total_bytes else None)
     stats = {
         "device_name": versions.get("model")
         or courses_out.get("device_name") or "Garmin Device",
@@ -283,7 +306,9 @@ def navigator_state(
         "trail_percent": (round(100.0 * count / limit, 1)
                           if limit else None),
         "activity_count": len(activities),
-        "storage": _storage(root),
+        "activity_bytes": activity_bytes,
+        "activity_storage_percent": activity_percent,
+        "storage": storage,
         "capacity": capacity,
         "limit_source": courses_out.get("limit_source") or "",
         "refreshed_at": datetime.now(timezone.utc).isoformat(),

@@ -238,6 +238,7 @@ if ($out.Count -eq 0) { Write-Output '[]' } else { Write-Output ($out | ConvertT
                 "name": p.stem,
                 "ext": p.suffix.lower().lstrip("."),
                 "size_kb": round(size_b / 1024.0, 1),
+                "size_bytes": int(size_b),
                 "mtime": mtime,
                 "file_path": f"{_MTP_PREFIX}{dev_name}|{storage_name}|GARMIN|{folder}|{fname}",
             }
@@ -1100,6 +1101,7 @@ def scan_device_trails(root_dir: str | None = None) -> dict[str, Any]:
                             "name": fp.stem,
                             "ext": fp.suffix.lower().lstrip("."),
                             "size_kb": round(st.st_size / 1024.0, 1),
+                            "size_bytes": st.st_size,
                             "mtime": st.st_mtime,
                             "file_path": key,
                         }

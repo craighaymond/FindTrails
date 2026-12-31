@@ -59,6 +59,12 @@ def test_navigator_state_stats_capacity_storage_versions(tmp_path):
     assert stats["trail_limit"] == 100  # fenix 6 Pro table limit
     assert stats["trail_percent"] == 2.0
     assert stats["activity_count"] == 1
+    # Activity storage: total size always, percent of device storage
+    # when the total is known (mounted/custom folder here).
+    run_size = (root / "GARMIN" / "Activity" / "run.gpx").stat().st_size
+    assert stats["activity_bytes"] == run_size
+    assert stats["activity_storage_percent"] == round(
+        100.0 * run_size / stats["storage"]["total_bytes"], 3)
     assert stats["versions"]["software"] == "27.00"
     assert stats["versions"]["model"] == "fenix 6 Pro"
     assert stats["storage"]["free_bytes"] > 0
@@ -68,6 +74,24 @@ def test_navigator_state_stats_capacity_storage_versions(tmp_path):
     assert [c["kind"] for c in out["courses"]] == ["course", "course"]
     assert out["activities"][0]["kind"] == "activity"
     assert out["library"][0]["on_device"] is True
+
+
+def test_activity_storage_percent_unknown_when_total_unknown(
+        tmp_path, monkeypatch):
+    """Over MTP the device total is unknown: show activity size, never
+    a guessed percent."""
+    root = make_device(tmp_path)
+    monkeypatch.setattr(dn, "_storage", lambda _root: {
+        "free_bytes": None, "total_bytes": None, "used_bytes": None})
+    out = dn.navigator_state(root_dir=str(root), library_trails=[])
+    stats = out["stats"]
+    assert stats["activity_bytes"] > 0
+    assert stats["activity_storage_percent"] is None
+    app_js = (Path(__file__).resolve().parent.parent
+              / "app/static/app.js").read_text()
+    assert "activity_storage_percent" in app_js
+    assert "% of device storage" in app_js
+    assert "no separate activity" in app_js
 
 
 def test_navigator_limit_override_percent(tmp_path):

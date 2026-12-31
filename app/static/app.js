@@ -25079,10 +25079,19 @@ function renderDeviceNavigator() {
   const bar = s.trail_limit
     ? `<div class="device-capacity-bar"><div class="device-capacity-fill ${escapeHtml(cap.state || "")}" style="width:${Math.min(100, s.trail_percent || 0)}%"></div></div>` : "";
   const storage = s.storage || {};
+  /* Activities share the device storage pool (no separate activity
+     allocation). Show their total size always; percent of device
+     storage only when the total is known (not over MTP). */
+  const actPct = s.activity_storage_percent;
+  const actPctText = actPct == null ? ""
+    : ` (${actPct > 0 && actPct < 0.1 ? "<0.1" : actPct.toFixed(1)}% of device storage)`;
+  const activityLine = `<strong>${s.activity_count ?? 0} activities</strong>` +
+    (s.activity_bytes != null
+      ? ` · ${_devnavFmtBytes(s.activity_bytes)}${actPctText}` : "");
   document.getElementById("devnav-stats").innerHTML = `
     <div class="devnav-device-name">⌚ ${escapeHtml(s.device_name || "Garmin Device")}${s.connected ? "" : " — not connected"}</div>
     ${versions ? `<div class="muted small">${escapeHtml(versions)}</div>` : ""}
-    <div>${trailLine} · <strong>${s.activity_count ?? 0} activities</strong></div>
+    <div>${trailLine} · <span title="Activities share the device storage pool — there is no separate activity allocation">${activityLine}</span></div>
     ${bar}
     <div class="muted small">Storage free ${_devnavFmtBytes(storage.free_bytes)} of ${_devnavFmtBytes(storage.total_bytes)} · refreshed ${s.refreshed_at ? new Date(s.refreshed_at).toLocaleTimeString() : ""}</div>`;
 
