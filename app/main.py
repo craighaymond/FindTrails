@@ -1436,6 +1436,8 @@ def _build_editable_payload(
     return {
         "trail_id": trail_id,
         "name": trail["name"],
+        "source": trail.get("source") or "",
+        "source_id": trail.get("source_id") or "",
         "original_filename": trail["filename"],
         "country": trail["country"],
         "state": trail["state"],

@@ -2565,7 +2565,8 @@ function showTrailPopup(featureProps, lngLat) {
           return `<button class="btn btn-sm" data-action="open-editor" data-id="${Number(props.id)}">Edit GPX</button>`;
         }
         const ptid = _plannedTripIdForTrail(props) || "";
-        return `<button class="btn btn-sm" data-action="open-trip-builder" data-trip-id="${ptid}" data-id="${Number(props.id)}" title="Open and edit this route in Route Builder">Edit in Route Builder</button>`;
+        return `<button class="btn btn-sm" data-action="open-trip-builder" data-trip-id="${ptid}" data-id="${Number(props.id)}" title="Open and edit this route in Route Builder">Edit Route</button>` +
+          `<button class="btn btn-sm" data-action="open-editor" data-id="${Number(props.id)}" title="Open the saved combined GPX directly in the GPX editor (no rebuild from the plan)">Edit GPX</button>`;
       })()}
       <a class="btn btn-sm" href="${drivingDirectionsUrl(dirLat, dirLon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
       ${globeButtonHtml(props.name, props.state, props.activities)}
@@ -3709,7 +3710,8 @@ function _renderLibraryTrailItemHtml(t, sortMode) {
       <button class="btn btn-sm ${btnCls}" type="button" data-action="open-send" data-id="${Number(t.id)}">Send</button>
       <button class="btn btn-sm" type="button" data-action="open-share" data-id="${Number(t.id)}" aria-haspopup="menu" aria-expanded="false" title="Share this trail">Share</button>
       ${_isLibraryTripTrail(t)
-        ? `<button class="btn btn-sm" type="button" title="Open and edit this route in Route Builder" data-action="open-trip-builder" data-trip-id="${plannedTripId || ""}" data-id="${Number(t.id)}">Edit</button>`
+        ? `<button class="btn btn-sm" type="button" title="Open and edit this route in Route Builder" data-action="open-trip-builder" data-trip-id="${plannedTripId || ""}" data-id="${Number(t.id)}">Edit Route</button>` +
+          `<button class="btn btn-sm" type="button" title="Open the saved combined GPX directly in the GPX editor (no rebuild from the plan)" data-action="open-editor" data-id="${Number(t.id)}">Edit GPX</button>`
         : `<button class="btn btn-sm ${isDevice ? "btn-purple" : ""}" type="button" title="Edit GPX copy (2D/3D Topo & Satellite)" data-action="open-editor" data-id="${Number(t.id)}">Edit</button>`}
       <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>
       ${globeButtonHtml(t.name, t.state, t.activities)}
@@ -11388,6 +11390,54 @@ function _mergeSegmentsJs(a, b) {
   return [...a, ...(jointDup ? b.slice(1) : b)];
 }
 
+
+function _mergeConnectedSegmentsJs(segments, opts) {
+  // Join contiguous/near-contiguous segments (in order) into singular
+  // routes. Seam duplicates (<1 m) are emitted once; genuinely
+  // disconnected segments stay separate and are reported as unjoined
+  // gaps — never silently bridged with a straight jump line. Runs on
+  // the editor's already-downsampled-per-segment geometry, so a long
+  // route is not reduced to one segment's point cap by joining.
+  const gapM = opts && opts.gapM != null ? Number(opts.gapM) : 25;
+  const segs = (segments || []).filter((s) => s && s.length);
+  const groups = []; // {segments:[idx], points:[...]}
+  const gaps = [];
+  segs.forEach((seg, i) => {
+    const prev = groups[groups.length - 1];
+    if (prev) {
+      const last = prev.points[prev.points.length - 1];
+      const gap = _haversineKmJs(last, seg[0]) * 1000;
+      if (gap <= gapM) {
+        const seamDup = gap < 1;
+        prev.points.push(...(seamDup ? seg.slice(1) : seg));
+        prev.segments.push(i);
+        return;
+      }
+      gaps.push({ afterSegment: i, gapM: Math.round(gap) });
+    }
+    groups.push({ segments: [i], points: [...seg] });
+  });
+  const stats = (list) => {
+    let km = 0;
+    for (const seg of list) {
+      for (let i = 1; i < seg.length; i++) km += _haversineKmJs(seg[i - 1], seg[i]);
+    }
+    return km;
+  };
+  const merged = groups.map((g) => g.points);
+  return {
+    segments: merged,
+    groups: groups.map((g) => g.segments),
+    gaps,
+    segmentsBefore: segs.length,
+    segmentsAfter: merged.length,
+    pointsBefore: segs.reduce((a, s) => a + s.length, 0),
+    pointsAfter: merged.reduce((a, s) => a + s.length, 0),
+    distanceBeforeKm: stats(segs),
+    distanceAfterKm: stats(merged),
+  };
+}
+
 function _closeLoopJs(seg) {
   // Append a copy of the start point (time cleared: it would run backwards).
   if (!seg || seg.length < 3) return null;
@@ -14022,6 +14072,7 @@ if (typeof window !== "undefined") {
     applyTrailDecisions: _applyOptimizeTrailDecisionsJs,
     summarizeTrail: _summarizeOptimizeTrailJs,
     optimizationFidelity: _optimizationFidelityJs,
+    mergeConnectedSegments: _mergeConnectedSegmentsJs,
     trailOptimizationFidelity: _trailOptimizationFidelityJs,
     findSnapCandidates: _findSnapCandidates,
   };
@@ -14647,6 +14698,9 @@ window.openGpxEditor = async (trailId) => {
 
     document.getElementById("editor-subtitle").textContent =
       `Source: ${data.original_filename} (${data.country} / ${data.state})${data.gpx_date ? ` • 📅 ${data.gpx_date}` : ""} — Save overwrites it (.bak kept), Save As makes a copy` +
+      (String(data.source || "").toLowerCase() === "planned_trip"
+        ? " • Built route: Save As keeps the Route Builder plan intact; Save overwrites the combined GPX and a later Route Builder Save (Update) can regenerate over these edits"
+        : "") +
       (data.downsample_notice ? ` • ⚠ ${data.downsample_notice}` : "") +
       ((data.dropped_data_warnings || []).length
         ? ` • ⚠ ${data.dropped_data_warnings.join("; ")}` : "");
@@ -15147,6 +15201,56 @@ function _finishEditorDraftSeg() {
 document.getElementById("btn-ed-seg-delete").addEventListener("click", _deleteSelectedSegment);
 document.getElementById("btn-ed-seg-reverse").addEventListener("click", _reverseSelectedSegment);
 document.getElementById("btn-ed-seg-merge-next").addEventListener("click", _mergeSelectedWithNext);
+function _mergeConnectedIntoOneRoute() {
+  if (editorSegments.length < 2) {
+    toast("Already a single segment — nothing to merge.", "warn");
+    return;
+  }
+  const trimActive =
+    Number(document.getElementById("ed-trim-start")?.value || 0) > 0 ||
+    Number(document.getElementById("ed-trim-end")?.value || 0) > 0 ||
+    (editorSegmentTrims || []).some((t) => t && (t.start > 0 || t.end > 0));
+  if (trimActive) {
+    toast("Merge connected: clear trims first so segment boundaries match the full route.", "warn");
+    return;
+  }
+  const res = _mergeConnectedSegmentsJs(editorSegments);
+  if (res.segmentsAfter >= res.segmentsBefore) {
+    toast("No connected segments to merge — every segment gap is over 25 m, " +
+      "so nothing was bridged.", "warn");
+    return;
+  }
+  const gapText = res.gaps.length
+    ? ` ${res.gaps.length} disconnected gap(s) stay separate ` +
+      `(${res.gaps.map((g) => `${g.gapM} m after segment ${g.afterSegment}`).join(", ")}).`
+    : " The result is one singular route.";
+  if (!confirm(
+    `Merge connected segments into one route?\n\n` +
+    `Segments ${res.segmentsBefore} → ${res.segmentsAfter} • ` +
+    `points ${res.pointsBefore} → ${res.pointsAfter} • ` +
+    `distance ${res.distanceBeforeKm.toFixed(2)} → ${res.distanceAfterKm.toFixed(2)} km.` +
+    gapText +
+    `\nWaypoints are preserved. One Undo restores the exact segment structure.` +
+    (String(editorOriginal?.source || "").toLowerCase() === "planned_trip"
+      ? "\n\nBuilt route: Save As is recommended so the Route Builder plan stays intact."
+      : ""))) return;
+  _editorPushUndo();
+  const oldOrigins = editorSegmentOrigins;
+  editorSegments = res.segments.map((seg) => seg.map((p) => ({ ...p })));
+  editorSegmentOrigins = res.groups.map((group) =>
+    group.every((i) => oldOrigins[i] === "added") ? "added" : "modified");
+  editorSegmentTrims = editorSegments.map(() => ({ start: 0, end: 0 }));
+  editorSelectedSegment = 0;
+  editorSelectedVertex = null;
+  editorPointSelection = null;
+  _afterSegmentStructureChange();
+  toast(`Merged into ${res.segmentsAfter} segment(s) ` +
+    `(${res.pointsBefore} → ${res.pointsAfter} pts). One Undo restores exactly.` +
+    (String(editorOriginal?.source || "").toLowerCase() === "planned_trip"
+      ? " Save As recommended for built routes." : ""), "ok");
+}
+document.getElementById("btn-ed-merge-connected")?.addEventListener(
+  "click", _mergeConnectedIntoOneRoute);
 document.getElementById("btn-ed-seg-close-loop").addEventListener("click", _closeSelectedLoop);
 document.getElementById("btn-ed-seg-up").addEventListener("click", () => _moveSelectedSegment(-1));
 document.getElementById("btn-ed-seg-down").addEventListener("click", () => _moveSelectedSegment(1));
@@ -15443,7 +15547,12 @@ async function _saveEditorTrail(mode) {
   }
   if (mode === "overwrite" &&
       !confirm(`Save changes over "${editorOriginal.name}" in My Trails? ` +
-        "The previous version is kept as a .bak file.")) return;
+        "The previous version is kept as a .bak file." +
+        (String(editorOriginal.source || "").toLowerCase() === "planned_trip"
+          ? " This is a built route: a later Route Builder Save (Update) " +
+            "regenerates the combined GPX from the plan and can overwrite " +
+            "these direct editor changes. Save As keeps both."
+          : ""))) return;
   _syncPlanMarkerWaypoints();
   const btn = document.getElementById(mode === "overwrite" ? "btn-ed-save" : "btn-ed-save-as");
   if (!_setBtnBusy(btn, true,

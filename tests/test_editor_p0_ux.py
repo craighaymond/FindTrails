@@ -127,7 +127,17 @@ def persona_fixtures() -> dict[str, bytes]:
         _lat += 0.00025
     ot_disc = [(33.5600 + i * 0.0004, -111.9400 + i * 0.0003,
                 900 + i * 8) for i in range(12)]
+    pr_a = _line(12, lat0=33.5210, lon0=-111.9720, dlat=0.0004, dlon=0.0002)
+    pr_b = _line(12, lat0=pr_a[-1][0], lon0=pr_a[-1][1],
+                 dlat=0.0004, dlon=-0.0001, ele0=460)
+    pr_c = _line(10, lat0=pr_b[-1][0], lon0=pr_b[-1][1],
+                 dlat=0.0002, dlon=0.0004, ele0=520)
+    pr_disc = _line(6, lat0=33.5600, lon0=-111.9400)
     return {
+        "plannedroute": _gpx(
+            "Built Saddle Route", [pr_a, pr_b, pr_c, pr_disc],
+            waypoints=[(pr_b[5][0], pr_b[5][1], 500, "Saddle", "Summit")],
+            times=True),
         "optimizetrail": _gpx(
             "Echo Canyon Optimize Trail",
             [ot_straight, ot_curve, ot_switch, ot_disc],
@@ -902,4 +912,54 @@ def test_p0_16_optimize_trail_chunk_stepper(editor):
     page.click("#btn-ed-undo")
     page.wait_for_timeout(400)
     assert sequence(page) == before, "one undo did not restore exact trail"
+    close_editor(editor)
+
+
+def test_p0_17_planned_route_edit_gpx_merge_connected(editor):
+    """Built route: My Trails offers Edit Route + Edit GPX; Edit GPX
+    opens the saved combined GPX directly (no rebuild), merge connected
+    joins contiguous segments into one route, disconnected stays
+    separate, one undo restores exact segment structure."""
+    import app.database as database
+
+    page = editor["page"]
+    trail_id = editor["ids"]["plannedroute"]
+    with database._connect() as conn:
+        conn.execute(
+            "UPDATE trails SET source='planned_trip', source_id='trip:999' "
+            "WHERE id=?", (trail_id,))
+        conn.commit()
+    page.evaluate("refreshLibrary()")
+    page.wait_for_timeout(1200)
+    row = page.locator(f'.trail-item[data-id="{trail_id}"]')
+    assert row.count() >= 1, "planned route row not in My Trails"
+    row_text = row.first.inner_text()
+    assert "Edit Route" in row_text and "Edit GPX" in row_text, row_text
+    before_dialogs = len(editor["dialogs"])
+    row.first.locator('[data-action="open-editor"]').click()
+    page.wait_for_function(
+        "document.getElementById('editor-live-stats').textContent"
+        ".includes('4 seg(s)')", timeout=20000)
+    page.wait_for_timeout(800)
+    subtitle = page.inner_text("#editor-subtitle")
+    assert "Built route" in subtitle and "Save As" in subtitle, subtitle
+    before = sequence(page)
+    assert len(before) == 4
+    page.click("#btn-ed-merge-connected")
+    page.wait_for_timeout(600)
+    # Confirm dialog previewed segments/points/gaps before applying.
+    new_dialogs = editor["dialogs"][before_dialogs:]
+    assert any("Merge connected segments" in d and "4 → 2" in d
+               for d in new_dialogs), new_dialogs
+    after = sequence(page)
+    assert len(after) == 2, after  # 3 contiguous joined, disconnected kept
+    assert after[0][0] == before[0][0] and after[0][-1] == before[2][-1]
+    assert after[1] == before[3], "disconnected segment bridged/changed"
+    # Seam duplicates emitted once.
+    for a, b in zip(after[0], after[0][1:]):
+        assert a != b
+    shot(editor, "17-planned-route-merge-connected")
+    page.click("#btn-ed-undo")
+    page.wait_for_timeout(400)
+    assert sequence(page) == before, "one undo did not restore exact structure"
     close_editor(editor)
