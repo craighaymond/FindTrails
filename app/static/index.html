@@ -1318,6 +1318,7 @@
         <div class="editor-tool-group">
           <button class="btn btn-sm btn-primary editor-mode-btn" data-mode="move" type="button" title="Select a segment/vertex and drag vertices; clicking the line only selects, never inserts">✋ Move Points</button>
           <button class="btn btn-sm editor-mode-btn" data-mode="insert" type="button" title="Click the trail line to insert a new point there">➕ Insert Point</button>
+          <button class="btn btn-sm editor-mode-btn" data-mode="box-select" type="button" title="Drag a box around points on one segment to select a group, then optimize (reduce) them while fitting the path">⬚ Box Select</button>
           <button class="btn btn-sm editor-mode-btn" data-mode="shift" type="button" title="Drag anywhere on the trail to shift the entire GPX">↔ Move Entire GPX</button>
           <button class="btn btn-sm editor-mode-btn" data-mode="add-seg" type="button" title="Click points on the map to draw a new trail segment">➕ Add Segment</button>
           <button class="btn btn-sm editor-mode-btn" data-mode="waypoint" type="button" title="Click map to drop a named GPX waypoint">📍 Add Waypoint</button>
@@ -1379,6 +1380,15 @@
           <span id="ed-center-preview-text"></span>
           <button class="btn btn-sm btn-primary" id="btn-ed-center-apply" type="button" disabled>✓ Apply Cut</button>
           <button class="btn btn-sm btn-ghost" id="btn-ed-center-cancel" type="button">✕ Cancel</button>
+        </span>
+        <button class="btn btn-sm" id="btn-ed-optimize-points" type="button" style="display:none;" title="Reduce the selected points while fitting the path shape">✦ Optimize points</button>
+        <span class="small" id="ed-optimize-panel" style="display:none;align-items:center;gap:6px;flex-wrap:wrap;padding:2px 8px;border-radius:6px;background:rgba(250,204,21,0.12);border:1px solid rgba(250,204,21,0.5);">
+          <label>Keep <input type="number" id="ed-optimize-target" min="2" value="2" style="width:64px;" aria-label="Target point count" /> pts</label>
+          <span class="muted" id="ed-optimize-suggested"></span>
+          <span id="ed-optimize-preview" aria-live="polite"></span>
+          <button class="btn btn-sm btn-primary" id="btn-ed-optimize-apply" type="button">✓ Apply</button>
+          <button class="btn btn-sm btn-ghost" id="btn-ed-optimize-cancel" type="button">✕ Cancel</button>
+          <button class="btn btn-sm btn-ghost" id="btn-ed-optimize-clear" type="button">Clear selection</button>
         </span>
         <span class="small muted editor-origin-legend" aria-label="Segment origin legend">
           <span class="editor-legend-item"><i class="editor-legend-line editor-legend-original" aria-hidden="true"></i>Original (solid line)</span>

@@ -663,3 +663,55 @@ def test_p0_13b_rotate_refuses_open_route(editor):
     map_click(page, mid[0], mid[1])
     assert sequence(page) == before, "rotate mutated an open route"
     close_editor(editor)
+
+
+def test_p0_14_box_select_optimize_points(editor):
+    """Box-select a straight run, glowing Optimize button, suggested
+    count collapses it to endpoints; outside selection exact, undo exact."""
+    page = open_editor(editor, "hiker")  # straight diagonal, 40 pts
+    before = flat(sequence(page))
+    page.click('.editor-mode-btn[data-mode="box-select"]')
+    page.wait_for_timeout(200)
+    # Drag a box around points 10..25 (projected, padded).
+    box = page.evaluate(
+        """(() => {
+          const r = editorMap.getCanvas().getBoundingClientRect();
+          const seg = getTrimmedEditorSegments()[0];
+          const a = editorMap.project([seg[10].lon, seg[10].lat]);
+          const b = editorMap.project([seg[25].lon, seg[25].lat]);
+          return { x0: r.x + Math.min(a.x, b.x) - 18, y0: r.y + Math.min(a.y, b.y) - 18,
+                   x1: r.x + Math.max(a.x, b.x) + 18, y1: r.y + Math.max(a.y, b.y) + 18 };
+        })()""")
+    page.mouse.move(box["x0"], box["y0"])
+    page.mouse.down()
+    page.mouse.move(box["x1"], box["y1"], steps=12)
+    page.mouse.up()
+    page.wait_for_timeout(400)
+    assert flat(sequence(page)) == before, "box select mutated geometry"
+    btn = page.locator("#btn-ed-optimize-points")
+    assert btn.is_visible(), "Optimize points button did not appear"
+    assert "ed-optimize-glow" in (btn.get_attribute("class") or "")
+    assert "selected" in btn.inner_text()
+    btn.click()
+    page.wait_for_timeout(300)
+    preview = page.inner_text("#ed-optimize-preview")
+    assert "max deviation" in preview and "endpoints preserved" in preview
+    suggested = page.inner_text("#ed-optimize-suggested")
+    assert "suggested 2" in suggested, suggested  # straight run
+    sel = page.evaluate("({...editorPointSelection})")
+    shot(editor, "14-optimize-points")
+    page.click("#btn-ed-optimize-apply")
+    page.wait_for_timeout(400)
+    after = flat(sequence(page))
+    assert len(after) < len(before)
+    assert is_subsequence(after, before)
+    # Outside the boxed range the sequence is byte-identical.
+    assert after[:sel["start"]] == before[:sel["start"]], "points before selection changed"
+    tail = len(before) - sel["end"] - 1
+    assert after[len(after) - tail:] == before[sel["end"] + 1:], "points after selection changed"
+    assert after[sel["start"]] == before[sel["start"]]  # range endpoints preserved
+    assert after[sel["start"] + 1] == before[sel["end"]]
+    page.click("#btn-ed-undo")
+    page.wait_for_timeout(300)
+    assert flat(sequence(page)) == before, "undo did not restore exact sequence"
+    close_editor(editor)

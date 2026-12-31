@@ -10893,7 +10893,7 @@ let editorSegments = [];
 let editorSegmentOrigins = [];
 let editorWaypoints = [];
 let editorDraftSeg = [];
-let editorMode = "move"; // move | insert | shift | add-seg | waypoint
+let editorMode = "move"; // move | insert | box-select | shift | add-seg | waypoint
 let editorVertexMarkers = [];
 let editorWptMarkers = [];
 let editorShiftDrag = null;
@@ -10913,6 +10913,8 @@ let editorSplitArmed = false; // next map click splits the selected segment ther
 let editorTrimClickTarget = null; // "start" | "end" | null: next click sets that global trim
 let editorCenterCut = null; // null | { active: true, pointA: loc|null, pointB: loc|null, preview: obj|null }
 let editorRotateArmed = false; // next map click rotates a closed loop to start there
+let editorPointSelection = null; // { sIdx, start, end } contiguous range, or null
+let editorOptimizeOpen = false; // optimize-points panel visible
 let editorSpaceHeld = false; // hold-space temporary pan in any mode
 let editorRightPan = null; // right-drag pan state {startX, startY, centerPx}
 let _editorSnapCache = null; // { zoom, index } projected-point grid; see _findEditorSnapPoint
@@ -10945,6 +10947,7 @@ function _editorStateSnapshot() {
     selected: editorSelectedVertex ? { ...editorSelectedVertex } : null,
     segTrims: typeof editorSegmentTrims !== "undefined" ? deep(editorSegmentTrims) : [],
     selectedSegment: typeof editorSelectedSegment !== "undefined" ? editorSelectedSegment : -1,
+    pointSelection: typeof editorPointSelection !== "undefined" && editorPointSelection ? { ...editorPointSelection } : null,
   };
 }
 
@@ -10979,6 +10982,8 @@ function _applyEditorStateSnapshot(snap) {
   if (typeof editorSegmentTrims !== "undefined") editorSegmentTrims = snap.segTrims ? deep(snap.segTrims)
     : editorSegments.map(() => ({ start: 0, end: 0 }));
   if (typeof editorSelectedSegment !== "undefined") editorSelectedSegment = typeof snap.selectedSegment === "number" ? snap.selectedSegment : -1;
+  if (typeof editorPointSelection !== "undefined") editorPointSelection = snap.pointSelection ? { ...snap.pointSelection } : null;
+  if (typeof editorOptimizeOpen !== "undefined") editorOptimizeOpen = false;
   const sEl = document.getElementById("ed-trim-start");
   const eEl = document.getElementById("ed-trim-end");
   if (sEl) sEl.value = snap.trimStart || 0;
@@ -11734,6 +11739,88 @@ function _rotateLoopStartJs(segments, origins, lat, lon, gapThresholdM = 60) {
     gainDeltaM: Math.round(after.gainM - before.gainM),
   };
 }
+
+function _optimizePointsJs(points, targetCount, suggestedToleranceM = 3) {
+  // Shape-preserving point reduction for a selected contiguous range.
+  // Douglas-Peucker importance ranking: recursively, the point farthest
+  // from its chord is the most important interior point; keeping the
+  // top (target-2) by that deviation gives a nested, error-bounded
+  // subset for ANY requested count (a straight run collapses to its
+  // endpoints; curves keep their apexes first). Kept points are the
+  // original objects, so ele/time/hr survive exactly; removed samples
+  // are dropped. Endpoints always preserved.
+  const pts = points || [];
+  const n = pts.length;
+  if (n <= 2) return { points: [...pts], indices: pts.map((_, i) => i),
+    suggested: n, maxDeviationM: 0, beforeKm: 0, afterKm: 0,
+    beforeGainM: 0, afterGainM: 0, beforeLossM: 0, afterLossM: 0 };
+  const lat0 = (pts[0].lat * Math.PI) / 180;
+  const kx = 111320 * Math.cos(lat0);
+  const ky = 111132;
+  const xy = pts.map((pt) => [pt.lon * kx, pt.lat * ky]);
+  const distToChord = (i, a, b) => {
+    const dx = xy[b][0] - xy[a][0];
+    const dy = xy[b][1] - xy[a][1];
+    const len2 = dx * dx + dy * dy;
+    if (len2 === 0) return Math.hypot(xy[i][0] - xy[a][0], xy[i][1] - xy[a][1]);
+    const t = Math.max(0, Math.min(1,
+      ((xy[i][0] - xy[a][0]) * dx + (xy[i][1] - xy[a][1]) * dy) / len2));
+    return Math.hypot(xy[i][0] - (xy[a][0] + t * dx), xy[i][1] - (xy[a][1] + t * dy));
+  };
+  const importance = new Array(n).fill(0);
+  const stack = [[0, n - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    let worst = -1;
+    let worstDist = 0;
+    for (let i = a + 1; i < b; i++) {
+      const d = distToChord(i, a, b);
+      if (d > worstDist) { worstDist = d; worst = i; }
+    }
+    if (worst > 0) {
+      importance[worst] = worstDist;
+      stack.push([a, worst], [worst, b]);
+    }
+  }
+  // Suggested optimal: fewest points whose every removed point lies
+  // within suggestedToleranceM of the kept polyline (DP tolerance set).
+  const suggested = Math.max(2, 2 + importance.filter((d) => d > suggestedToleranceM).length);
+  const target = Math.max(2, Math.min(n, Math.floor(Number(targetCount) || suggested)));
+  const interior = [];
+  for (let i = 1; i < n - 1; i++) interior.push(i);
+  interior.sort((a, b) => (importance[b] - importance[a]) || (a - b));
+  const keepSet = new Set([0, n - 1, ...interior.slice(0, target - 2)]);
+  const indices = [...keepSet].sort((a, b) => a - b);
+  // Exact max deviation of removed points from the kept polyline.
+  let maxDeviationM = 0;
+  for (let k = 0; k + 1 < indices.length; k++) {
+    for (let i = indices[k] + 1; i < indices[k + 1]; i++) {
+      const d = distToChord(i, indices[k], indices[k + 1]);
+      if (d > maxDeviationM) maxDeviationM = d;
+    }
+  }
+  const stats = (list) => {
+    let km = 0, gainM = 0, lossM = 0;
+    for (let i = 1; i < list.length; i++) {
+      km += _haversineKmJs(list[i - 1], list[i]);
+      if (list[i - 1].ele != null && list[i].ele != null) {
+        const d = Number(list[i].ele) - Number(list[i - 1].ele);
+        if (d > 0) gainM += d; else lossM += -d;
+      }
+    }
+    return { km, gainM, lossM };
+  };
+  const before = stats(pts);
+  const kept = indices.map((i) => pts[i]);
+  const after = stats(kept);
+  return {
+    points: kept, indices, suggested, suggestedToleranceM,
+    maxDeviationM,
+    beforeKm: before.km, afterKm: after.km,
+    beforeGainM: before.gainM, afterGainM: after.gainM,
+    beforeLossM: before.lossM, afterLossM: after.lossM,
+  };
+}
 /* editor-segment-pure:end */
 
 function _editorPushUndoGuard() {
@@ -11961,6 +12048,16 @@ function renderEditorGeometry(opts) {
   _validateEditorSelection();
   _updateEditorUndoButtons();
   if (editorSelectedSegment >= editorSegments.length) editorSelectedSegment = -1;
+  if (editorPointSelection) {
+    const _selSeg = editorSegments[editorPointSelection.sIdx];
+    if (!_selSeg || editorPointSelection.start < 0 ||
+        editorPointSelection.end >= _selSeg.length ||
+        editorPointSelection.end - editorPointSelection.start < 2) {
+      editorPointSelection = null;
+      editorOptimizeOpen = false;
+    }
+  }
+  _syncOptimizePointsUI();
   _updateTrimReadouts();
   _updateSegmentToolbar();
   if (!editorMap || !editorMapLoaded) return;
@@ -11973,6 +12070,19 @@ function renderEditorGeometry(opts) {
 
   editorMap.getSource("ed-lines").setData({ type: "FeatureCollection", features: lineFeats });
 
+  const _selSrc = editorMap.getSource("ed-center-preview");
+  if (_selSrc && !(editorCenterCut && editorCenterCut.preview)) {
+    const _sel = editorPointSelection;
+    const _selSeg = _sel ? editorSegments[_sel.sIdx] : null;
+    _selSrc.setData({ type: "FeatureCollection", features: _selSeg ? [{
+      type: "Feature",
+      geometry: { type: "LineString",
+        coordinates: _selSeg.slice(_sel.start, _sel.end + 1).map((p) => [p.lon, p.lat]) },
+      properties: {},
+    }] : [] });
+    const _selPts = editorMap.getSource("ed-center-preview-pts");
+    if (_selPts) _selPts.setData({ type: "FeatureCollection", features: [] });
+  }
   const draftFeats =
     editorDraftSeg.length >= 2
       ? [{ type: "Feature", geometry: { type: "LineString", coordinates: editorDraftSeg.map((p) => [p.lon, p.lat]) }, properties: {} }]
@@ -12016,7 +12126,7 @@ function renderEditorGeometry(opts) {
   if (!rebuildMarkers) return;
   // Render a draggable handle for EVERY point in move/insert modes.
   clearEditorMarkers();
-  if (editorMode === "move" || editorMode === "insert") {
+  if (editorMode === "move" || editorMode === "insert" || editorMode === "box-select") {
     // Marker budget: one DOM marker per vertex is the editor's worst
     // hot path (20k markers = ~28 s open in headless Chromium, drag
     // frames >700 ms). Above the budget render every Nth handle plus
@@ -12037,7 +12147,11 @@ function renderEditorGeometry(opts) {
         const el = document.createElement("div");
         const isSelected = Boolean(editorSelectedVertex) &&
           editorSelectedVertex.sIdx === sIdx && editorSelectedVertex.pIdx === pIdx;
-        el.className = isSelected ? "ed-vertex-marker selected" : "ed-vertex-marker";
+        const inRange = Boolean(editorPointSelection) &&
+          editorPointSelection.sIdx === sIdx &&
+          pIdx >= editorPointSelection.start && pIdx <= editorPointSelection.end;
+        el.className = (isSelected ? "ed-vertex-marker selected" : "ed-vertex-marker") +
+          (inRange ? " multi-selected" : "");
         el.dataset.sIdx = String(sIdx);
         el.dataset.pIdx = String(pIdx);
         el.tabIndex = 0;
@@ -12047,7 +12161,7 @@ function renderEditorGeometry(opts) {
           `Vertex, segment ${sIdx + 1}, point ${pIdx + 1}. Drag to move, ` +
           "arrow keys nudge (Shift for coarse), Delete removes.");
         el.title = `Seg ${sIdx + 1}, Pt ${pIdx + 1} — drag to move, click to select, right-click to delete`;
-        const marker = new maplibregl.Marker({ element: el, draggable: true })
+        const marker = new maplibregl.Marker({ element: el, draggable: editorMode !== "box-select" })
           .setLngLat([pt.lon, pt.lat])
           .addTo(editorMap);
         el.addEventListener("click", (ev) => {
@@ -12754,7 +12868,7 @@ function _applyEditorDragPan() {
   } else if (editorMode === "shift") {
     editorMap.dragPan.disable();
     editorMap.getCanvas().style.cursor = "move";
-  } else if (editorMode === "add-seg") {
+  } else if (editorMode === "add-seg" || editorMode === "box-select") {
     editorMap.dragPan.disable();
     editorMap.getCanvas().style.cursor = "crosshair";
   } else {
@@ -12765,9 +12879,148 @@ function _applyEditorDragPan() {
   if (editorMap.doubleClickZoom) {
     // Double-click finishes a freehand draft instead of zooming in
     // add-seg; in insert mode it must not zoom between the two clicks.
-    if (editorMode === "add-seg" || editorMode === "insert") editorMap.doubleClickZoom.disable();
+    if (editorMode === "add-seg" || editorMode === "insert" || editorMode === "box-select") editorMap.doubleClickZoom.disable();
     else editorMap.doubleClickZoom.enable();
   }
+}
+
+
+function _syncOptimizePointsUI() {
+  const btn = document.getElementById("btn-ed-optimize-points");
+  const panel = document.getElementById("ed-optimize-panel");
+  if (!btn || !panel) return;
+  const sel = editorPointSelection;
+  const seg = sel ? editorSegments[sel.sIdx] : null;
+  const count = seg ? sel.end - sel.start + 1 : 0;
+  const show = Boolean(seg) && count > 2;
+  btn.style.display = show ? "inline-flex" : "none";
+  btn.classList.toggle("ed-optimize-glow", show && !editorOptimizeOpen);
+  btn.textContent = show ? `✦ Optimize points (${count} selected)` : "✦ Optimize points";
+  if (!show) editorOptimizeOpen = false;
+  panel.style.display = show && editorOptimizeOpen ? "inline-flex" : "none";
+  if (!show || !editorOptimizeOpen) return;
+  const rangePts = seg.slice(sel.start, sel.end + 1);
+  const targetEl = document.getElementById("ed-optimize-target");
+  const probe = _optimizePointsJs(rangePts, rangePts.length);
+  if (document.activeElement !== targetEl &&
+      (Number(targetEl.value) < 2 || Number(targetEl.value) > count ||
+       targetEl.dataset.forCount !== String(count))) {
+    targetEl.value = String(Math.min(count, Math.max(2, probe.suggested)));
+    targetEl.dataset.forCount = String(count);
+  }
+  targetEl.min = "2";
+  targetEl.max = String(count);
+  const target = Math.max(2, Math.min(count, Math.floor(Number(targetEl.value) || probe.suggested)));
+  const res = _optimizePointsJs(rangePts, target);
+  const fmtM = (m) => `${m >= 0 ? "+" : "−"}${Math.abs(Math.round(m))} m`;
+  document.getElementById("ed-optimize-suggested").textContent =
+    `suggested ${probe.suggested} (≤${probe.suggestedToleranceM} m deviation)`;
+  document.getElementById("ed-optimize-preview").textContent =
+    `${count} → ${res.points.length} pts • max deviation ${res.maxDeviationM.toFixed(1)} m • ` +
+    `distance ${fmtM((res.afterKm - res.beforeKm) * 1000)} • ` +
+    `gain ${fmtM(res.afterGainM - res.beforeGainM)} • loss ${fmtM(res.afterLossM - res.beforeLossM)} • ` +
+    "kept points keep ele/time/HR exactly; removed samples dropped; endpoints preserved";
+  document.getElementById("btn-ed-optimize-apply").disabled = res.points.length >= count;
+}
+
+function _applyOptimizePoints() {
+  const sel = editorPointSelection;
+  const seg = sel ? editorSegments[sel.sIdx] : null;
+  if (!seg) return;
+  const rangePts = seg.slice(sel.start, sel.end + 1);
+  const target = Number(document.getElementById("ed-optimize-target")?.value);
+  const res = _optimizePointsJs(rangePts, target);
+  if (res.points.length >= rangePts.length) {
+    toast("Already optimal at that count — choose fewer points to reduce.", "warn");
+    return;
+  }
+  _editorPushUndo();
+  editorSegments[sel.sIdx] = [
+    ...seg.slice(0, sel.start),
+    ...res.points.map((p) => ({ ...p })),
+    ...seg.slice(sel.end + 1),
+  ];
+  _markSegmentModified(sel.sIdx);
+  editorSelectedSegment = sel.sIdx;
+  editorSelectedVertex = { sIdx: sel.sIdx, pIdx: sel.start };
+  editorPointSelection = null;
+  editorOptimizeOpen = false;
+  syncEditorTrimSliders();
+  renderEditorGeometry();
+  toast(`Optimized ${rangePts.length} → ${res.points.length} points ` +
+    `(max deviation ${res.maxDeviationM.toFixed(1)} m). Undo restores exactly.`, "ok");
+}
+
+function attachEditorBoxSelect(targetMap) {
+  if (!targetMap) return;
+  const container = targetMap.getContainer();
+  let start = null;
+  let rectEl = null;
+  const cleanup = () => { if (rectEl) rectEl.remove(); rectEl = null; start = null; };
+  container.addEventListener("mousedown", (e) => {
+    if (editorMode !== "box-select" || e.button !== 0 || editorSpaceHeld) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const r = container.getBoundingClientRect();
+    start = { x: e.clientX - r.left, y: e.clientY - r.top };
+    rectEl = document.createElement("div");
+    rectEl.className = "box-zoom-rect ed-box-select-rect";
+    rectEl.style.left = `${start.x}px`;
+    rectEl.style.top = `${start.y}px`;
+    container.appendChild(rectEl);
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!start || !rectEl) return;
+    const r = container.getBoundingClientRect();
+    const curX = Math.max(0, Math.min(r.width, e.clientX - r.left));
+    const curY = Math.max(0, Math.min(r.height, e.clientY - r.top));
+    rectEl.style.left = `${Math.min(start.x, curX)}px`;
+    rectEl.style.top = `${Math.min(start.y, curY)}px`;
+    rectEl.style.width = `${Math.abs(curX - start.x)}px`;
+    rectEl.style.height = `${Math.abs(curY - start.y)}px`;
+  });
+  window.addEventListener("mouseup", (e) => {
+    if (!start || !rectEl) return;
+    const r = container.getBoundingClientRect();
+    const endX = Math.max(0, Math.min(r.width, e.clientX - r.left));
+    const endY = Math.max(0, Math.min(r.height, e.clientY - r.top));
+    const x0 = Math.min(start.x, endX), x1 = Math.max(start.x, endX);
+    const y0 = Math.min(start.y, endY), y1 = Math.max(start.y, endY);
+    cleanup();
+    _editorSuppressMapClickUntil = Date.now() + 350;
+    if (x1 - x0 < 8 || y1 - y0 < 8) return; // a click, not a box: no mutation
+    // Segment with the most boxed points wins; selection is the
+    // contiguous range spanning them (points between are included).
+    let best = null;
+    editorSegments.forEach((seg, sIdx) => {
+      const hits = [];
+      seg.forEach((pt, pIdx) => {
+        const px = targetMap.project([pt.lon, pt.lat]);
+        if (px.x >= x0 && px.x <= x1 && px.y >= y0 && px.y <= y1) hits.push(pIdx);
+      });
+      if (hits.length && (!best || hits.length > best.hits.length)) {
+        best = { sIdx, hits };
+      }
+    });
+    if (!best || best.hits.length < 3) {
+      editorPointSelection = null;
+      editorOptimizeOpen = false;
+      renderEditorGeometry();
+      toast("Box Select: box at least 3 points on one segment.", "warn");
+      return;
+    }
+    editorPointSelection = {
+      sIdx: best.sIdx,
+      start: Math.min(...best.hits),
+      end: Math.max(...best.hits),
+    };
+    editorSelectedSegment = best.sIdx;
+    editorOptimizeOpen = false;
+    renderEditorGeometry();
+    const count = editorPointSelection.end - editorPointSelection.start + 1;
+    toast(`${count} points selected on segment ${best.sIdx + 1} — ` +
+      "use the glowing Optimize points button.", "ok");
+  });
 }
 
 function setEditorMode(mode, opts) {
@@ -12790,6 +13043,9 @@ function setEditorMode(mode, opts) {
   if (simplifyWrap) simplifyWrap.style.display = isAdd ? "inline-flex" : "none";
   if (isAdd && editorMap) {
     toast("Add Segment: click or drag to draw (snaps magnetically to existing trail). Enter/double-click finishes, Esc cancels.", "ok");
+  }
+  if (mode === "box-select" && editorMap) {
+    toast("Box Select: drag a box around points on one segment, then use the glowing Optimize points button.", "ok");
   }
   if (mode === "insert" && editorMap) {
     toast("Insert Point: click the trail line to insert a point there. Move Points selects/pans without inserting.", "ok");
@@ -12893,6 +13149,7 @@ function ensureEditorMap() {
   });
   if (editorMap.dragRotate) editorMap.dragRotate.disable(); // right-drag pans instead
   attachEditorBoxZoom(editorMap);
+  attachEditorBoxSelect(editorMap);
   attachMapContextMenu(editorMap, "editor");
   addDraggableNavControl(editorMap, "editor", { visualizePitch: true });
   tuneMapScrollZoom(editorMap);
@@ -13248,6 +13505,8 @@ window.openGpxEditor = async (trailId) => {
   editorUndoStack = [];
   editorRedoStack = [];
   editorSelectedSegment = -1;
+  editorPointSelection = null;
+  editorOptimizeOpen = false;
   editorSegmentTrims = [];
   _editorCleanSnapshot = null;
   closeEditorWaypointPopover();
@@ -13278,6 +13537,8 @@ window.openGpxEditor = async (trailId) => {
     editorUndoStack = [];
     editorRedoStack = [];
     editorSelectedSegment = -1;
+    editorPointSelection = null;
+    editorOptimizeOpen = false;
     editorSegmentTrims = editorSegments.map(() => ({ start: 0, end: 0 }));
     editorLastClickLngLat = null;
     editorSplitArmed = false;
@@ -13836,6 +14097,22 @@ document.getElementById("btn-ed-rotate-start")?.addEventListener("click", () => 
   if (editorRotateArmed) {
     toast("Rotate Start: click your parking spot on the closed loop to start (and end) there.", "ok");
   }
+});
+document.getElementById("btn-ed-optimize-points")?.addEventListener("click", () => {
+  editorOptimizeOpen = !editorOptimizeOpen;
+  _syncOptimizePointsUI();
+  if (editorOptimizeOpen) document.getElementById("ed-optimize-target")?.focus();
+});
+document.getElementById("ed-optimize-target")?.addEventListener("input", _syncOptimizePointsUI);
+document.getElementById("btn-ed-optimize-apply")?.addEventListener("click", _applyOptimizePoints);
+document.getElementById("btn-ed-optimize-cancel")?.addEventListener("click", () => {
+  editorOptimizeOpen = false;
+  _syncOptimizePointsUI();
+});
+document.getElementById("btn-ed-optimize-clear")?.addEventListener("click", () => {
+  editorPointSelection = null;
+  editorOptimizeOpen = false;
+  renderEditorGeometry();
 });
 document.getElementById("btn-ed-seg-range-del")?.addEventListener("click", () => _applyBulkSegmentRange("delete"));
 document.getElementById("btn-ed-seg-range-keep")?.addEventListener("click", () => _applyBulkSegmentRange("keep"));
