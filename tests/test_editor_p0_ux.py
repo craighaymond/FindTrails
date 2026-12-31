@@ -725,6 +725,10 @@ def test_p0_14_box_select_optimize_points(editor):
     assert "max deviation" in preview and "endpoints preserved" in preview
     suggested = page.inner_text("#ed-optimize-suggested")
     assert "suggested 2" in suggested, suggested  # straight run
+    fidelity = page.inner_text("#ed-optimize-fidelity")
+    assert "Fidelity" in fidelity and "/100" in fidelity, fidelity
+    assert "geometry" in fidelity and "preservation" in fidelity, fidelity
+    assert "reduction" in fidelity and "risk" in fidelity, fidelity
     sel = page.evaluate("({...editorPointSelection})")
     shot(editor, "14-optimize-points")
     page.click("#btn-ed-optimize-apply")
@@ -789,6 +793,7 @@ def test_p0_15_snap_to_candidates(editor):
     rows = page.inner_text("#ed-snap-list")
     assert "Official source" in rows and "My Library" in rows, rows  # identical geometry deduped, sources merged
     assert "fit" in rows and "covered" in rows
+    assert "fidelity" in rows and "/100" in rows, rows
     assert flat(sequence(page)) == before, "preview mutated geometry"
     sel = page.evaluate("({...editorPointSelection})")
     shot(editor, "15-snap-candidates")
@@ -836,6 +841,8 @@ def test_p0_16_optimize_trail_chunk_stepper(editor):
     assert "Chunk 1 of 7" in page.inner_text("#ed-ot-progress")
     info = page.inner_text("#ed-ot-chunk-info")
     assert "straight" in info and "Saddle" in info, info
+    chunk_fid = page.inner_text("#ed-ot-fidelity")
+    assert "Chunk fidelity" in chunk_fid and "/100" in chunk_fid, chunk_fid
     assert sequence(page) == before, "stepper mutated before decisions"
     # Chunk 1: geometry suggested (staged only).
     page.click("#btn-ed-ot-apply-suggested")
@@ -876,6 +883,9 @@ def test_p0_16_optimize_trail_chunk_stepper(editor):
     summary = page.inner_text("#ed-ot-summary-text")
     assert "4 geometry" in summary and "1 snapped" in summary, summary
     assert "1 kept" in summary and "1 skipped" in summary, summary
+    trail_fid = page.inner_text("#ed-ot-summary-fidelity")
+    assert "Whole-trail fidelity" in trail_fid and "/100" in trail_fid, trail_fid
+    assert "worst chunk" in trail_fid, trail_fid
     assert sequence(page) == before, "summary mutated before finish"
     shot(editor, "16-optimize-trail-summary")
     page.click("#btn-ed-ot-finish")

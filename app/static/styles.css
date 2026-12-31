@@ -4090,3 +4090,11 @@ body.drone-elev-open .drone-hud {
   border: 1px solid rgba(148, 163, 184, 0.5); border-radius: 999px; padding: 0 7px;
 }
 .ed-snap-warn { color: #fbbf24; }
+
+.ed-fidelity { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; flex-basis:100%; }
+.ed-fidelity-score { font-weight:700; border-radius:999px; padding:1px 8px; color:#0f1419; background:#4ade80; white-space:nowrap; }
+.ed-fidelity-score.fid-good { background:#a3e635; }
+.ed-fidelity-score.fid-fair { background:#facc15; }
+.ed-fidelity-score.fid-poor { background:#f87171; }
+.ed-fidelity-detail { color:var(--muted, #94a3b8); }
+.ed-fidelity-warn { color:#fbbf24; flex-basis:100%; }

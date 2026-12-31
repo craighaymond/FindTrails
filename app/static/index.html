@@ -1385,6 +1385,7 @@
         <span class="small" id="ed-optimize-trail-panel" style="display:none;align-items:center;gap:6px;flex-wrap:wrap;padding:2px 8px;border-radius:6px;background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.55);flex-basis:100%;">
           <strong id="ed-ot-progress" aria-live="polite"></strong>
           <span id="ed-ot-chunk-info" aria-live="polite"></span>
+          <span id="ed-ot-fidelity" class="ed-fidelity" aria-live="polite"></span>
           <span class="muted" id="ed-ot-status" aria-live="polite"></span>
           <span style="flex-basis:100%;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <button class="btn btn-sm btn-primary" id="btn-ed-ot-apply-suggested" type="button">✓ Apply suggested</button>
@@ -1401,6 +1402,7 @@
           <span id="ed-ot-snap-list" style="flex-basis:100%;display:none;flex-direction:column;gap:4px;max-height:240px;overflow:auto;" role="listbox" aria-label="Snap-to candidates for this chunk, best fit first"></span>
           <span id="ed-ot-summary" style="flex-basis:100%;display:none;align-items:center;gap:6px;flex-wrap:wrap;" aria-live="polite">
             <span id="ed-ot-summary-text"></span>
+            <span id="ed-ot-summary-fidelity" class="ed-fidelity" aria-live="polite"></span>
             <button class="btn btn-sm btn-primary" id="btn-ed-ot-finish" type="button">✓ Apply all decisions</button>
             <button class="btn btn-sm btn-ghost" id="btn-ed-ot-review" type="button">Back to review</button>
           </span>
@@ -1410,6 +1412,7 @@
           <label>Keep <input type="number" id="ed-optimize-target" min="2" value="2" style="width:64px;" aria-label="Target point count" /> pts</label>
           <span class="muted" id="ed-optimize-suggested"></span>
           <span id="ed-optimize-preview" aria-live="polite"></span>
+          <span id="ed-optimize-fidelity" class="ed-fidelity" aria-live="polite"></span>
           <button class="btn btn-sm btn-primary" id="btn-ed-optimize-apply" type="button">✓ Apply</button>
           <button class="btn btn-sm btn-ghost" id="btn-ed-optimize-cancel" type="button">✕ Cancel</button>
           <button class="btn btn-sm btn-ghost" id="btn-ed-optimize-clear" type="button">Clear selection</button>

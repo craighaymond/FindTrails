@@ -12127,6 +12127,214 @@ function _summarizeOptimizeTrailJs(segments, chunks, decisions) {
   };
 }
 
+function _fidelityClampScore(v) {
+  return Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+}
+function _fidelityGrade(score) {
+  return score >= 90 ? "Excellent" : score >= 75 ? "Good"
+    : score >= 55 ? "Fair" : "Poor";
+}
+function _optimizationFidelityJs(original, replacement, opts) {
+  // Optimization fidelity for one range/chunk: a headline 0-100 that
+  // never hides its breakdown or warnings. Geometry = how closely the
+  // replacement follows the original points; snap = mapped-candidate
+  // fit/coverage/confidence (snap mode only); preservation = endpoints,
+  // distance/gain and ele/time/HR carriage; reduction = points removed;
+  // risk = warnings (unnamed/road/access/parallel/large deviation).
+  // Keeping the original is perfect fidelity with zero reduction.
+  const o = opts || {};
+  const orig = original || [];
+  const repl = replacement || [];
+  const mode = o.mode || (o.candidate ? "snap" : "geometry");
+  const warnings = [...new Set([
+    ...((o.candidate && o.candidate.warnings) || []),
+    ...(o.warnings || []),
+  ])];
+  if (orig.length < 2 || repl.length < 2) {
+    return { score: 0, grade: "Poor", mode,
+      geometry: { score: 0, meanDeviationM: 0, maxDeviationM: 0,
+        within3Pct: 0, within10Pct: 0 },
+      snap: null,
+      preservation: { score: 0, distanceDeltaPct: 0, gainDeltaM: 0,
+        endpointsPreserved: false, dataPreservedPct: 0 },
+      reduction: { score: 0, before: orig.length, after: repl.length,
+        removed: 0, removedPct: 0 },
+      risk: { score: 0, warnings },
+      warnings: warnings.length ? warnings : ["not enough points to score"] };
+  }
+  const kx = 111320 * Math.max(0.15, Math.cos((orig[0].lat * Math.PI) / 180));
+  const xy = (p) => [p.lon * kx, p.lat * 111132];
+  const replXy = repl.map(xy);
+  const distToLine = (p) => {
+    const [px, py] = xy(p);
+    let best = Infinity;
+    for (let i = 1; i < replXy.length; i++) {
+      const [ax, ay] = replXy[i - 1];
+      const dx = replXy[i][0] - ax, dy = replXy[i][1] - ay;
+      const len2 = dx * dx + dy * dy;
+      const t = len2 === 0 ? 0 : Math.max(0, Math.min(1,
+        ((px - ax) * dx + (py - ay) * dy) / len2));
+      best = Math.min(best, Math.hypot(px - (ax + t * dx), py - (ay + t * dy)));
+    }
+    return best;
+  };
+  const devs = orig.map(distToLine);
+  const meanDev = devs.reduce((a, b) => a + b, 0) / devs.length;
+  const maxDev = Math.max(...devs);
+  const within3 = devs.filter((d) => d <= 3).length / devs.length * 100;
+  const within10 = devs.filter((d) => d <= 10).length / devs.length * 100;
+  const geometryScore = _fidelityClampScore(
+    100 - meanDev * 2.2 - maxDev * 0.55 - (100 - within3) * 0.25);
+  const stats = (list) => {
+    let km = 0, gainM = 0;
+    for (let i = 1; i < list.length; i++) {
+      km += _haversineKmJs(list[i - 1], list[i]);
+      if (list[i - 1].ele != null && list[i].ele != null) {
+        const d = Number(list[i].ele) - Number(list[i - 1].ele);
+        if (d > 0) gainM += d;
+      }
+    }
+    return { km, gainM };
+  };
+  const before = stats(orig), after = stats(repl);
+  const distanceDeltaPct = before.km > 0
+    ? (after.km - before.km) / before.km * 100 : 0;
+  const gainDeltaM = after.gainM - before.gainM;
+  const endpointsPreserved =
+    Math.abs(orig[0].lat - repl[0].lat) < 1e-9 &&
+    Math.abs(orig[0].lon - repl[0].lon) < 1e-9 &&
+    Math.abs(orig[orig.length - 1].lat - repl[repl.length - 1].lat) < 1e-9 &&
+    Math.abs(orig[orig.length - 1].lon - repl[repl.length - 1].lon) < 1e-9;
+  const dataRatio = (field) => {
+    const had = orig.filter((p) => p[field] != null).length;
+    if (!had) return 1;
+    const kept = repl.filter((p) => p[field] != null).length;
+    return Math.min(1, kept / Math.min(had, repl.length));
+  };
+  const dataPreservedPct = Math.round(
+    (dataRatio("ele") + dataRatio("time") + dataRatio("hr")) / 3 * 100);
+  const preservationScore = _fidelityClampScore(
+    100 - Math.abs(distanceDeltaPct) * 2.5
+    - Math.min(25, Math.abs(gainDeltaM) * 0.15)
+    - (endpointsPreserved ? 0 : 30)
+    - (100 - dataPreservedPct) * 0.3);
+  const removed = Math.max(0, orig.length - repl.length);
+  const removedPct = orig.length ? removed / orig.length * 100 : 0;
+  // Reduction rewards removing redundancy, with diminishing returns;
+  // it is a small headline weight so it can never buy a bad fit.
+  const reductionScore = mode === "keep" ? 0
+    : _fidelityClampScore(100 * (1 - Math.exp(-removedPct / 45)));
+  let snap = null;
+  if (mode === "snap" && o.candidate) {
+    const c = o.candidate;
+    const fit = c.fit_score != null ? Number(c.fit_score) : geometryScore;
+    const coverage = c.coverage_pct != null ? Number(c.coverage_pct) : within10;
+    const confidence = c.confidence != null ? Number(c.confidence) : 0.7;
+    snap = {
+      score: _fidelityClampScore(
+        fit * 0.55 + coverage * 0.3 + confidence * 100 * 0.15),
+      fitScore: Math.round(fit), coveragePct: Math.round(coverage),
+      confidence: Math.round(confidence * 100) / 100,
+    };
+  }
+  const severe = warnings.some((w) =>
+    /access|private|closed|almost as well|more than 20%/i.test(w));
+  const riskScore = _fidelityClampScore(
+    100 - warnings.length * 12 - (severe ? 18 : 0)
+    - (maxDev > 30 ? 20 : maxDev > 15 ? 8 : 0));
+  let score;
+  if (mode === "keep") {
+    score = 100;
+  } else if (snap) {
+    score = geometryScore * 0.35 + snap.score * 0.25
+      + preservationScore * 0.25 + reductionScore * 0.05 + riskScore * 0.10;
+  } else {
+    score = geometryScore * 0.55 + preservationScore * 0.30
+      + reductionScore * 0.05 + riskScore * 0.10;
+  }
+  // Poor fits and serious warnings cap the headline: a high average
+  // must never paper over a line that leaves the recorded trail.
+  if (mode !== "keep") {
+    if (maxDev > 60 || meanDev > 25) score = Math.min(score, 49);
+    else if (maxDev > 30 || meanDev > 12) score = Math.min(score, 69);
+    else if (severe) score = Math.min(score, 79);
+  }
+  score = _fidelityClampScore(score);
+  return {
+    score, grade: _fidelityGrade(score), mode,
+    geometry: { score: geometryScore,
+      meanDeviationM: Math.round(meanDev * 10) / 10,
+      maxDeviationM: Math.round(maxDev * 10) / 10,
+      within3Pct: Math.round(within3), within10Pct: Math.round(within10) },
+    snap,
+    preservation: { score: preservationScore,
+      distanceDeltaPct: Math.round(distanceDeltaPct * 10) / 10,
+      gainDeltaM: Math.round(gainDeltaM),
+      endpointsPreserved, dataPreservedPct },
+    reduction: { score: reductionScore, before: orig.length,
+      after: repl.length, removed, removedPct: Math.round(removedPct) },
+    risk: { score: riskScore, warnings },
+    warnings,
+  };
+}
+function _trailOptimizationFidelityJs(segments, chunks, decisions) {
+  // Whole-trail fidelity: per-chunk scores weighted by original chunk
+  // points, plus the worst chunk and every warning (chunk-labelled).
+  // Keep/skip/undecided chunks score as kept originals.
+  const perChunk = [];
+  let weighted = 0, weight = 0;
+  const warnings = [];
+  (chunks || []).forEach((chunk, i) => {
+    const seg = (segments || [])[chunk.sIdx] || [];
+    const rangePts = seg.slice(chunk.start, chunk.end + 1);
+    const decision = (decisions || [])[i];
+    let fidelity;
+    if (decision && decision.type === "geometry") {
+      const res = _optimizePointsJs(
+        rangePts, decision.target || chunk.suggested);
+      fidelity = _optimizationFidelityJs(rangePts, res.points,
+        { mode: "geometry" });
+    } else if (decision && decision.type === "snap" &&
+               Array.isArray(decision.points)) {
+      fidelity = _optimizationFidelityJs(rangePts, decision.points, {
+        mode: "snap",
+        candidate: decision.candidate || {
+          warnings: decision.warnings || [],
+          confidence: decision.confidence,
+        },
+      });
+    } else {
+      fidelity = _optimizationFidelityJs(rangePts, rangePts,
+        { mode: "keep" });
+    }
+    const entry = { chunkId: chunk.id, index: i,
+      decision: decision ? decision.type : "undecided", fidelity };
+    perChunk.push(entry);
+    weighted += fidelity.score * Math.max(1, rangePts.length);
+    weight += Math.max(1, rangePts.length);
+    for (const w of fidelity.warnings) {
+      warnings.push(`Chunk ${i + 1}: ${w}`);
+    }
+  });
+  const score = weight ? _fidelityClampScore(weighted / weight) : 0;
+  const worst = perChunk.length
+    ? perChunk.reduce((a, b) =>
+        b.fidelity.score < a.fidelity.score ? b : a) : null;
+  const changed = perChunk.filter((e) =>
+    e.decision === "geometry" || e.decision === "snap");
+  return {
+    score, grade: _fidelityGrade(score), perChunk, warnings,
+    worstChunk: worst ? { index: worst.index, chunkId: worst.chunkId,
+      score: worst.fidelity.score, decision: worst.decision } : null,
+    changedChunks: changed.length,
+    // Segment totals (chunk ranges share boundary points, so summing
+    // chunk counts would double-count the joints).
+    pointsBefore: (segments || []).reduce((a, seg) => a + seg.length, 0),
+    pointsAfter: _applyOptimizeTrailDecisionsJs(segments, chunks, decisions)
+      .reduce((a, seg) => a + seg.length, 0),
+  };
+}
+
 /* editor-segment-pure:end */
 
 function _editorPushUndoGuard() {
@@ -13192,6 +13400,52 @@ function _applyEditorDragPan() {
 }
 
 
+function _fidelityHtml(f, label) {
+  // Clean one-line breakdown: headline pill, component scores, then
+  // warnings on their own line so they are never hidden by the score.
+  if (!f) return "";
+  const cls = f.score >= 90 ? "" : f.score >= 75 ? " fid-good"
+    : f.score >= 55 ? " fid-fair" : " fid-poor";
+  if (Array.isArray(f.perChunk)) {
+    const warn = f.warnings && f.warnings.length
+      ? `<span class="ed-fidelity-warn">⚠ ${escapeHtml(f.warnings.join("; "))}</span>` : "";
+    const removedPct = f.pointsBefore
+      ? Math.round((f.pointsBefore - f.pointsAfter) / f.pointsBefore * 100) : 0;
+    return `<span class="ed-fidelity-score${cls}" title="Whole-trail ` +
+      `optimization fidelity, weighted by chunk points">` +
+      `${escapeHtml(label || "Fidelity")} ${f.score}/100 ${escapeHtml(f.grade)}</span>` +
+      `<span class="ed-fidelity-detail">${f.changedChunks} chunk(s) changed • ` +
+      `points ${f.pointsBefore} → ${f.pointsAfter} (−${removedPct}%)` +
+      (f.worstChunk ? ` • worst chunk ${f.worstChunk.index + 1} ` +
+        `(${f.worstChunk.score}/100, ${escapeHtml(f.worstChunk.decision)})` : "") +
+      `</span>${warn}`;
+  }
+  const parts = [
+    `geometry ${f.geometry.score} (mean ${f.geometry.meanDeviationM} m, ` +
+      `max ${f.geometry.maxDeviationM} m, ${f.geometry.within3Pct}% within 3 m)`,
+  ];
+  if (f.snap) parts.push(
+    `snap ${f.snap.score} (fit ${f.snap.fitScore}, ` +
+    `${f.snap.coveragePct}% covered, confidence ${f.snap.confidence})`);
+  parts.push(
+    `preservation ${f.preservation.score} ` +
+    `(distance ${f.preservation.distanceDeltaPct >= 0 ? "+" : ""}` +
+    `${f.preservation.distanceDeltaPct}%, data ${f.preservation.dataPreservedPct}%)`,
+    `reduction ${f.reduction.score} (${f.reduction.before} → ` +
+    `${f.reduction.after} pts, −${f.reduction.removedPct}%)`,
+    `risk ${f.risk.score}`);
+  const warn = f.warnings && f.warnings.length
+    ? `<span class="ed-fidelity-warn">⚠ ${escapeHtml(f.warnings.join("; "))}</span>` : "";
+  return `<span class="ed-fidelity-score${cls}" title="Optimization fidelity: ` +
+    `how faithfully this change follows the original trail">` +
+    `${escapeHtml(label || "Fidelity")} ${f.score}/100 ${escapeHtml(f.grade)}</span>` +
+    `<span class="ed-fidelity-detail">${escapeHtml(parts.join(" • "))}</span>${warn}`;
+}
+function _renderFidelity(id, f, label) {
+  const el = document.getElementById(id);
+  if (el) el.innerHTML = _fidelityHtml(f, label);
+}
+
 function _syncOptimizePointsUI() {
   const btn = document.getElementById("btn-ed-optimize-points");
   const panel = document.getElementById("ed-optimize-panel");
@@ -13227,6 +13481,8 @@ function _syncOptimizePointsUI() {
     `distance ${fmtM((res.afterKm - res.beforeKm) * 1000)} • ` +
     `gain ${fmtM(res.afterGainM - res.beforeGainM)} • loss ${fmtM(res.afterLossM - res.beforeLossM)} • ` +
     "kept points keep ele/time/HR exactly; removed samples dropped; endpoints preserved";
+  _renderFidelity("ed-optimize-fidelity",
+    _optimizationFidelityJs(rangePts, res.points, { mode: "geometry" }));
   document.getElementById("btn-ed-optimize-apply").disabled = res.points.length >= count;
 }
 
@@ -13336,6 +13592,9 @@ function _renderSnapCandidates(sourceNotes) {
   }
   if (status) status.textContent =
     `${editorSnapCandidates.length} candidate(s), best fit first — hover/click to preview (cyan), Apply only when it follows the real trail.${notes}`;
+  const selRange = editorPointSelection && editorSegments[editorPointSelection.sIdx]
+    ? editorSegments[editorPointSelection.sIdx]
+        .slice(editorPointSelection.start, editorPointSelection.end + 1) : [];
   for (const cand of editorSnapCandidates) {
     const row = document.createElement("div");
     row.className = "ed-snap-row";
@@ -13350,7 +13609,9 @@ function _renderSnapCandidates(sourceNotes) {
       `<strong>${escapeHtml(cand.name)}</strong>` +
       `<span class="ed-snap-chip">${escapeHtml(cand.sources.join(" + "))}</span>` +
       `<span>fit ${cand.fit_score} • mean ${cand.mean_deviation_m} m / max ${cand.max_deviation_m} m • ` +
-      `${cand.coverage_pct}% covered • ${cand.point_count} pts • distance ${cand.distance_delta_m >= 0 ? "+" : "−"}${Math.abs(cand.distance_delta_m)} m</span>${warn}` +
+      `${cand.coverage_pct}% covered • ${cand.point_count} pts • distance ${cand.distance_delta_m >= 0 ? "+" : "−"}${Math.abs(cand.distance_delta_m)} m</span>` +
+      `<span class="ed-snap-chip" title="Optimization fidelity if applied">fidelity ` +
+      `${_optimizationFidelityJs(selRange, cand.points, { mode: "snap", candidate: cand }).score}/100</span>${warn}` +
       `<button class="btn btn-sm btn-primary" type="button" data-snap-apply="${cand.id}">Apply snap</button>`;
     row.addEventListener("mouseenter", () => _previewSnapCandidate(cand));
     row.addEventListener("focus", () => _previewSnapCandidate(cand));
@@ -13502,6 +13763,9 @@ function _otRender() {
     (reasons.length ? ` • boundary: ${reasons.join(", ")}` : "") +
     (decision ? ` • decision: ${decision.type}` +
       (decision.candidateName ? ` (${decision.candidateName})` : "") : "");
+  _renderFidelity("ed-ot-fidelity",
+    _optimizationFidelityJs(rangePts, res.points, { mode: "geometry" }),
+    "Chunk fidelity (suggested)");
   const similar = st.chunks.filter((c, i) =>
     !st.decisions[i] && c.similarityKey === chunk.similarityKey).length;
   const setDis = (id, dis) => {
@@ -13527,6 +13791,9 @@ function _otRender() {
         `points ${sum.pointsBefore} → ${sum.pointsAfter} (−${sum.pointsRemoved}) • ` +
         `distance ${sum.distanceDeltaM >= 0 ? "+" : "−"}${Math.abs(sum.distanceDeltaM)} m • ` +
         `gain ${sum.gainDeltaM >= 0 ? "+" : "−"}${Math.abs(sum.gainDeltaM)} m`;
+      _renderFidelity("ed-ot-summary-fidelity",
+        _trailOptimizationFidelityJs(editorSegments, st.chunks, st.decisions),
+        "Whole-trail fidelity");
       setDis("btn-ed-ot-finish", sum.geometry + sum.snap === 0);
     }
   }
@@ -13636,6 +13903,9 @@ function _otRenderSnapCandidates(sourceNotes) {
   }
   if (status) status.textContent =
     `${st.candidates.length} candidate(s), best fit first — hover/click to preview (cyan), Apply snap only when it follows the real trail.${notes}`;
+  const otChunk = _otCurrent();
+  const otRange = otChunk
+    ? editorSegments[otChunk.sIdx].slice(otChunk.start, otChunk.end + 1) : [];
   for (const cand of st.candidates) {
     const row = document.createElement("div");
     row.className = "ed-snap-row";
@@ -13650,7 +13920,9 @@ function _otRenderSnapCandidates(sourceNotes) {
       `<strong>${escapeHtml(cand.name)}</strong>` +
       `<span class="ed-snap-chip">${escapeHtml(cand.sources.join(" + "))}</span>` +
       `<span>${escapeHtml(cand.kind)} • fit ${cand.fit_score} • mean ${cand.mean_deviation_m} m / max ${cand.max_deviation_m} m • ` +
-      `${cand.coverage_pct}% covered • ${cand.point_count} pts • distance ${cand.distance_delta_m >= 0 ? "+" : "−"}${Math.abs(cand.distance_delta_m)} m</span>${warn}` +
+      `${cand.coverage_pct}% covered • ${cand.point_count} pts • distance ${cand.distance_delta_m >= 0 ? "+" : "−"}${Math.abs(cand.distance_delta_m)} m</span>` +
+      `<span class="ed-snap-chip" title="Optimization fidelity if applied">fidelity ` +
+      `${_optimizationFidelityJs(otRange, cand.points, { mode: "snap", candidate: cand }).score}/100</span>${warn}` +
       `<button class="btn btn-sm btn-primary" type="button" data-ot-snap-apply="${cand.id}">Apply snap</button>`;
     row.addEventListener("mouseenter", () => _previewSnapCandidate(cand));
     row.addEventListener("focus", () => _previewSnapCandidate(cand));
@@ -13694,7 +13966,9 @@ function _otApplySnap(cand) {
       time: timeAt(frac), hr: hrAt(frac) };
   });
   _otDecide({ type: "snap", points, candidateName: cand.name,
-    candidateKind: cand.kind, sources: cand.sources });
+    candidateKind: cand.kind, sources: cand.sources,
+    candidate: { fit_score: cand.fit_score, coverage_pct: cand.coverage_pct,
+      confidence: cand.confidence, warnings: cand.warnings } });
 }
 function _otFinish() {
   const st = editorOptimizeTrail;
@@ -13720,7 +13994,10 @@ function _otFinish() {
   _otRender();
   syncEditorTrimSliders();
   renderEditorGeometry();
-  toast(`Optimize trail applied: points ${sum.pointsBefore} → ${sum.pointsAfter} ` +
+  const finishFid = _trailOptimizationFidelityJs(
+    editorSegments, st.chunks, st.decisions);
+  toast(`Optimize trail applied (fidelity ${finishFid.score}/100 ${finishFid.grade}): ` +
+    `points ${sum.pointsBefore} → ${sum.pointsAfter} ` +
     `(−${sum.pointsRemoved}), ${sum.geometry} geometry, ${sum.snap} snapped, ` +
     `${sum.keep} kept, ${sum.skip} skipped. One Undo restores exactly.`, "ok");
 }
@@ -13744,6 +14021,8 @@ if (typeof window !== "undefined") {
     planTrailChunks: _planOptimizeTrailChunksJs,
     applyTrailDecisions: _applyOptimizeTrailDecisionsJs,
     summarizeTrail: _summarizeOptimizeTrailJs,
+    optimizationFidelity: _optimizationFidelityJs,
+    trailOptimizationFidelity: _trailOptimizationFidelityJs,
     findSnapCandidates: _findSnapCandidates,
   };
 }

@@ -251,6 +251,188 @@ def _pt_latlon(p):
     return float(p[0]), float(p[1])
 
 
+def _fidelity_clamp(v):
+    return max(0, min(100, round(float(v or 0))))
+
+
+def _fidelity_grade(score):
+    return ("Excellent" if score >= 90 else "Good" if score >= 75
+            else "Fair" if score >= 55 else "Poor")
+
+
+def optimization_fidelity(original, replacement, *, mode=None,
+                          candidate=None, warnings=None):
+    """Optimization fidelity for one range/chunk (JS mirror).
+
+    Headline 0-100 with geometry/snap/preservation/reduction/risk
+    breakdown; warnings are returned verbatim and serious warnings /
+    poor fits cap the headline. Points are dicts or (lat, lon[, ele]).
+    """
+    orig = list(original or [])
+    repl = list(replacement or [])
+    mode = mode or ("snap" if candidate else "geometry")
+    warns = list(dict.fromkeys(
+        list((candidate or {}).get("warnings") or []) + list(warnings or [])))
+    if len(orig) < 2 or len(repl) < 2:
+        return {"score": 0, "grade": "Poor", "mode": mode,
+                "geometry": {"score": 0, "mean_deviation_m": 0,
+                             "max_deviation_m": 0, "within_3m_pct": 0,
+                             "within_10m_pct": 0},
+                "snap": None,
+                "preservation": {"score": 0, "distance_delta_pct": 0,
+                                 "gain_delta_m": 0,
+                                 "endpoints_preserved": False,
+                                 "data_preserved_pct": 0},
+                "reduction": {"score": 0, "before": len(orig),
+                              "after": len(repl), "removed": 0,
+                              "removed_pct": 0},
+                "risk": {"score": 0, "warnings": warns},
+                "warnings": warns or ["not enough points to score"]}
+    o_latlon = [_pt_latlon(p) for p in orig]
+    r_latlon = [_pt_latlon(p) for p in repl]
+    kx = 111320.0 * max(0.15, math.cos(math.radians(o_latlon[0][0])))
+    devs = [_project(r_latlon, lat, lon, kx)[0] for lat, lon in o_latlon]
+    mean_dev = sum(devs) / len(devs)
+    max_dev = max(devs)
+    within3 = sum(1 for d in devs if d <= 3) / len(devs) * 100
+    within10 = sum(1 for d in devs if d <= 10) / len(devs) * 100
+    geometry_score = _fidelity_clamp(
+        100 - mean_dev * 2.2 - max_dev * 0.55 - (100 - within3) * 0.25)
+
+    def ele_of(p):
+        if isinstance(p, dict):
+            return p.get("ele")
+        return p[2] if len(p) > 2 else None
+
+    def stats(pts, latlon):
+        length = _line_length_m(latlon, kx)
+        gain = 0.0
+        for a, b in zip(pts, pts[1:]):
+            ea, eb = ele_of(a), ele_of(b)
+            if ea is not None and eb is not None and eb > ea:
+                gain += eb - ea
+        return length, gain
+
+    before_len, before_gain = stats(orig, o_latlon)
+    after_len, after_gain = stats(repl, r_latlon)
+    distance_delta_pct = ((after_len - before_len) / before_len * 100
+                          if before_len else 0.0)
+    gain_delta = after_gain - before_gain
+    endpoints = (abs(o_latlon[0][0] - r_latlon[0][0]) < 1e-9
+                 and abs(o_latlon[0][1] - r_latlon[0][1]) < 1e-9
+                 and abs(o_latlon[-1][0] - r_latlon[-1][0]) < 1e-9
+                 and abs(o_latlon[-1][1] - r_latlon[-1][1]) < 1e-9)
+
+    def data_ratio(field):
+        def has(p):
+            if isinstance(p, dict):
+                return p.get(field) is not None
+            return field == "ele" and len(p) > 2 and p[2] is not None
+        had = sum(1 for p in orig if has(p))
+        if not had:
+            return 1.0
+        kept = sum(1 for p in repl if has(p))
+        return min(1.0, kept / min(had, len(repl)))
+
+    data_pct = round(sum(data_ratio(f) for f in ("ele", "time", "hr")) / 3 * 100)
+    preservation_score = _fidelity_clamp(
+        100 - abs(distance_delta_pct) * 2.5
+        - min(25, abs(gain_delta) * 0.15)
+        - (0 if endpoints else 30) - (100 - data_pct) * 0.3)
+    removed = max(0, len(orig) - len(repl))
+    removed_pct = removed / len(orig) * 100 if orig else 0
+    reduction_score = (0 if mode == "keep" else _fidelity_clamp(
+        100 * (1 - math.exp(-removed_pct / 45))))
+    snap = None
+    if mode == "snap" and candidate:
+        fit = float(candidate.get("fit_score", geometry_score))
+        coverage = float(candidate.get("coverage_pct", within10))
+        confidence = float(candidate.get("confidence", 0.7))
+        snap = {"score": _fidelity_clamp(
+                    fit * 0.55 + coverage * 0.3 + confidence * 15),
+                "fit_score": round(fit), "coverage_pct": round(coverage),
+                "confidence": round(confidence, 2)}
+    severe = any(any(k in w.lower() for k in
+                     ("access", "private", "closed", "almost as well",
+                      "more than 20%")) for w in warns)
+    risk_score = _fidelity_clamp(
+        100 - len(warns) * 12 - (18 if severe else 0)
+        - (20 if max_dev > 30 else 8 if max_dev > 15 else 0))
+    if mode == "keep":
+        score = 100
+    elif snap:
+        score = (geometry_score * 0.35 + snap["score"] * 0.25
+                 + preservation_score * 0.25 + reduction_score * 0.05
+                 + risk_score * 0.10)
+    else:
+        score = (geometry_score * 0.55 + preservation_score * 0.30
+                 + reduction_score * 0.05 + risk_score * 0.10)
+    if mode != "keep":
+        if max_dev > 60 or mean_dev > 25:
+            score = min(score, 49)
+        elif max_dev > 30 or mean_dev > 12:
+            score = min(score, 69)
+        elif severe:
+            score = min(score, 79)
+    score = _fidelity_clamp(score)
+    return {
+        "score": score, "grade": _fidelity_grade(score), "mode": mode,
+        "geometry": {"score": geometry_score,
+                     "mean_deviation_m": round(mean_dev, 1),
+                     "max_deviation_m": round(max_dev, 1),
+                     "within_3m_pct": round(within3),
+                     "within_10m_pct": round(within10)},
+        "snap": snap,
+        "preservation": {"score": preservation_score,
+                         "distance_delta_pct": round(distance_delta_pct, 1),
+                         "gain_delta_m": round(gain_delta),
+                         "endpoints_preserved": endpoints,
+                         "data_preserved_pct": data_pct},
+        "reduction": {"score": reduction_score, "before": len(orig),
+                      "after": len(repl), "removed": removed,
+                      "removed_pct": round(removed_pct)},
+        "risk": {"score": risk_score, "warnings": warns},
+        "warnings": warns,
+    }
+
+
+def trail_optimization_fidelity(segments, chunks, decisions,
+                                replacements=None):
+    """Whole-trail fidelity from per-chunk replacements (JS mirror).
+
+    ``replacements`` parallels chunks; None means kept original.
+    """
+    per_chunk, warnings = [], []
+    weighted = weight = 0
+    for i, chunk in enumerate(chunks or []):
+        s_idx = chunk.get("segment_index", chunk.get("sIdx", 0))
+        seg = (segments or [])[s_idx] if s_idx < len(segments or []) else []
+        range_pts = seg[chunk["start"]:chunk["end"] + 1]
+        decision = (decisions or [])[i] if i < len(decisions or []) else None
+        repl = (replacements or [])[i] if replacements and i < len(replacements) else None
+        if repl is None:
+            fidelity = optimization_fidelity(range_pts, range_pts, mode="keep")
+        else:
+            fidelity = optimization_fidelity(
+                range_pts, repl,
+                mode=(decision or {}).get("type", "geometry")
+                if isinstance(decision, dict) else "geometry",
+                candidate=(decision or {}).get("candidate")
+                if isinstance(decision, dict) else None)
+        per_chunk.append({"index": i, "fidelity": fidelity})
+        w = max(1, len(range_pts))
+        weighted += fidelity["score"] * w
+        weight += w
+        warnings.extend(f"Chunk {i + 1}: {w_}" for w_ in fidelity["warnings"])
+    score = _fidelity_clamp(weighted / weight) if weight else 0
+    worst = min(per_chunk, key=lambda e: e["fidelity"]["score"], default=None)
+    return {"score": score, "grade": _fidelity_grade(score),
+            "per_chunk": per_chunk, "warnings": warnings,
+            "worst_chunk": ({"index": worst["index"],
+                             "score": worst["fidelity"]["score"]}
+                            if worst else None)}
+
+
 def plan_optimize_trail_chunks(segments, waypoints=None, *,
                                max_points=120, max_length_m=1600.0,
                                waypoint_radius_m=40.0,
