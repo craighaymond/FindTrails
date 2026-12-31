@@ -4,13 +4,13 @@
 
 > *Human-conceived, AI-coded — built for the outdoor community.*
 
-> [!TIP]
-> **Checked in public, not taken on trust.** The source is scanned by
-> [GitHub CodeQL](https://github.com/craighaymond/FindTrails/security),
-> dependencies are watched by Dependabot, secret scanning with push
-> protection is on, and every [release](https://github.com/craighaymond/FindTrails/releases)
-> publishes SHA-256 digests you can verify — or look up on
-> [VirusTotal](SECURITY.md#checked-in-public). Details: [SECURITY.md](SECURITY.md).
+> **Worried about running an unsigned app? Fair enough.** I would be too.
+> GitHub scans the code with [CodeQL](https://github.com/craighaymond/FindTrails/security),
+> Dependabot watches the dependencies for known problems, and secret
+> scanning is turned on. Each [release](https://github.com/craighaymond/FindTrails/releases)
+> lists a SHA-256 hash for every file, and [SECURITY.md](SECURITY.md)
+> has VirusTotal links for the downloads. The source code is all here
+> if you want to look it over yourself first.
 
 ![FindTrails — Fat Man's Pass (Topo & Elevation Profile)](docs/screenshot.png)
 

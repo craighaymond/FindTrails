@@ -21,7 +21,7 @@ def test_dependabot_config_covers_pip_and_actions():
 
 def test_readme_confidence_box_near_top():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    box = readme.index("Checked in public, not taken on trust")
+    box = readme.index("Worried about running an unsigned app?")
     # Near the top: before the screenshots and feature list.
     assert box < readme.index("docs/screenshot.png")
     assert box < readme.index("## What You Can Do")
