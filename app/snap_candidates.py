@@ -1,11 +1,12 @@
-"""Snap-to candidates for the GPX editor Optimize panel.
+"""Snap-to candidates + whole-trail Optimize chunk planning.
 
-Architecture hook for a future full "Optimize trail": the unit of work is
-one contiguous range (`snap_candidates_for_range` / `rank_snap_candidates`).
-`plan_full_trail_optimize` already enumerates those ranges for every
-segment of a trail, so a whole-trail optimize can iterate the same
-range pipeline (geometry optimize + optional snap) segment by segment
-without forking geometry logic.
+The unit of work is one contiguous range (`rank_snap_candidates`).
+`plan_optimize_trail_chunks` partitions every segment into chunks at
+natural boundaries (segment/disconnected ends, waypoints, junctions,
+sharp direction changes, snap-kind changes when supplied) with
+point/length caps, mirroring the editor's JS planner so tests pin the
+same contract on both sides. Neighbouring chunks share the boundary
+point exactly; chunks never cross a segment.
 """
 from __future__ import annotations
 
@@ -172,11 +173,30 @@ def score_candidate(selection, raw, kx):
     }
 
 
-def _resampled(pts, n=20):
+def _resampled(pts, n=20, kx=111320.0):
+    """Arc-length resample: index resampling dilutes parallel lines
+    whose simplified geometry shares selection endpoints, merging
+    distinct parallel candidates that must stay separate."""
     if len(pts) <= 2:
         return [(p["lat"], p["lon"]) for p in pts]
-    step = (len(pts) - 1) / (n - 1)
-    return [(pts[round(i * step)]["lat"], pts[round(i * step)]["lon"]) for i in range(n)]
+    xy = [_xy(p["lat"], p["lon"], kx) for p in pts]
+    arc = [0.0]
+    for a, b in zip(xy, xy[1:]):
+        arc.append(arc[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+    total = arc[-1]
+    if total <= 0:
+        return [(pts[0]["lat"], pts[0]["lon"])] * n
+    out = []
+    j = 1
+    for i in range(n):
+        target = total * i / (n - 1)
+        while j < len(arc) - 1 and arc[j] < target:
+            j += 1
+        seg_len = arc[j] - arc[j - 1]
+        t = 0.0 if seg_len <= 0 else (target - arc[j - 1]) / seg_len
+        out.append((pts[j - 1]["lat"] + t * (pts[j]["lat"] - pts[j - 1]["lat"]),
+                    pts[j - 1]["lon"] + t * (pts[j]["lon"] - pts[j - 1]["lon"])))
+    return out
 
 
 def rank_snap_candidates(selection, raw_candidates, limit=8):
@@ -194,7 +214,7 @@ def rank_snap_candidates(selection, raw_candidates, limit=8):
     for cand in scored:
         dup = None
         for kept in merged:
-            a, b = _resampled(kept["points"]), _resampled(cand["points"])
+            a, b = _resampled(kept["points"], kx=kx), _resampled(cand["points"], kx=kx)
             mean = sum(_project([(p[0], p[1]) for p in b], p[0], p[1], kx)[0]
                        for p in a) / len(a)
             if mean < 4.0:
@@ -225,10 +245,203 @@ def rank_snap_candidates(selection, raw_candidates, limit=8):
     return out
 
 
-def plan_full_trail_optimize(segments):
-    """Hook for a future full "Optimize trail": enumerate the contiguous
-    ranges a whole-trail pass would process, one per segment, reusing the
-    same range pipeline (geometry optimize + optional snap candidates)."""
+def _pt_latlon(p):
+    if isinstance(p, dict):
+        return float(p["lat"]), float(p["lon"])
+    return float(p[0]), float(p[1])
+
+
+def plan_optimize_trail_chunks(segments, waypoints=None, *,
+                               max_points=120, max_length_m=1600.0,
+                               waypoint_radius_m=40.0,
+                               junction_radius_m=18.0,
+                               sharp_turn_deg=70.0, snap_kinds=None):
+    """Partition segments into Optimize-trail chunks (see module doc).
+
+    Points may be dicts ({lat, lon}) or (lat, lon[, ele]) tuples.
+    Returns chunk dicts with segment_index/start/end/point_count/
+    length_m/suggested/kind/similarity_key/boundary_reasons.
+    """
+    segs = []
+    for seg in segments or []:
+        pts = []
+        for p in seg or []:
+            try:
+                pts.append(_pt_latlon(p))
+            except Exception:
+                pts = []
+                break
+        segs.append(pts)
+    wpts = []
+    for wp in waypoints or []:
+        try:
+            wpts.append((_pt_latlon(wp), wp.get("name") if isinstance(wp, dict) else None))
+        except Exception:
+            continue
+
+    def angle(a, b):
+        la, lb = math.hypot(*a), math.hypot(*b)
+        if not la or not lb:
+            return 0.0
+        c = max(-1.0, min(1.0, (a[0] * b[0] + a[1] * b[1]) / (la * lb)))
+        return math.degrees(math.acos(c))
+
+    chunks = []
+    for s_idx, seg in enumerate(segs):
+        if len(seg) < 2:
+            continue
+        kx = 111320.0 * max(0.15, math.cos(math.radians(seg[0][0])))
+        xy = [(lon * kx, lat * 111132.0) for lat, lon in seg]
+        arc = [0.0]
+        for a, b in zip(xy, xy[1:]):
+            arc.append(arc[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+        bounds: dict[int, set] = {}
+
+        def add(i, reason):
+            if 0 <= i < len(seg):
+                bounds.setdefault(i, set()).add(reason)
+
+        add(0, "segment-start")
+        add(len(seg) - 1, "segment-end")
+
+        def gap_m(p, q):
+            return math.hypot((p[1] - q[1]) * kx, (p[0] - q[0]) * 111132.0)
+
+        if s_idx > 0 and segs[s_idx - 1] and gap_m(seg[0], segs[s_idx - 1][-1]) > 50:
+            add(0, "disconnected")
+        if (s_idx < len(segs) - 1 and segs[s_idx + 1]
+                and gap_m(seg[-1], segs[s_idx + 1][0]) > 50):
+            add(len(seg) - 1, "disconnected")
+        wp_names: dict[int, list] = {}
+        for (wlat, wlon), name in wpts:
+            dists = [gap_m(pt, (wlat, wlon)) for pt in seg]
+            best = min(range(len(seg)), key=lambda i: dists[i])
+            if 0 < best < len(seg) - 1 and dists[best] <= waypoint_radius_m:
+                add(best, "waypoint")
+                wp_names.setdefault(best, []).append(name or "Waypoint")
+        for o_idx, other in enumerate(segs):
+            if o_idx == s_idx or not other:
+                continue
+            for end_pt in (other[0], other[-1]):
+                dists = [gap_m(pt, end_pt) for pt in seg]
+                best = min(range(len(seg)), key=lambda i: dists[i])
+                if 0 < best < len(seg) - 1 and dists[best] <= junction_radius_m:
+                    add(best, "junction")
+
+        def turn_at(i):
+            a = i
+            while a > 0 and arc[i] - arc[a] < 25:
+                a -= 1
+            b = i
+            while b < len(seg) - 1 and arc[b] - arc[i] < 25:
+                b += 1
+            if a == i or b == i:
+                return 0.0
+            return angle((xy[i][0] - xy[a][0], xy[i][1] - xy[a][1]),
+                         (xy[b][0] - xy[i][0], xy[b][1] - xy[i][1]))
+
+        last_arc = -1e18
+        for i in range(2, len(seg) - 2):
+            turn = turn_at(i)
+            if turn < sharp_turn_deg:
+                continue
+            if turn < turn_at(i - 1) or turn < turn_at(i + 1):
+                continue
+            if arc[i] - last_arc < 120:
+                continue
+            add(i, "direction")
+            last_arc = arc[i]
+        kinds = (snap_kinds or [None] * len(segs))[s_idx] \
+            if snap_kinds and s_idx < len(snap_kinds) else None
+        if kinds:
+            for i in range(1, min(len(kinds), len(seg) - 1)):
+                if kinds[i] and kinds[i - 1] and kinds[i] != kinds[i - 1]:
+                    add(i, "snap-change")
+        cuts = sorted(bounds)
+        capped = [cuts[0]]
+        for end in cuts[1:]:
+            start = capped[-1]
+            while end - start + 1 > max_points or arc[end] - arc[start] > max_length_m:
+                limit = start + max_points - 1
+                j = start + 1
+                while j < end and arc[j] - arc[start] <= max_length_m:
+                    j += 1
+                limit = min(limit, max(start + 2, j - 1), end - 1)
+                lo = max(start + 2, int(limit - max_points * 0.2))
+                best = max(range(lo, limit + 1), key=lambda i: (turn_at(i), i))
+                add(best, "cap")
+                capped.append(best)
+                start = best
+            capped.append(end)
+        cuts = capped
+        hard = {"waypoint", "junction", "snap-change", "segment-start",
+                "segment-end", "disconnected"}
+        merged = True
+        while merged and len(cuts) > 2:
+            merged = False
+            for c in range(1, len(cuts) - 1):
+                left = cuts[c] - cuts[c - 1] + 1
+                right = cuts[c + 1] - cuts[c] + 1
+                if ((left < 4 or right < 4)
+                        and cuts[c + 1] - cuts[c - 1] + 1 <= max_points
+                        and arc[cuts[c + 1]] - arc[cuts[c - 1]] <= max_length_m
+                        and not (bounds.get(cuts[c], set()) & hard)):
+                    cuts.pop(c)
+                    merged = True
+                    break
+        for start, end in zip(cuts, cuts[1:]):
+            pts = seg[start:end + 1]
+            suggested = max(2, len(_simplify(
+                [(lat, lon, None) for lat, lon in pts], 3.0, kx)))
+            length_m = arc[end] - arc[start]
+            chord = math.hypot(xy[end][0] - xy[start][0],
+                               xy[end][1] - xy[start][1])
+            sinuosity = length_m / chord if chord > 1 else 1.0
+            turn_total, reversals, prev, last = 0.0, 0, None, start
+            for i in range(start + 1, end + 1):
+                if arc[i] - arc[last] < 20 and i < end:
+                    continue
+                vec = (xy[i][0] - xy[last][0], xy[i][1] - xy[last][1])
+                if prev is not None:
+                    t = angle(prev, vec)
+                    turn_total += t
+                    reversals += t >= 100
+                prev, last = vec, i
+            if len(pts) <= 3 or suggested >= len(pts) - 1:
+                kind = "already-optimal"
+            elif reversals >= 2 or turn_total >= 300 or (reversals >= 1 and sinuosity >= 1.3):
+                kind = "switchback"
+            elif suggested <= max(2, len(pts) * 0.15) and sinuosity < 1.05:
+                kind = "straight"
+            elif sinuosity >= 1.05 or suggested > len(pts) * 0.35:
+                kind = "curve"
+            else:
+                kind = "mixed"
+            chunks.append({
+                "id": f"chunk-{len(chunks) + 1}",
+                "segment_index": s_idx, "start": start, "end": end,
+                "point_count": len(pts), "length_m": round(length_m),
+                "suggested": suggested,
+                "removable": max(0, len(pts) - suggested),
+                "kind": kind,
+                "similarity_key": f"{kind}:{round(suggested / len(pts) * 4) / 4}",
+                "boundary_reasons": sorted(bounds.get(start, [])),
+                "end_reasons": sorted(bounds.get(end, [])),
+                "waypoint_names": wp_names.get(start, []) + wp_names.get(end, []),
+            })
+    return chunks
+
+
+def plan_full_trail_optimize(segments, waypoints=None):
+    """Whole-trail Optimize ranges. Coordinate segments get natural
+    chunk boundaries; non-coordinate placeholders keep the legacy
+    one-range-per-segment shape."""
+    try:
+        chunks = plan_optimize_trail_chunks(segments, waypoints)
+    except Exception:
+        chunks = []
+    if chunks:
+        return chunks
     return [
         {"segment_index": i, "start": 0, "end": len(seg) - 1,
          "point_count": len(seg)}

@@ -10918,6 +10918,8 @@ let editorOptimizeOpen = false; // optimize-points panel visible
 let editorSnapCandidates = []; // ranked snap-to candidates for the selection
 let editorSnapSelectedId = null; // candidate previewed/ready to apply
 let editorSnapForSelection = ""; // selection key the candidates belong to
+let editorOptimizeTrail = null; // whole-trail chunk stepper state, or null
+let editorOptimizeTrailKept = new Set(); // chunk keys kept this session
 let editorSpaceHeld = false; // hold-space temporary pan in any mode
 let editorRightPan = null; // right-drag pan state {startX, startY, centerPx}
 let _editorSnapCache = null; // { zoom, index } projected-point grid; see _findEditorSnapPoint
@@ -11824,6 +11826,307 @@ function _optimizePointsJs(points, targetCount, suggestedToleranceM = 3) {
     beforeLossM: before.lossM, afterLossM: after.lossM,
   };
 }
+
+function _planOptimizeTrailChunksJs(segments, waypoints, opts) {
+  // Whole-trail Optimize planner: partition every segment into chunks at
+  // natural boundaries (segment/disconnected ends, waypoints, junctions,
+  // sharp direction changes, snap-kind changes when mapped data is
+  // supplied) with point/length caps. Chunks never cross a segment, and
+  // neighbouring chunks share the boundary point exactly, so applying
+  // per-chunk decisions rejoins without gaps or duplicated joints.
+  const o = Object.assign({ maxPoints: 120, maxLengthM: 1600,
+    waypointRadiusM: 40, junctionRadiusM: 18, sharpTurnDeg: 70 }, opts || {});
+  const segs = segments || [];
+  const wpts = waypoints || [];
+  const chunks = [];
+  const xyOf = (seg) => {
+    const kx = 111320 * Math.max(0.15, Math.cos((seg[0].lat * Math.PI) / 180));
+    return seg.map((pt) => [pt.lon * kx, pt.lat * 111132]);
+  };
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const angleBetween = (a, b) => {
+    const la = Math.hypot(a[0], a[1]), lb = Math.hypot(b[0], b[1]);
+    if (!la || !lb) return 0;
+    const c = Math.max(-1, Math.min(1, (a[0] * b[0] + a[1] * b[1]) / (la * lb)));
+    return (Math.acos(c) * 180) / Math.PI;
+  };
+  segs.forEach((seg, sIdx) => {
+    if (!seg || seg.length < 2) return;
+    const xy = xyOf(seg);
+    const arc = [0];
+    for (let i = 1; i < seg.length; i++) arc.push(arc[i - 1] + dist(xy[i - 1], xy[i]));
+    const bounds = new Map(); // index -> Set(reason)
+    const addBound = (i, reason) => {
+      if (i <= 0 || i >= seg.length - 1) {
+        if (i === 0 || i === seg.length - 1) {
+          if (!bounds.has(i)) bounds.set(i, new Set());
+          bounds.get(i).add(reason);
+        }
+        return;
+      }
+      if (!bounds.has(i)) bounds.set(i, new Set());
+      bounds.get(i).add(reason);
+    };
+    addBound(0, "segment-start");
+    addBound(seg.length - 1, "segment-end");
+    // Disconnected from neighbouring segments: a real gap, never bridged.
+    const gapTo = (other, atStart) => {
+      if (!other || !other.length) return Infinity;
+      const p = atStart ? seg[0] : seg[seg.length - 1];
+      const q = atStart ? other[other.length - 1] : other[0];
+      return _haversineKmJs(p, q) * 1000;
+    };
+    if (sIdx > 0 && gapTo(segs[sIdx - 1], true) > 50) addBound(0, "disconnected");
+    if (sIdx < segs.length - 1 && gapTo(segs[sIdx + 1], false) > 50) {
+      addBound(seg.length - 1, "disconnected");
+    }
+    // Waypoint boundaries: nearest point to each waypoint on this segment.
+    const wpNames = new Map();
+    for (const wp of wpts) {
+      if (wp.lat == null || wp.lon == null) continue;
+      let best = -1, bestD = Infinity;
+      seg.forEach((pt, i) => {
+        const d = _haversineKmJs(pt, wp) * 1000;
+        if (d < bestD) { bestD = d; best = i; }
+      });
+      if (best > 0 && best < seg.length - 1 && bestD <= o.waypointRadiusM) {
+        addBound(best, "waypoint");
+        if (!wpNames.has(best)) wpNames.set(best, []);
+        wpNames.get(best).push(wp.name || "Waypoint");
+      }
+    }
+    // Junctions: another segment's endpoint touching this segment's
+    // interior, or this segment crossing itself (non-adjacent edges).
+    segs.forEach((other, oIdx) => {
+      if (oIdx === sIdx || !other || !other.length) return;
+      for (const endPt of [other[0], other[other.length - 1]]) {
+        let best = -1, bestD = Infinity;
+        seg.forEach((pt, i) => {
+          const d = _haversineKmJs(pt, endPt) * 1000;
+          if (d < bestD) { bestD = d; best = i; }
+        });
+        if (best > 0 && best < seg.length - 1 && bestD <= o.junctionRadiusM) {
+          addBound(best, "junction");
+        }
+      }
+    });
+    const segIntersect = (a, b, c, d) => {
+      const orient = (p, q, r) =>
+        Math.sign((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]));
+      const o1 = orient(a, b, c), o2 = orient(a, b, d);
+      const o3 = orient(c, d, a), o4 = orient(c, d, b);
+      return o1 !== 0 && o2 !== 0 && o3 !== 0 && o4 !== 0 && o1 !== o2 && o3 !== o4;
+    };
+    for (let i = 1; i < seg.length; i++) {
+      for (let j = i + 2; j < seg.length; j++) {
+        if (segIntersect(xy[i - 1], xy[i], xy[j - 1], xy[j])) {
+          addBound(i, "junction");
+          addBound(j, "junction");
+        }
+      }
+    }
+    // Sharp sustained direction changes (vectors over ~25 m each side).
+    const turnAt = (i) => {
+      let a = i;
+      while (a > 0 && arc[i] - arc[a] < 25) a--;
+      let b = i;
+      while (b < seg.length - 1 && arc[b] - arc[i] < 25) b++;
+      if (a === i || b === i) return 0;
+      return angleBetween(
+        [xy[i][0] - xy[a][0], xy[i][1] - xy[a][1]],
+        [xy[b][0] - xy[i][0], xy[b][1] - xy[i][1]]);
+    };
+    let lastBoundArc = -Infinity;
+    for (let i = 2; i < seg.length - 2; i++) {
+      const turn = turnAt(i);
+      if (turn < o.sharpTurnDeg) continue;
+      if (turn < turnAt(i - 1) || turn < turnAt(i + 1)) continue; // local max
+      if (arc[i] - lastBoundArc < 120) continue;
+      addBound(i, "direction");
+      lastBoundArc = arc[i];
+    }
+    // Snap-kind changes, when mapped-data kinds are supplied per point.
+    const kinds = o.snapKinds && o.snapKinds[sIdx];
+    if (Array.isArray(kinds)) {
+      for (let i = 1; i < Math.min(kinds.length, seg.length - 1); i++) {
+        if (kinds[i] && kinds[i - 1] && kinds[i] !== kinds[i - 1]) {
+          addBound(i, "snap-change");
+        }
+      }
+    }
+    // Caps: split over-long stretches near the limit, preferring a
+    // direction change inside the search window over an arbitrary cut.
+    let cuts = [...bounds.keys()].sort((a, b) => a - b);
+    const capped = [cuts[0]];
+    for (let c = 1; c < cuts.length; c++) {
+      let start = capped[capped.length - 1];
+      const end = cuts[c];
+      while (end - start + 1 > o.maxPoints || arc[end] - arc[start] > o.maxLengthM) {
+        let limit = start + o.maxPoints - 1;
+        let j = start + 1;
+        while (j < end && arc[j] - arc[start] <= o.maxLengthM) j++;
+        limit = Math.min(limit, Math.max(start + 2, j - 1), end - 1);
+        const lo = Math.max(start + 2, Math.floor(limit - o.maxPoints * 0.2));
+        let best = limit, bestTurn = -1;
+        for (let i = lo; i <= limit; i++) {
+          const t = turnAt(i);
+          if (t >= bestTurn) { bestTurn = t; best = i; } // ties: closest to cap
+        }
+        if (!bounds.has(best)) bounds.set(best, new Set());
+        bounds.get(best).add("cap");
+        capped.push(best);
+        start = best;
+      }
+      capped.push(end);
+    }
+    cuts = capped;
+    // Merge tiny chunks across soft boundaries only (direction/cap);
+    // waypoint/junction/snap-change/segment boundaries always stand.
+    const hard = new Set(["waypoint", "junction", "snap-change",
+      "segment-start", "segment-end", "disconnected"]);
+    let merged = true;
+    while (merged && cuts.length > 2) {
+      merged = false;
+      for (let c = 1; c < cuts.length - 1; c++) {
+        const leftPts = cuts[c] - cuts[c - 1] + 1;
+        const rightPts = cuts[c + 1] - cuts[c] + 1;
+        const reasons = bounds.get(cuts[c]) || new Set();
+        if ((leftPts < 4 || rightPts < 4) &&
+            cuts[c + 1] - cuts[c - 1] + 1 <= o.maxPoints &&
+            arc[cuts[c + 1]] - arc[cuts[c - 1]] <= o.maxLengthM &&
+            ![...reasons].some((r) => hard.has(r))) {
+          cuts.splice(c, 1);
+          merged = true;
+          break;
+        }
+      }
+    }
+    for (let c = 0; c + 1 < cuts.length; c++) {
+      const start = cuts[c], end = cuts[c + 1];
+      const pts = seg.slice(start, end + 1);
+      const opt = _optimizePointsJs(pts, pts.length);
+      const lengthM = arc[end] - arc[start];
+      const chord = dist(xy[start], xy[end]);
+      const sinuosity = chord > 1 ? lengthM / chord : 1;
+      // Turn total over ~20 m samples: switchbacks accumulate reversals.
+      let turnTotal = 0, reversals = 0, prevVec = null, lastSample = start;
+      for (let i = start + 1; i <= end; i++) {
+        if (arc[i] - arc[lastSample] < 20 && i < end) continue;
+        const vec = [xy[i][0] - xy[lastSample][0], xy[i][1] - xy[lastSample][1]];
+        if (prevVec) {
+          const t = angleBetween(prevVec, vec);
+          turnTotal += t;
+          if (t >= 100) reversals++;
+        }
+        prevVec = vec;
+        lastSample = i;
+      }
+      let kind;
+      if (pts.length <= 3 || opt.suggested >= pts.length - 1) kind = "already-optimal";
+      else if (reversals >= 2 || turnTotal >= 300 ||
+               (reversals >= 1 && sinuosity >= 1.3)) kind = "switchback";
+      else if (opt.suggested <= Math.max(2, pts.length * 0.15) && sinuosity < 1.05) kind = "straight";
+      else if (sinuosity >= 1.05 || opt.suggested > pts.length * 0.35) kind = "curve";
+      else kind = "mixed";
+      const ratioBucket = Math.round((opt.suggested / pts.length) * 4) / 4;
+      chunks.push({
+        id: `chunk-${chunks.length + 1}`,
+        sIdx, start, end,
+        pointCount: pts.length,
+        lengthM: Math.round(lengthM),
+        suggested: opt.suggested,
+        removable: Math.max(0, pts.length - opt.suggested),
+        kind,
+        similarityKey: `${kind}:${ratioBucket}`,
+        boundaryReasons: [...(bounds.get(start) || [])],
+        endReasons: [...(bounds.get(end) || [])],
+        waypointNames: [...(wpNames.get(start) || []), ...(wpNames.get(end) || [])],
+      });
+    }
+  });
+  return chunks;
+}
+
+function _applyOptimizeTrailDecisionsJs(segments, chunks, decisions) {
+  // Build new segments from staged per-chunk decisions. Original
+  // indices stay stable while stepping; this runs once at Finish, so
+  // the whole trail optimize is a single editor undo step. Shared
+  // chunk boundary points are emitted once; segment count and
+  // disconnected gaps are preserved exactly.
+  const bySeg = new Map();
+  (chunks || []).forEach((chunk, i) => {
+    if (!bySeg.has(chunk.sIdx)) bySeg.set(chunk.sIdx, []);
+    bySeg.get(chunk.sIdx).push({ chunk, decision: (decisions || [])[i] || null });
+  });
+  return (segments || []).map((seg, sIdx) => {
+    const list = (bySeg.get(sIdx) || []).sort((a, b) => a.chunk.start - b.chunk.start);
+    if (!list.length) return seg.map((p) => ({ ...p }));
+    const out = [];
+    let cursor = 0;
+    for (const { chunk, decision } of list) {
+      if (chunk.start > cursor) {
+        out.push(...seg.slice(cursor, chunk.start).map((p) => ({ ...p })));
+      }
+      const rangePts = seg.slice(chunk.start, chunk.end + 1);
+      let replacement;
+      if (decision && decision.type === "geometry") {
+        replacement = _optimizePointsJs(
+          rangePts, decision.target || chunk.suggested).points;
+      } else if (decision && decision.type === "snap" &&
+                 Array.isArray(decision.points) && decision.points.length >= 2) {
+        replacement = decision.points.map((p, i) => {
+          if (i === 0) return { ...rangePts[0] };
+          if (i === decision.points.length - 1) return { ...rangePts[rangePts.length - 1] };
+          return { ...p };
+        });
+      } else {
+        replacement = rangePts; // keep / skip / undecided: original exact
+      }
+      const emit = out.length && chunk.start === cursor && cursor > 0
+        ? replacement.slice(1) : replacement;
+      out.push(...emit.map((p) => ({ ...p })));
+      cursor = chunk.end;
+    }
+    if (cursor < seg.length - 1) {
+      out.push(...seg.slice(cursor + 1).map((p) => ({ ...p })));
+    }
+    return out;
+  });
+}
+
+function _summarizeOptimizeTrailJs(segments, chunks, decisions) {
+  const counts = { geometry: 0, snap: 0, keep: 0, skip: 0, undecided: 0 };
+  (chunks || []).forEach((chunk, i) => {
+    const d = (decisions || [])[i];
+    counts[d && counts[d.type] !== undefined ? d.type : "undecided"]++;
+  });
+  const stats = (segs) => {
+    let pts = 0, km = 0, gainM = 0, lossM = 0;
+    for (const seg of segs || []) {
+      pts += seg.length;
+      for (let i = 1; i < seg.length; i++) {
+        km += _haversineKmJs(seg[i - 1], seg[i]);
+        if (seg[i - 1].ele != null && seg[i].ele != null) {
+          const d = Number(seg[i].ele) - Number(seg[i - 1].ele);
+          if (d > 0) gainM += d; else lossM += -d;
+        }
+      }
+    }
+    return { pts, km, gainM, lossM };
+  };
+  const before = stats(segments);
+  const after = stats(_applyOptimizeTrailDecisionsJs(segments, chunks, decisions));
+  return {
+    ...counts,
+    chunks: (chunks || []).length,
+    pointsBefore: before.pts, pointsAfter: after.pts,
+    pointsRemoved: before.pts - after.pts,
+    distanceDeltaM: Math.round((after.km - before.km) * 1000),
+    gainDeltaM: Math.round(after.gainM - before.gainM),
+    lossDeltaM: Math.round(after.lossM - before.lossM),
+  };
+}
+
 /* editor-segment-pure:end */
 
 function _editorPushUndoGuard() {
@@ -12055,7 +12358,8 @@ function renderEditorGeometry(opts) {
     const _selSeg = editorSegments[editorPointSelection.sIdx];
     if (!_selSeg || editorPointSelection.start < 0 ||
         editorPointSelection.end >= _selSeg.length ||
-        editorPointSelection.end - editorPointSelection.start < 2) {
+        (editorPointSelection.end - editorPointSelection.start < 2 &&
+         !editorOptimizeTrail)) {
       editorPointSelection = null;
       editorOptimizeOpen = false;
     }
@@ -12895,7 +13199,7 @@ function _syncOptimizePointsUI() {
   const sel = editorPointSelection;
   const seg = sel ? editorSegments[sel.sIdx] : null;
   const count = seg ? sel.end - sel.start + 1 : 0;
-  const show = Boolean(seg) && count > 2;
+  const show = Boolean(seg) && count > 2 && !editorOptimizeTrail;
   btn.style.display = show ? "inline-flex" : "none";
   btn.classList.toggle("ed-optimize-glow", show && !editorOptimizeOpen);
   btn.textContent = show ? `✦ Optimize points (${count} selected)` : "✦ Optimize points";
@@ -13110,18 +13414,336 @@ function _applySnapCandidate(cand) {
     `(${cand.sources.join(" + ")}). Undo restores exactly.`, "ok");
 }
 
-// Hook for a future full "Optimize trail": enumerate whole-segment ranges
-// and run each through the same range pipeline (geometry optimize +
-// optional snap candidates). Not exposed in the UI yet.
-function _planFullTrailOptimize(segments) {
-  return (segments || [])
-    .map((seg, sIdx) => ({ sIdx, start: 0, end: seg.length - 1, pointCount: seg.length }))
-    .filter((r) => r.pointCount > 2);
+/* ---- Optimize trail: whole-trail chunk stepper ----
+   Decisions are staged against stable original indices while stepping
+   (geometry / snap / keep original / skip per chunk); nothing mutates
+   until Summary -> Apply all decisions, which is ONE editor undo step.
+   Keep original = reviewed, not re-asked this session; Skip = deferred,
+   offered again next run. Per-chunk undo reverts staged decisions. */
+function _otChunkKey(chunk) {
+  return `${chunk.sIdx}:${chunk.start}:${chunk.end}:${chunk.pointCount}`;
+}
+function _otCurrent() {
+  if (!editorOptimizeTrail) return null;
+  return editorOptimizeTrail.chunks[editorOptimizeTrail.idx] || null;
+}
+function _startOptimizeTrail() {
+  if (editorOptimizeTrail) { _cancelOptimizeTrail(); return; }
+  if (!editorSegments.length) return;
+  const trimActive =
+    Number(document.getElementById("ed-trim-start")?.value || 0) > 0 ||
+    Number(document.getElementById("ed-trim-end")?.value || 0) > 0 ||
+    (editorSegmentTrims || []).some((t) => t && (t.start > 0 || t.end > 0));
+  if (trimActive) {
+    toast("Optimize trail: clear trims first so chunk boundaries match the full trail.", "warn");
+    return;
+  }
+  const chunks = _planOptimizeTrailChunksJs(editorSegments, editorWaypoints);
+  if (!chunks.length) {
+    toast("Optimize trail: no chunks to review.", "warn");
+    return;
+  }
+  const decisions = chunks.map((c) =>
+    editorOptimizeTrailKept.has(_otChunkKey(c)) ? { type: "keep" } : null);
+  editorOptimizeTrail = {
+    chunks, decisions, idx: 0, history: [], candidates: [],
+    candidateFor: "", showSummary: false,
+  };
+  editorOptimizeOpen = false;
+  _clearSnapCandidates();
+  const first = decisions.findIndex((d) => !d);
+  _otGoto(first >= 0 ? first : 0);
+  toast(`Optimize trail: ${chunks.length} chunk(s) to review — ` +
+    "decisions are staged, nothing changes until Apply all decisions.", "ok");
+}
+function _otGoto(idx) {
+  const st = editorOptimizeTrail;
+  if (!st) return;
+  st.idx = Math.max(0, Math.min(st.chunks.length - 1, idx));
+  st.candidates = [];
+  st.candidateFor = "";
+  st.showSummary = false;
+  const chunk = _otCurrent();
+  editorSelectedSegment = chunk.sIdx;
+  editorPointSelection = { sIdx: chunk.sIdx, start: chunk.start, end: chunk.end };
+  _previewSnapCandidate(null);
+  renderEditorGeometry();
+  _otRender();
+  if (editorMap && editorMapLoaded) {
+    const pts = editorSegments[chunk.sIdx].slice(chunk.start, chunk.end + 1);
+    const lons = pts.map((p) => p.lon), lats = pts.map((p) => p.lat);
+    editorMap.fitBounds(
+      [[Math.min(...lons), Math.min(...lats)],
+       [Math.max(...lons), Math.max(...lats)]],
+      { padding: 70, maxZoom: 17, duration: motionDuration(350) });
+  }
+}
+function _otRender() {
+  const panel = document.getElementById("ed-optimize-trail-panel");
+  if (!panel) return;
+  const st = editorOptimizeTrail;
+  panel.style.display = st ? "inline-flex" : "none";
+  if (!st) return;
+  const chunk = _otCurrent();
+  const decision = st.decisions[st.idx];
+  const decided = st.decisions.filter(Boolean).length;
+  document.getElementById("ed-ot-progress").textContent =
+    `Chunk ${st.idx + 1} of ${st.chunks.length} (${decided} decided)`;
+  const seg = editorSegments[chunk.sIdx];
+  const rangePts = seg.slice(chunk.start, chunk.end + 1);
+  const res = _optimizePointsJs(rangePts, chunk.suggested);
+  const reasons = [...new Set([...chunk.boundaryReasons, ...chunk.endReasons])]
+    .filter((r) => r !== "segment-start" && r !== "segment-end");
+  document.getElementById("ed-ot-chunk-info").textContent =
+    `Seg ${chunk.sIdx + 1} • ${chunk.kind} • ${chunk.pointCount} pts • ` +
+    `${chunk.lengthM} m • suggested ${chunk.suggested} pts ` +
+    `(−${chunk.removable}, max deviation ${res.maxDeviationM.toFixed(1)} m)` +
+    (chunk.waypointNames.length ? ` • 📍 ${chunk.waypointNames.join(", ")}` : "") +
+    (reasons.length ? ` • boundary: ${reasons.join(", ")}` : "") +
+    (decision ? ` • decision: ${decision.type}` +
+      (decision.candidateName ? ` (${decision.candidateName})` : "") : "");
+  const similar = st.chunks.filter((c, i) =>
+    !st.decisions[i] && c.similarityKey === chunk.similarityKey).length;
+  const setDis = (id, dis) => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = Boolean(dis);
+  };
+  setDis("btn-ed-ot-apply-suggested", chunk.removable <= 0);
+  setDis("btn-ed-ot-apply-similar", similar <= 0);
+  setDis("btn-ed-ot-undo-chunk", !st.history.length);
+  setDis("btn-ed-ot-back", st.idx <= 0);
+  const simBtn = document.getElementById("btn-ed-ot-apply-similar");
+  if (simBtn) simBtn.textContent =
+    `Apply suggested to all similar (${similar})`;
+  const summary = document.getElementById("ed-ot-summary");
+  if (summary) {
+    summary.style.display = st.showSummary ? "inline-flex" : "none";
+    if (st.showSummary) {
+      const sum = _summarizeOptimizeTrailJs(
+        editorSegments, st.chunks, st.decisions);
+      document.getElementById("ed-ot-summary-text").textContent =
+        `Summary: ${sum.geometry} geometry • ${sum.snap} snapped • ` +
+        `${sum.keep} kept • ${sum.skip} skipped • ${sum.undecided} undecided • ` +
+        `points ${sum.pointsBefore} → ${sum.pointsAfter} (−${sum.pointsRemoved}) • ` +
+        `distance ${sum.distanceDeltaM >= 0 ? "+" : "−"}${Math.abs(sum.distanceDeltaM)} m • ` +
+        `gain ${sum.gainDeltaM >= 0 ? "+" : "−"}${Math.abs(sum.gainDeltaM)} m`;
+      setDis("btn-ed-ot-finish", sum.geometry + sum.snap === 0);
+    }
+  }
+  const list = document.getElementById("ed-ot-snap-list");
+  if (list && !st.candidates.length) {
+    list.style.display = "none";
+    list.innerHTML = "";
+  }
+}
+function _otRecord(indices, decisionFor) {
+  const st = editorOptimizeTrail;
+  st.history.push(indices.map((i) => ({ idx: i, prev: st.decisions[i] })));
+  for (const i of indices) {
+    const decision = decisionFor(i);
+    st.decisions[i] = decision;
+    const key = _otChunkKey(st.chunks[i]);
+    if (decision && decision.type === "keep") editorOptimizeTrailKept.add(key);
+    else editorOptimizeTrailKept.delete(key);
+  }
+}
+function _otAdvance() {
+  const st = editorOptimizeTrail;
+  const next = st.decisions.findIndex((d, i) => !d && i > st.idx);
+  const wrap = next >= 0 ? next : st.decisions.findIndex((d) => !d);
+  if (wrap >= 0) _otGoto(wrap);
+  else {
+    st.showSummary = true;
+    _previewSnapCandidate(null);
+    _otRender();
+  }
+}
+function _otDecide(decision) {
+  const st = editorOptimizeTrail;
+  if (!st) return;
+  _otRecord([st.idx], () => decision);
+  _otAdvance();
+}
+function _otApplySimilar() {
+  const st = editorOptimizeTrail;
+  if (!st) return;
+  const chunk = _otCurrent();
+  const indices = st.chunks
+    .map((c, i) => i)
+    .filter((i) => !st.decisions[i] &&
+      st.chunks[i].similarityKey === chunk.similarityKey);
+  if (!indices.length) return;
+  _otRecord(indices, (i) => st.chunks[i].removable > 0
+    ? { type: "geometry", target: st.chunks[i].suggested }
+    : { type: "keep" });
+  toast(`Applied suggested to ${indices.length} similar ${chunk.kind} chunk(s).`, "ok");
+  _otAdvance();
+}
+function _otUndoChunk() {
+  const st = editorOptimizeTrail;
+  if (!st || !st.history.length) return;
+  const entry = st.history.pop();
+  for (const { idx, prev } of entry) {
+    st.decisions[idx] = prev;
+    const key = _otChunkKey(st.chunks[idx]);
+    if (prev && prev.type === "keep") editorOptimizeTrailKept.add(key);
+    else editorOptimizeTrailKept.delete(key);
+  }
+  _otGoto(entry[0].idx);
+}
+async function _otFindSnapCandidates() {
+  const st = editorOptimizeTrail;
+  const chunk = _otCurrent();
+  if (!st || !chunk) return;
+  const rangePts = editorSegments[chunk.sIdx].slice(chunk.start, chunk.end + 1);
+  const key = _otChunkKey(chunk);
+  const status = document.getElementById("ed-ot-status");
+  const btn = document.getElementById("btn-ed-ot-snap-find");
+  if (status) status.textContent = "Searching mapped trails/roads…";
+  if (btn) btn.disabled = true;
+  try {
+    const data = await api("/api/editor/snap-candidates", {
+      method: "POST",
+      body: JSON.stringify({
+        points: rangePts.map((p) => ({ lat: p.lat, lon: p.lon, ele: p.ele ?? null })),
+        trail_id: editorOriginal?.trail_id ?? null,
+        allow_highways: Boolean(document.getElementById("ed-ot-snap-highways")?.checked),
+      }),
+    });
+    if (!editorOptimizeTrail || _otChunkKey(_otCurrent()) !== key) return;
+    st.candidates = data.candidates || [];
+    st.candidateFor = key;
+    _otRenderSnapCandidates(data.source_notes || []);
+  } catch (err) {
+    if (status) status.textContent = `Snap search failed: ${err.message || err}`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+function _otRenderSnapCandidates(sourceNotes) {
+  const st = editorOptimizeTrail;
+  const list = document.getElementById("ed-ot-snap-list");
+  const status = document.getElementById("ed-ot-status");
+  if (!st || !list) return;
+  list.innerHTML = "";
+  const notes = sourceNotes.length ? ` ${sourceNotes.join(" ")}` : "";
+  if (!st.candidates.length) {
+    list.style.display = "none";
+    if (status) status.textContent =
+      `No mapped trail/road fits this chunk well enough — geometry optimize or Keep original is the safe option.${notes}`;
+    _previewSnapCandidate(null);
+    return;
+  }
+  if (status) status.textContent =
+    `${st.candidates.length} candidate(s), best fit first — hover/click to preview (cyan), Apply snap only when it follows the real trail.${notes}`;
+  for (const cand of st.candidates) {
+    const row = document.createElement("div");
+    row.className = "ed-snap-row";
+    row.dataset.snapId = cand.id;
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", "false");
+    row.tabIndex = 0;
+    const warn = cand.warnings.length
+      ? ` <span class="ed-snap-warn">⚠ ${escapeHtml(cand.warnings.join("; "))}</span>` : "";
+    row.innerHTML =
+      `<span class="ed-snap-rank">#${cand.rank}</span>` +
+      `<strong>${escapeHtml(cand.name)}</strong>` +
+      `<span class="ed-snap-chip">${escapeHtml(cand.sources.join(" + "))}</span>` +
+      `<span>${escapeHtml(cand.kind)} • fit ${cand.fit_score} • mean ${cand.mean_deviation_m} m / max ${cand.max_deviation_m} m • ` +
+      `${cand.coverage_pct}% covered • ${cand.point_count} pts • distance ${cand.distance_delta_m >= 0 ? "+" : "−"}${Math.abs(cand.distance_delta_m)} m</span>${warn}` +
+      `<button class="btn btn-sm btn-primary" type="button" data-ot-snap-apply="${cand.id}">Apply snap</button>`;
+    row.addEventListener("mouseenter", () => _previewSnapCandidate(cand));
+    row.addEventListener("focus", () => _previewSnapCandidate(cand));
+    row.addEventListener("click", (e) => {
+      if (e.target.closest("[data-ot-snap-apply]")) _otApplySnap(cand);
+      else _previewSnapCandidate(cand);
+    });
+    row.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault(); _previewSnapCandidate(cand);
+      }
+    });
+    list.appendChild(row);
+  }
+  list.style.display = "flex";
+  _previewSnapCandidate(st.candidates[0]);
+}
+function _otApplySnap(cand) {
+  const chunk = _otCurrent();
+  if (!chunk || !cand || cand.points.length < 2) return;
+  const rangePts = editorSegments[chunk.sIdx].slice(chunk.start, chunk.end + 1);
+  const interp = (field) => (frac) => {
+    const pos = frac * (rangePts.length - 1);
+    const lo = Math.floor(pos), hi = Math.min(rangePts.length - 1, lo + 1);
+    const a = rangePts[lo][field], b = rangePts[hi][field];
+    if (a == null || b == null) return a ?? b ?? null;
+    if (field === "time") {
+      const ta = Date.parse(a), tb = Date.parse(b);
+      return Number.isFinite(ta) && Number.isFinite(tb)
+        ? new Date(ta + (tb - ta) * (pos - lo)).toISOString() : a;
+    }
+    return a + (b - a) * (pos - lo);
+  };
+  const eleAt = interp("ele"), timeAt = interp("time"), hrAt = interp("hr");
+  const points = cand.points.map((p, i) => {
+    if (i === 0) return { ...rangePts[0] };
+    if (i === cand.points.length - 1) return { ...rangePts[rangePts.length - 1] };
+    const frac = i / (cand.points.length - 1);
+    return { lat: p.lat, lon: p.lon,
+      ele: p.ele != null ? p.ele : eleAt(frac),
+      time: timeAt(frac), hr: hrAt(frac) };
+  });
+  _otDecide({ type: "snap", points, candidateName: cand.name,
+    candidateKind: cand.kind, sources: cand.sources });
+}
+function _otFinish() {
+  const st = editorOptimizeTrail;
+  if (!st) return;
+  const sum = _summarizeOptimizeTrailJs(editorSegments, st.chunks, st.decisions);
+  if (sum.geometry + sum.snap === 0) {
+    _cancelOptimizeTrail();
+    toast("Optimize trail: no geometry/snap decisions to apply.", "ok");
+    return;
+  }
+  _editorPushUndo(); // one undo step for the whole trail
+  const affected = new Set(st.chunks
+    .filter((c, i) => st.decisions[i] &&
+      (st.decisions[i].type === "geometry" || st.decisions[i].type === "snap"))
+    .map((c) => c.sIdx));
+  editorSegments = _applyOptimizeTrailDecisionsJs(
+    editorSegments, st.chunks, st.decisions);
+  affected.forEach((i) => _markSegmentModified(i));
+  editorOptimizeTrail = null;
+  editorPointSelection = null;
+  editorOptimizeOpen = false;
+  _previewSnapCandidate(null);
+  _otRender();
+  syncEditorTrimSliders();
+  renderEditorGeometry();
+  toast(`Optimize trail applied: points ${sum.pointsBefore} → ${sum.pointsAfter} ` +
+    `(−${sum.pointsRemoved}), ${sum.geometry} geometry, ${sum.snap} snapped, ` +
+    `${sum.keep} kept, ${sum.skip} skipped. One Undo restores exactly.`, "ok");
+}
+function _cancelOptimizeTrail() {
+  editorOptimizeTrail = null;
+  editorPointSelection = null;
+  _previewSnapCandidate(null);
+  const status = document.getElementById("ed-ot-status");
+  if (status) status.textContent = "";
+  _otRender();
+  renderEditorGeometry();
+}
+
+function _planFullTrailOptimize(segments, waypoints) {
+  return _planOptimizeTrailChunksJs(segments, waypoints || []);
 }
 if (typeof window !== "undefined") {
   window.FindTrailsOptimize = {
     optimizeRange: _optimizePointsJs,
     planFullTrailOptimize: _planFullTrailOptimize,
+    planTrailChunks: _planOptimizeTrailChunksJs,
+    applyTrailDecisions: _applyOptimizeTrailDecisionsJs,
+    summarizeTrail: _summarizeOptimizeTrailJs,
     findSnapCandidates: _findSnapCandidates,
   };
 }
@@ -13701,6 +14323,8 @@ window.openGpxEditor = async (trailId) => {
   editorSelectedSegment = -1;
   editorPointSelection = null;
   editorOptimizeOpen = false;
+  editorOptimizeTrail = null;
+  editorOptimizeTrailKept = new Set();
   editorSegmentTrims = [];
   _editorCleanSnapshot = null;
   closeEditorWaypointPopover();
@@ -13733,6 +14357,8 @@ window.openGpxEditor = async (trailId) => {
     editorSelectedSegment = -1;
     editorPointSelection = null;
     editorOptimizeOpen = false;
+    editorOptimizeTrail = null;
+    _otRender();
     editorSegmentTrims = editorSegments.map(() => ({ start: 0, end: 0 }));
     editorLastClickLngLat = null;
     editorSplitArmed = false;
@@ -13807,6 +14433,9 @@ function closeEditorModal() {
   _syncCenterCutPreviewUI();
   editorSpaceHeld = false;
   editorSelectedVertex = null;
+  editorOptimizeTrail = null;
+  editorPointSelection = null;
+  _otRender();
   if (typeof tripsState !== "undefined") {
     tripsState.editingMemberContext = null;
   }
@@ -14300,6 +14929,34 @@ document.getElementById("btn-ed-optimize-points")?.addEventListener("click", () 
 document.getElementById("ed-optimize-target")?.addEventListener("input", _syncOptimizePointsUI);
 document.getElementById("btn-ed-optimize-apply")?.addEventListener("click", _applyOptimizePoints);
 document.getElementById("btn-ed-snap-find")?.addEventListener("click", _findSnapCandidates);
+document.getElementById("btn-ed-optimize-trail")?.addEventListener("click", _startOptimizeTrail);
+document.getElementById("btn-ed-ot-apply-suggested")?.addEventListener("click", () => {
+  const chunk = _otCurrent();
+  if (chunk) _otDecide({ type: "geometry", target: chunk.suggested });
+});
+document.getElementById("btn-ed-ot-snap-find")?.addEventListener("click", _otFindSnapCandidates);
+document.getElementById("btn-ed-ot-keep")?.addEventListener("click", () => _otDecide({ type: "keep" }));
+document.getElementById("btn-ed-ot-skip")?.addEventListener("click", () => _otDecide({ type: "skip" }));
+document.getElementById("btn-ed-ot-apply-similar")?.addEventListener("click", _otApplySimilar);
+document.getElementById("btn-ed-ot-undo-chunk")?.addEventListener("click", _otUndoChunk);
+document.getElementById("btn-ed-ot-back")?.addEventListener("click", () => {
+  if (editorOptimizeTrail) _otGoto(editorOptimizeTrail.idx - 1);
+});
+document.getElementById("btn-ed-ot-summary")?.addEventListener("click", () => {
+  if (!editorOptimizeTrail) return;
+  editorOptimizeTrail.showSummary = true;
+  _otRender();
+});
+document.getElementById("btn-ed-ot-review")?.addEventListener("click", () => {
+  if (!editorOptimizeTrail) return;
+  const first = editorOptimizeTrail.decisions.findIndex((d) => !d);
+  _otGoto(first >= 0 ? first : 0);
+});
+document.getElementById("btn-ed-ot-finish")?.addEventListener("click", _otFinish);
+document.getElementById("btn-ed-ot-cancel")?.addEventListener("click", () => {
+  _cancelOptimizeTrail();
+  toast("Optimize trail cancelled — staged decisions discarded, trail unchanged.", "ok");
+});
 document.getElementById("btn-ed-optimize-cancel")?.addEventListener("click", () => {
   editorOptimizeOpen = false;
   _clearSnapCandidates();

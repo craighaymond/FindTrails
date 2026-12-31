@@ -1381,6 +1381,30 @@
           <button class="btn btn-sm btn-primary" id="btn-ed-center-apply" type="button" disabled>✓ Apply Cut</button>
           <button class="btn btn-sm btn-ghost" id="btn-ed-center-cancel" type="button">✕ Cancel</button>
         </span>
+        <button class="btn btn-sm" id="btn-ed-optimize-trail" type="button" title="Step through the whole trail chunk by chunk: geometry-optimize or snap each chunk, keep or skip, then apply all decisions with one undo">✦ Optimize trail</button>
+        <span class="small" id="ed-optimize-trail-panel" style="display:none;align-items:center;gap:6px;flex-wrap:wrap;padding:2px 8px;border-radius:6px;background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.55);flex-basis:100%;">
+          <strong id="ed-ot-progress" aria-live="polite"></strong>
+          <span id="ed-ot-chunk-info" aria-live="polite"></span>
+          <span class="muted" id="ed-ot-status" aria-live="polite"></span>
+          <span style="flex-basis:100%;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-sm btn-primary" id="btn-ed-ot-apply-suggested" type="button">✓ Apply suggested</button>
+            <button class="btn btn-sm" id="btn-ed-ot-snap-find" type="button" title="Find mapped trails/roads this chunk could snap to — preview first, nothing changes until you apply">🧲 Snap candidates…</button>
+            <label class="small"><input type="checkbox" id="ed-ot-snap-highways" /> include larger roads</label>
+            <button class="btn btn-sm" id="btn-ed-ot-keep" type="button" title="Keep this chunk exactly as-is and mark it reviewed (not re-asked this session)">Keep original</button>
+            <button class="btn btn-sm btn-ghost" id="btn-ed-ot-skip" type="button" title="Defer this chunk — it stays unreviewed and is offered again next run">Skip</button>
+            <button class="btn btn-sm" id="btn-ed-ot-apply-similar" type="button" title="Apply the suggested geometry optimization to every remaining chunk of the same kind">Apply suggested to all similar</button>
+            <button class="btn btn-sm btn-ghost" id="btn-ed-ot-undo-chunk" type="button" title="Undo the last chunk decision">↶ Undo chunk</button>
+            <button class="btn btn-sm btn-ghost" id="btn-ed-ot-back" type="button">← Back</button>
+            <button class="btn btn-sm" id="btn-ed-ot-summary" type="button">Summary</button>
+            <button class="btn btn-sm btn-ghost" id="btn-ed-ot-cancel" type="button">✕ Cancel</button>
+          </span>
+          <span id="ed-ot-snap-list" style="flex-basis:100%;display:none;flex-direction:column;gap:4px;max-height:240px;overflow:auto;" role="listbox" aria-label="Snap-to candidates for this chunk, best fit first"></span>
+          <span id="ed-ot-summary" style="flex-basis:100%;display:none;align-items:center;gap:6px;flex-wrap:wrap;" aria-live="polite">
+            <span id="ed-ot-summary-text"></span>
+            <button class="btn btn-sm btn-primary" id="btn-ed-ot-finish" type="button">✓ Apply all decisions</button>
+            <button class="btn btn-sm btn-ghost" id="btn-ed-ot-review" type="button">Back to review</button>
+          </span>
+        </span>
         <button class="btn btn-sm" id="btn-ed-optimize-points" type="button" style="display:none;" title="Reduce the selected points while fitting the path shape">✦ Optimize points</button>
         <span class="small" id="ed-optimize-panel" style="display:none;align-items:center;gap:6px;flex-wrap:wrap;padding:2px 8px;border-radius:6px;background:rgba(250,204,21,0.12);border:1px solid rgba(250,204,21,0.5);">
           <label>Keep <input type="number" id="ed-optimize-target" min="2" value="2" style="width:64px;" aria-label="Target point count" /> pts</label>

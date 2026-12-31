@@ -25,6 +25,7 @@ from __future__ import annotations
 import base64
 import glob
 import json
+import math
 import os
 import re
 import socket
@@ -106,7 +107,33 @@ def persona_fixtures() -> dict[str, bytes]:
         (33.405, -111.89, 335), (33.40, -111.89, 320),
         (33.40, -111.895, 310), (33.40, -111.90, 300),
     ]
+    # Multi-segment real-trail-style fixture for Optimize trail:
+    # dense straight (waypoint boundary), curve, switchbacks,
+    # disconnected recording-gap segment.
+    ot_straight = [(33.5210 + i * 0.00018, -111.9720 + i * 0.00005,
+                    430 + i * 6) for i in range(31)]
+    ot_curve = []
+    for i in range(41):
+        a = math.radians(-70 + i * 3.0)
+        ot_curve.append((33.5330 + math.sin(a) * 0.003,
+                         -111.9650 + math.cos(a) * 0.003, 680 + i))
+    ot_switch = []
+    _lat, _lon = 33.5400, -111.9600
+    for leg in range(4):
+        step = 0.00012 if leg % 2 == 0 else -0.00012
+        for _i in range(9):
+            ot_switch.append((_lat, _lon, 760 + len(ot_switch) * 3))
+            _lon += step
+        _lat += 0.00025
+    ot_disc = [(33.5600 + i * 0.0004, -111.9400 + i * 0.0003,
+                900 + i * 8) for i in range(12)]
     return {
+        "optimizetrail": _gpx(
+            "Echo Canyon Optimize Trail",
+            [ot_straight, ot_curve, ot_switch, ot_disc],
+            waypoints=[(ot_straight[15][0], ot_straight[15][1], 520,
+                        "Saddle", "Summit")],
+            times=True),
         "closedloop": _gpx("Closed Loop", [closed], times=True),
         "hiker": _gpx(
             "Hiker AllTrails Export", [hiker],
@@ -776,4 +803,93 @@ def test_p0_15_snap_to_candidates(editor):
     page.click("#btn-ed-undo")
     page.wait_for_timeout(300)
     assert flat(sequence(page)) == before, "undo did not restore exact sequence"
+    close_editor(editor)
+
+
+def test_p0_16_optimize_trail_chunk_stepper(editor):
+    """Whole-trail Optimize: chunk stepper on a multi-segment real-
+    trail-style fixture. Decisions staged (no mutation while stepping),
+    geometry/snap/keep/skip/apply-all-similar/per-chunk-undo, summary,
+    finish applies with ONE undo restoring the exact sequence."""
+    import app.database as database
+
+    straight = [(33.5210 + i * 0.00018, -111.9720 + i * 0.00005)
+                for i in range(31)]
+    coords = [[lon + 0.0001, lat] for lat, lon in straight[15:31]]
+    database.upsert_discovered_trails([{
+        "cache_key": "p0-ot-snap-trail", "source": "official",
+        "source_id": "p0-ot-snap", "source_label": "Official source",
+        "name": "Mapped Saddle Trail", "country": "United States",
+        "state": "Arizona", "region": "", "distance_km": 0.4,
+        "route_type": "One-Way", "difficulty": "", "surface": "",
+        "activities": "[]", "description": "", "url": "",
+        "min_lat": min(c[1] for c in coords), "max_lat": max(c[1] for c in coords),
+        "min_lon": min(c[0] for c in coords), "max_lon": max(c[0] for c in coords),
+        "start_lat": coords[0][1], "start_lon": coords[0][0],
+        "geojson": json.dumps({"type": "LineString", "coordinates": coords}),
+    }])
+    page = open_editor(editor, "optimizetrail")
+    before = sequence(page)
+    assert len(before) == 4  # disconnected segments preserved
+    page.click("#btn-ed-optimize-trail")
+    page.wait_for_timeout(500)
+    assert "Chunk 1 of 7" in page.inner_text("#ed-ot-progress")
+    info = page.inner_text("#ed-ot-chunk-info")
+    assert "straight" in info and "Saddle" in info, info
+    assert sequence(page) == before, "stepper mutated before decisions"
+    # Chunk 1: geometry suggested (staged only).
+    page.click("#btn-ed-ot-apply-suggested")
+    page.wait_for_timeout(400)
+    assert "Chunk 2 of 7" in page.inner_text("#ed-ot-progress")
+    assert sequence(page) == before, "staged decision mutated geometry"
+    # Chunk 2: snap candidates, preview, apply snap (staged).
+    page.click("#btn-ed-ot-snap-find")
+    page.wait_for_selector("#ed-ot-snap-list .ed-snap-row", timeout=30000)
+    rows = page.inner_text("#ed-ot-snap-list")
+    assert "Mapped Saddle Trail" in rows or "Official source" in rows, rows
+    assert sequence(page) == before, "snap preview mutated geometry"
+    shot(editor, "16-optimize-trail")
+    page.click("[data-ot-snap-apply]")
+    page.wait_for_timeout(400)
+    assert "Chunk 3 of 7" in page.inner_text("#ed-ot-progress")
+    assert "curve" in page.inner_text("#ed-ot-chunk-info")
+    # Chunk 3: keep original. Chunk 4: skip, undo chunk, skip again.
+    page.click("#btn-ed-ot-keep")
+    page.wait_for_timeout(400)
+    assert "Chunk 4 of 7" in page.inner_text("#ed-ot-progress")
+    page.click("#btn-ed-ot-skip")
+    page.wait_for_timeout(400)
+    assert "Chunk 5 of 7" in page.inner_text("#ed-ot-progress")
+    assert "switchback" in page.inner_text("#ed-ot-chunk-info")
+    page.click("#btn-ed-ot-undo-chunk")
+    page.wait_for_timeout(400)
+    assert "Chunk 4 of 7" in page.inner_text("#ed-ot-progress")
+    page.click("#btn-ed-ot-skip")
+    page.wait_for_timeout(400)
+    # Chunk 5 (switchback): apply suggested to all similar.
+    page.click("#btn-ed-ot-apply-similar")
+    page.wait_for_timeout(400)
+    assert "Chunk 6 of 7" in page.inner_text("#ed-ot-progress")
+    # Chunks 6+7 are similar straights: one click decides both -> summary.
+    page.click("#btn-ed-ot-apply-similar")
+    page.wait_for_timeout(400)
+    summary = page.inner_text("#ed-ot-summary-text")
+    assert "4 geometry" in summary and "1 snapped" in summary, summary
+    assert "1 kept" in summary and "1 skipped" in summary, summary
+    assert sequence(page) == before, "summary mutated before finish"
+    shot(editor, "16-optimize-trail-summary")
+    page.click("#btn-ed-ot-finish")
+    page.wait_for_timeout(500)
+    after = sequence(page)
+    assert len(after) == 4, "segment count changed"
+    assert sum(len(s) for s in after) < sum(len(s) for s in before)
+    for orig, new in zip(before, after):
+        assert new[0] == orig[0] and new[-1] == orig[-1], "endpoint moved"
+    assert after[1] == before[1], "kept curve segment changed"
+    # Skipped chunk (switchback segment head) survives exact as prefix.
+    assert after[2][:10] == before[2][:10], "skipped chunk changed"
+    # ONE undo restores the whole trail exactly.
+    page.click("#btn-ed-undo")
+    page.wait_for_timeout(400)
+    assert sequence(page) == before, "one undo did not restore exact trail"
     close_editor(editor)
