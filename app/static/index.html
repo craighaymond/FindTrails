@@ -134,6 +134,7 @@
               <button type="button" class="filter-chip" aria-pressed="false" data-chip="short">&lt; 5 mi</button>
               <button type="button" class="filter-chip" aria-pressed="false" data-chip="long">5+ mi</button>
               <button type="button" class="filter-chip" aria-pressed="false" data-chip="rated">Rated ★</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="recent" title="Trails downloaded or added in the last 30 days">Recent</button>
             </div>
             <div class="chip-bar difficulty-chips" id="library-diff-chips" role="group" aria-label="Filter by difficulty">
               <span class="diff-chips-label">Difficulty:</span>
@@ -142,6 +143,10 @@
               <button type="button" class="filter-chip" aria-pressed="false" data-diff-tier="black" title="Hard trails: black diamond pistes, MTB S3, hard/alpine hiking. Click to show only selected difficulty tiers."><span class="diff-sym diff-black">◆</span> Hard <span class="diff-count" data-diff-count="black">(0)</span></button>
               <button type="button" class="filter-chip" aria-pressed="false" data-diff-tier="double" title="Expert trails: double black pistes, MTB S4+, very hard/expert hiking. Click to show only selected difficulty tiers."><span class="diff-sym diff-double">◆◆</span> Expert <span class="diff-count" data-diff-count="double">(0)</span></button>
               <button type="button" class="filter-chip" aria-pressed="false" data-diff-tier="unknown" title="Show trails with no difficulty data">? Unknown <span class="diff-count" data-diff-count="unknown">(0)</span></button>
+            </div>
+            <div class="filter-row" id="lib-batch-actions">
+              <button class="btn btn-sm" id="btn-lib-group-filtered" type="button" title="Add every trail matching the current filters (e.g. Ski + Easy/Moderate, or Recent) to a device group">Add filtered to group…</button>
+              <button class="btn btn-sm" id="btn-lib-send-filtered" type="button" title="Send every trail matching the current filters to a device">Send filtered…</button>
             </div>
           </div>
         </div>
@@ -901,6 +906,7 @@
                 <button type="button" class="filter-chip" aria-pressed="false" data-chip="short">&lt; 5 mi</button>
                 <button type="button" class="filter-chip" aria-pressed="false" data-chip="long">5+ mi</button>
                 <button type="button" class="filter-chip" aria-pressed="false" data-chip="rated">Rated ★</button>
+                <button type="button" class="filter-chip" aria-pressed="false" data-chip="recent" title="Trails downloaded or added in the last 30 days">Recent</button>
               </div>
               <div class="chip-bar difficulty-chips" id="devnav-diff-chips" role="group" aria-label="Filter by difficulty">
                 <span class="diff-chips-label">Difficulty:</span>

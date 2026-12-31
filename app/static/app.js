@@ -3592,6 +3592,11 @@ function _sortLibraryTrails(list, sortOverride) {
   return arr;
 }
 
+function _isRecentTrail(t) {
+  const ms = t?.created_at ? Date.parse(t.created_at) : NaN;
+  return Number.isFinite(ms) && Date.now() - ms <= 30 * 24 * 3600 * 1000;
+}
+
 const libFilterState = _createChipFilterState();
 const discoverFilterState = _createChipFilterState();
 const exploreFilterState = _createChipFilterState();
@@ -3603,7 +3608,9 @@ function getFilteredLibraryTrails() {
     const rt = (t.route_type || "One-Way").toLowerCase();
     const isDev = String(t.source || "").startsWith("device");
     const isCust = _isCustomTrail(t);
-    const blob = `${t.name || ""} ${t.source || ""} ${t.notes || ""}`.toLowerCase();
+    const acts = Array.isArray(t.activities) ? t.activities.join(" ")
+      : String(t.activities || "");
+    const blob = `${t.name || ""} ${t.source || ""} ${t.notes || ""} ${acts}`.toLowerCase();
     const hasKind = (k) =>
       k === "hiking"
         ? !/4wd|4x4|jeep|ohv|atv|ski|snow/.test(blob) || /hik|walk|foot/.test(blob)
@@ -3622,6 +3629,7 @@ function getFilteredLibraryTrails() {
     if (mode === "short" && mi >= 5) return false;
     if (mode === "long" && mi < 5) return false;
     if (mode === "rated" && !(Number(t.user_rating || 0) > 0)) return false;
+    if (mode === "recent" && !_isRecentTrail(t)) return false;
     if (!_matchesDifficulty(libFilterState, t.difficulty)) return false;
     const groupFilter = document.getElementById("filter-device-group")?.value || "";
     if (groupFilter && !(window._deviceGroupMemberships?.[String(t.id)] || [])
@@ -3775,6 +3783,14 @@ function renderTrailList() {
   const el = document.getElementById("trail-list");
   const initialLoading = !state.libraryLoaded && !state.libraryLoadError;
   _setAriaBusy(el, initialLoading || (state.libraryLoading && !state.trails.length));
+  for (const [id, label] of [["btn-lib-group-filtered", "Add filtered to group"],
+                             ["btn-lib-send-filtered", "Send filtered"]]) {
+    const btn = document.getElementById(id);
+    if (btn) {
+      btn.textContent = `${label} (${visibleAll.length})…`;
+      btn.disabled = visibleAll.length === 0;
+    }
+  }
   document.getElementById("lib-count").textContent = initialLoading
     ? "Loading trails…"
     : `${visibleAll.length} trail${visibleAll.length === 1 ? "" : "s"}`;
@@ -10112,7 +10128,7 @@ async function refreshUsbDevices() {
   }
 }
 
-window.openSendModal = (trailId = null) => {
+window.openSendModal = (trailId = null, opts = {}) => {
   sendSelectedIds.clear();
   const filterInput = document.getElementById("send-trail-filter");
   if (filterInput) filterInput.value = "";
@@ -10130,7 +10146,9 @@ window.openSendModal = (trailId = null) => {
     sendBulkMode = true;
     if (picker) picker.classList.remove("hidden");
     const filtered = getFilteredLibraryTrails();
-    if (state.selectedTrailId && allTrails.some((x) => x.id === state.selectedTrailId)) {
+    if (opts.filtered) {
+      for (const t of filtered) sendSelectedIds.add(t.id);
+    } else if (state.selectedTrailId && allTrails.some((x) => x.id === state.selectedTrailId)) {
       sendSelectedIds.add(state.selectedTrailId);
     } else if (filtered.length > 0 && filtered.length < allTrails.length) {
       for (const t of filtered) sendSelectedIds.add(t.id);
@@ -24971,6 +24989,7 @@ function _devnavFilteredLibrary() {
     if (mode === "short" && mi >= 5) return false;
     if (mode === "long" && mi < 5) return false;
     if (mode === "rated" && !(Number(t.user_rating || 0) > 0)) return false;
+    if (mode === "recent" && !_isRecentTrail(t)) return false;
     if (!_matchesDifficulty(devnavFilterState, t.difficulty)) return false;
     if (q && !`${blob} ${t.filename || ""} ${t.country || ""} ${t.state || ""}`
         .toLowerCase().includes(q)) return false;
@@ -25256,6 +25275,11 @@ document.getElementById("devnav-add-to-group")?.addEventListener("click", () =>
 document.getElementById("btn-lib-add-to-group")?.addEventListener("click", () =>
   window.addTrailsToDeviceGroupPrompt(
     state.selectedTrailId ? [Number(state.selectedTrailId)] : []));
+document.getElementById("btn-lib-group-filtered")?.addEventListener("click", () =>
+  window.addTrailsToDeviceGroupPrompt(
+    getFilteredLibraryTrails().map((t) => Number(t.id))));
+document.getElementById("btn-lib-send-filtered")?.addEventListener("click", () =>
+  window.openSendModal(null, { filtered: true }));
 document.getElementById("filter-device-group")?.addEventListener("change", () => {
   if (typeof renderLibraryList === "function") renderLibraryList();
 });
