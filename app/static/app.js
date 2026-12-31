@@ -3544,8 +3544,9 @@ function _fmtAddedDateShort(iso) {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 
-function _sortLibraryTrails(list) {
-  const sortBy = document.getElementById("lib-sort")?.value || "location";
+function _sortLibraryTrails(list, sortOverride) {
+  const sortBy = sortOverride
+    || document.getElementById("lib-sort")?.value || "location";
   if (sortBy === "location") return list;
   const arr = [...list];
   const tsOf = (t) => {
@@ -24810,6 +24811,41 @@ const DEVNAV_FOLDER_KEY = "findtrails.devnav.watchFolder";
 let devnavState = { library: [], courses: [], activities: [], stats: null,
                     targetDir: "", libSel: new Set(), devSel: new Set(),
                     loaded: false };
+/* Left pane reuses the My Trails standard filters: tri-state trail-type
+   chips, difficulty tiers, and the same sort options. */
+const devnavFilterState = _createChipFilterState();
+function _devnavFilteredLibrary() {
+  const q = (document.getElementById("devnav-library-search")?.value || "")
+    .trim().toLowerCase();
+  const mode = devnavFilterState.mode;
+  const filtered = devnavState.library.filter((t) => {
+    const mi = Number(t.distance_km || 0) * 0.621371;
+    const rt = String(t.route_type || "One-Way").toLowerCase();
+    const acts = Array.isArray(t.activities) ? t.activities.join(" ")
+      : String(t.activities || "");
+    const blob = `${t.name || ""} ${t.source || ""} ${t.notes || ""} ${acts}`
+      .toLowerCase();
+    const hasKind = (k) =>
+      k === "hiking"
+        ? !/4wd|4x4|jeep|ohv|atv|ski|snow/.test(blob) || /hik|walk|foot/.test(blob)
+        : _matchesTrailTypeBlob(k, blob);
+    for (const inc of devnavFilterState.include) if (!hasKind(inc)) return false;
+    for (const exc of devnavFilterState.exclude) if (hasKind(exc)) return false;
+    if (mode === "custom" && !_isCustomTrail(t)) return false;
+    if (mode === "device" && !t.on_device) return false;
+    if (mode === "loop" && rt !== "loop") return false;
+    if (mode === "oneway" && rt !== "one-way") return false;
+    if (mode === "short" && mi >= 5) return false;
+    if (mode === "long" && mi < 5) return false;
+    if (mode === "rated" && !(Number(t.user_rating || 0) > 0)) return false;
+    if (!_matchesDifficulty(devnavFilterState, t.difficulty)) return false;
+    if (q && !`${blob} ${t.filename || ""} ${t.country || ""} ${t.state || ""}`
+        .toLowerCase().includes(q)) return false;
+    return true;
+  });
+  return _sortLibraryTrails(filtered,
+    document.getElementById("devnav-sort")?.value || "location");
+}
 
 function _devnavFmtBytes(n) {
   if (n == null) return "unknown";
@@ -24876,9 +24912,9 @@ function renderDeviceNavigator() {
     ${bar}
     <div class="muted small">Storage free ${_devnavFmtBytes(storage.free_bytes)} of ${_devnavFmtBytes(storage.total_bytes)} · refreshed ${s.refreshed_at ? new Date(s.refreshed_at).toLocaleTimeString() : ""}</div>`;
 
-  const q = (document.getElementById("devnav-library-search")?.value || "").toLowerCase();
-  const lib = devnavState.library.filter((t) =>
-    !q || String(t.name).toLowerCase().includes(q));
+  _updateDifficultyCounts("#devnav-diff-chips",
+    devnavState.library.map((t) => t.difficulty));
+  const lib = _devnavFilteredLibrary();
   document.getElementById("devnav-library-list").innerHTML = lib.length
     ? lib.map((t) => `<label class="devnav-row" draggable="true" data-drag-kind="library" data-drag-id="${t.id}">
         <input type="checkbox" class="devnav-lib-check" data-id="${t.id}" ${devnavState.libSel.has(t.id) ? "checked" : ""} aria-label="Select ${escapeHtml(t.name)} to send" />
@@ -24886,9 +24922,11 @@ function renderDeviceNavigator() {
         <span class="devnav-row-meta">${[t.distance_km != null ? `${Number(t.distance_km).toFixed(1)} km` : null, t.source || null, t.filename].filter(Boolean).map(escapeHtml).join(" · ")}</span>
         ${t.on_device ? `<span class="device-course-badges"><span class="device-course-badge ok">✓ On device</span></span>` : ""}</span>
       </label>`).join("")
-    : `<div class="empty-state small">No trails in My Trails${q ? " match that search" : ""}.</div>`;
+    : `<div class="empty-state small">${devnavState.library.length
+        ? "No trails match those filters." : "No trails in My Trails."}</div>`;
   document.getElementById("devnav-library-count").textContent =
-    `${devnavState.libSel.size} selected · ${devnavState.library.length} in FindTrails`;
+    `${devnavState.libSel.size} selected · showing ${lib.length} of ` +
+    `${devnavState.library.length} in FindTrails`;
 
   const devRow = (c) => `<label class="devnav-row" draggable="true" data-drag-kind="device" data-drag-id="${escapeHtml(c.file_path)}">
       <input type="checkbox" class="devnav-dev-check" data-path="${escapeHtml(c.file_path)}" ${devnavState.devSel.has(c.file_path) ? "checked" : ""} aria-label="Select ${escapeHtml(c.name)}" />
@@ -24994,6 +25032,11 @@ document.getElementById("devnav-choose-folder")?.addEventListener("click", () =>
 });
 document.getElementById("devnav-library-search")
   ?.addEventListener("input", renderDeviceNavigator);
+_wireTriStateChipBar("#devnav-chips", devnavFilterState, renderDeviceNavigator);
+_wireDifficultyChipBar("#devnav-diff-chips", devnavFilterState,
+  renderDeviceNavigator);
+document.getElementById("devnav-sort")
+  ?.addEventListener("change", renderDeviceNavigator);
 document.addEventListener("change", (e) => {
   const cb = e.target;
   if (!cb.classList) return;

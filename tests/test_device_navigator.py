@@ -186,3 +186,58 @@ def test_navigator_wiring():
     assert "loadDeviceNavigator" in app_js
     assert '@app.get("/api/devices/navigator")' in main
     assert '@app.post("/api/devices/navigator/delete")' in main
+
+
+def test_navigator_library_payload_has_filter_sort_fields(tmp_path):
+    """Left-pane standard filters/sort need difficulty/type/sort fields."""
+    root = make_device(tmp_path)
+    lib = library_with_alpha(tmp_path)
+    lib[0].update({
+        "difficulty": "Blue", "activities": ["hiking"],
+        "route_type": "Loop", "elevation_gain_m": 320,
+        "user_rating": 5, "is_custom": True, "notes": "scramble",
+        "country": "United States", "state": "Arizona",
+        "created_at": "2026-12-01T00:00:00Z",
+    })
+    out = dn.navigator_state(root_dir=str(root), library_trails=lib)
+    row = out["library"][0]
+    assert row["difficulty"] == "Blue"
+    assert row["activities"] == ["hiking"]
+    assert row["route_type"] == "Loop"
+    assert row["elevation_gain_m"] == 320
+    assert row["user_rating"] == 5
+    assert row["is_custom"] is True
+    assert row["country"] == "United States"
+    assert row["state"] == "Arizona"
+    assert row["created_at"] == "2026-12-01T00:00:00Z"
+
+
+def test_navigator_left_pane_reuses_my_trails_filters_and_sort():
+    import re
+    root = Path(__file__).resolve().parent.parent
+    index = (root / "app/static/index.html").read_text()
+    app_js = (root / "app/static/app.js").read_text()
+    # Same trail-type + difficulty chips and sort options as My Trails.
+    for chip in ("all", "custom", "device", "hiking", "bike", "horse",
+                 "ohv", "ski", "loop", "oneway", "short", "long", "rated"):
+        assert f'data-chip="{chip}"' in index
+    assert 'id="devnav-chips"' in index
+    assert 'id="devnav-diff-chips"' in index
+    for tier in ("green", "blue", "black", "double", "unknown"):
+        assert f'data-diff-tier="{tier}"' in index
+        assert f'data-diff-count="{tier}"' in index
+
+    def sort_options(select_id):
+        block = re.search(
+            rf'<select id="{select_id}".*?</select>', index, re.S).group(0)
+        return re.findall(r'<option value="([^"]+)"', block)
+
+    assert sort_options("devnav-sort") == sort_options("lib-sort")
+    # Reused My Trails machinery, not a parallel implementation.
+    assert "_wireTriStateChipBar(\"#devnav-chips\", devnavFilterState" in app_js
+    assert "_wireDifficultyChipBar(\"#devnav-diff-chips\", devnavFilterState" in app_js
+    assert "_updateDifficultyCounts(\"#devnav-diff-chips\"" in app_js
+    assert "_matchesDifficulty(devnavFilterState, t.difficulty)" in app_js
+    assert "_sortLibraryTrails(filtered," in app_js
+    assert 'document.getElementById("devnav-sort")' in app_js
+    assert "showing ${lib.length} of" in app_js

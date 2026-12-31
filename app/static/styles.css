@@ -3807,6 +3807,10 @@ input[type="checkbox"] { width: 16px; height: 16px; flex-shrink: 0; }
 .devnav-pane.drop-hover { outline: 2px dashed #22c55e; outline-offset: -6px; }
 .devnav-pane-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
 .devnav-pane-head h3 { margin: 0; }
+.devnav-filters { padding: 9px 12px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 7px; }
+.devnav-filters .chip-bar { flex-wrap: wrap; }
+.devnav-sort-row { display: flex; align-items: center; gap: 9px; }
+.devnav-sort-row select { flex: 1; min-width: 0; }
 .devnav-stats { padding: 10px 12px; border-bottom: 1px solid var(--border); line-height: 1.5; }
 .devnav-stats .devnav-device-name { font-size: 16px; font-weight: 700; }
 .devnav-list { flex: 1; overflow-y: auto; min-height: 180px; }
