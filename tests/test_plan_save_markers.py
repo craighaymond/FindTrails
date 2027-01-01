@@ -167,6 +167,11 @@ def test_marker_and_save_wiring_frontend():
     html = (root / "app/static/index.html").read_text(encoding="utf-8")
     js = (root / "app/static/app.js").read_text(encoding="utf-8")
     assert 'id="btn-ed-save"' in html and 'id="btn-ed-save-as"' in html
+    # Save As New GPX is the primary (green) action; overwriting the
+    # original is muted/discouraged (Craig 2027-01-01).
+    assert 'class="btn btn-primary" id="btn-ed-save-as"' in html
+    assert 'class="btn btn-ghost" id="btn-ed-save"' in html
+    assert "Save (overwrite)" in html
     assert 'id="btn-trip-save-gpx-as"' in html
     assert "_saveEditorTrail(\"overwrite\")" in js
     assert "_saveEditorTrail(\"as_new\")" in js

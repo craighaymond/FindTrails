@@ -167,7 +167,9 @@ def test_fidelity_ui_wiring_clean_presentation():
         assert needle in HTML, needle
     for needle in ("_optimizationFidelityJs", "_trailOptimizationFidelityJs",
                    "_fidelityHtml", "Chunk fidelity (suggested)",
-                   "Whole-trail fidelity", "fidelity ",
+                   "Whole-trail fidelity", "fidelity ", "Scoring (approx):",
+                   "safety ${f.risk.score}", "Chunk fidelity (staged)",
+                   "pts (staged — applies at Finish)",
                    "optimizationFidelity:", "trailOptimizationFidelity:"):
         assert needle in JS, needle
     for needle in (".ed-fidelity", ".ed-fidelity-score",
@@ -175,3 +177,11 @@ def test_fidelity_ui_wiring_clean_presentation():
         assert needle in CSS, needle
     # Warnings render on their own line, never folded into the score.
     assert "ed-fidelity-warn" in JS
+
+
+def test_scoring_label_safety_not_risk():
+    # Craig 2027-01-01: "risk 100" reads backwards. User-facing label is
+    # "Scoring (approx): ... safety N" (100 = safest); internal key stays.
+    assert "Scoring (approx):" in JS
+    assert "safety ${f.risk.score}" in JS
+    assert "`risk ${f.risk.score}`" not in JS

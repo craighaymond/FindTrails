@@ -13579,13 +13579,13 @@ function _fidelityHtml(f, label) {
     `${f.preservation.distanceDeltaPct}%, data ${f.preservation.dataPreservedPct}%)`,
     `reduction ${f.reduction.score} (${f.reduction.before} → ` +
     `${f.reduction.after} pts, −${f.reduction.removedPct}%)`,
-    `risk ${f.risk.score}`);
+    `safety ${f.risk.score}`);
   const warn = f.warnings && f.warnings.length
     ? `<span class="ed-fidelity-warn">⚠ ${escapeHtml(f.warnings.join("; "))}</span>` : "";
   return `<span class="ed-fidelity-score${cls}" title="Optimization fidelity: ` +
     `how faithfully this change follows the original trail">` +
     `${escapeHtml(label || "Fidelity")} ${f.score}/100 ${escapeHtml(f.grade)}</span>` +
-    `<span class="ed-fidelity-detail">${escapeHtml(parts.join(" • "))}</span>${warn}`;
+    `<span class="ed-fidelity-detail">Scoring (approx): ${escapeHtml(parts.join(" • "))}</span>${warn}`;
 }
 function _renderFidelity(id, f, label) {
   const el = document.getElementById(id);
@@ -13915,8 +13915,17 @@ function _otRender() {
   const res = _optimizePointsJs(rangePts, chunk.suggested);
   const reasons = [...new Set([...chunk.boundaryReasons, ...chunk.endReasons])]
     .filter((r) => r !== "segment-start" && r !== "segment-end");
+  // A staged geometry/snap decision must show its resulting count, not
+  // the original chunk count (Craig: "after I clicked apply ... that
+  // chunk still shows the original number of points").
+  const stagedPts = decision && decision.type === "geometry"
+    ? _optimizePointsJs(rangePts, decision.target || chunk.suggested).points
+    : decision && decision.type === "snap" ? decision.points : null;
   document.getElementById("ed-ot-chunk-info").textContent =
-    `Seg ${chunk.sIdx + 1} • ${chunk.kind} • ${chunk.pointCount} pts • ` +
+    `Seg ${chunk.sIdx + 1} • ${chunk.kind} • ` +
+    (stagedPts
+      ? `${chunk.pointCount} → ${stagedPts.length} pts (staged — applies at Finish) • `
+      : `${chunk.pointCount} pts • `) +
     `${chunk.lengthM} m • suggested ${chunk.suggested} pts ` +
     `(−${chunk.removable}, max deviation ${res.maxDeviationM.toFixed(1)} m)` +
     (chunk.waypointNames.length ? ` • 📍 ${chunk.waypointNames.join(", ")}` : "") +
@@ -13924,8 +13933,11 @@ function _otRender() {
     (decision ? ` • decision: ${decision.type}` +
       (decision.candidateName ? ` (${decision.candidateName})` : "") : "");
   _renderFidelity("ed-ot-fidelity",
-    _optimizationFidelityJs(rangePts, res.points, { mode: "geometry" }),
-    "Chunk fidelity (suggested)");
+    _optimizationFidelityJs(rangePts, stagedPts || res.points,
+      decision && decision.type === "snap"
+        ? { mode: "snap", candidate: decision.candidate || {} }
+        : { mode: "geometry" }),
+    stagedPts ? "Chunk fidelity (staged)" : "Chunk fidelity (suggested)");
   const similar = st.chunks.filter((c, i) =>
     !st.decisions[i] && c.similarityKey === chunk.similarityKey).length;
   const setDis = (id, dis) => {
@@ -13940,6 +13952,15 @@ function _otRender() {
   const simBtn = document.getElementById("btn-ed-ot-apply-similar");
   if (simBtn) simBtn.textContent =
     `Apply suggested to all similar (${similar})`;
+  // Summary (incl. after the last chunk's Apply suggested): the chunk
+  // dialog disappears — only the summary + Apply all decisions remain
+  // (plus Back to review as the escape hatch).
+  for (const id of ["ed-ot-progress", "ed-ot-chunk-info", "ed-ot-fidelity",
+                    "ed-ot-status", "ed-ot-controls", "ed-ot-snap-list"]) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = st.showSummary ? "none"
+      : id === "ed-ot-controls" ? "flex" : "";
+  }
   const summary = document.getElementById("ed-ot-summary");
   if (summary) {
     summary.style.display = st.showSummary ? "inline-flex" : "none";
@@ -13959,7 +13980,7 @@ function _otRender() {
     }
   }
   const list = document.getElementById("ed-ot-snap-list");
-  if (list && !st.candidates.length) {
+  if (list && !st.showSummary && !st.candidates.length) {
     list.style.display = "none";
     list.innerHTML = "";
   }

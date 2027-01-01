@@ -1526,7 +1526,7 @@
           <span id="ed-ot-chunk-info" aria-live="polite"></span>
           <span id="ed-ot-fidelity" class="ed-fidelity" aria-live="polite"></span>
           <span class="muted" id="ed-ot-status" aria-live="polite"></span>
-          <span style="flex-basis:100%;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span id="ed-ot-controls" style="flex-basis:100%;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <button class="btn btn-sm btn-primary" id="btn-ed-ot-apply-suggested" type="button">✓ Apply suggested</button>
             <button class="btn btn-sm" id="btn-ed-ot-show-suggested" type="button" aria-pressed="false" title="Hold to temporarily swap this chunk to the suggested geometry — release to restore the original. Nothing is applied.">👁 Show suggested (hold)</button>
             <button class="btn btn-sm" id="btn-ed-ot-snap-find" type="button" title="Find mapped trails/roads this chunk could snap to — preview first, nothing changes until you apply">🧲 Snap candidates…</button>
@@ -1605,8 +1605,8 @@
         <label class="small muted editor-enrich-label" for="ed-enrich-elevation">
           <input type="checkbox" id="ed-enrich-elevation" checked /> Enrich elevation on save
         </label>
-        <button class="btn btn-primary" id="btn-ed-save" type="button" title="Overwrite this trail in My Trails (previous version kept as .bak)">Save</button>
-        <button class="btn" id="btn-ed-save-as" type="button" title="Save edits as a separate new trail in My Trails">Save As New GPX</button>
+        <button class="btn btn-ghost" id="btn-ed-save" type="button" title="Overwrite this trail in My Trails (previous version kept as .bak) — Save As New GPX keeps the original">Save (overwrite)</button>
+        <button class="btn btn-primary" id="btn-ed-save-as" type="button" title="Save edits as a separate new trail in My Trails (keeps the original)">Save As New GPX</button>
       </div>
     </div>
   </div>

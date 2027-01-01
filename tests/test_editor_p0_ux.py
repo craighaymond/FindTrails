@@ -738,7 +738,9 @@ def test_p0_14_box_select_optimize_points(editor):
     fidelity = page.inner_text("#ed-optimize-fidelity")
     assert "Fidelity" in fidelity and "/100" in fidelity, fidelity
     assert "geometry" in fidelity and "preservation" in fidelity, fidelity
-    assert "reduction" in fidelity and "risk" in fidelity, fidelity
+    assert "Scoring (approx):" in fidelity, fidelity
+    assert "reduction" in fidelity and "safety" in fidelity, fidelity
+    assert "risk" not in fidelity, fidelity
     sel = page.evaluate("({...editorPointSelection})")
     shot(editor, "14-optimize-points")
     page.click("#btn-ed-optimize-apply")
@@ -880,6 +882,21 @@ def test_p0_16_optimize_trail_chunk_stepper(editor):
     page.wait_for_timeout(400)
     assert "Chunk 2 of 7" in page.inner_text("#ed-ot-progress")
     assert sequence(page) == before, "staged decision mutated geometry"
+    # Regression (Craig 2027-01-01): revisiting a decided chunk showed
+    # the ORIGINAL point count. It must show original -> staged count.
+    page.click("#btn-ed-ot-back")
+    page.wait_for_timeout(400)
+    assert "Chunk 1 of 7" in page.inner_text("#ed-ot-progress")
+    decided_info = page.inner_text("#ed-ot-chunk-info")
+    assert "→ 2 pts (staged" in decided_info, decided_info
+    decided_fid = page.inner_text("#ed-ot-fidelity")
+    assert "Chunk fidelity (staged)" in decided_fid, decided_fid
+    assert "Scoring (approx):" in decided_fid and "safety" in decided_fid, decided_fid
+    assert "risk" not in decided_fid, decided_fid
+    shot(editor, "16-optimize-trail-staged-count")
+    page.click("#btn-ed-ot-apply-suggested")
+    page.wait_for_timeout(400)
+    assert "Chunk 2 of 7" in page.inner_text("#ed-ot-progress")
     # Chunk 2: snap candidates, preview, apply snap (staged).
     page.click("#btn-ed-ot-snap-find")
     page.wait_for_selector("#ed-ot-snap-list .ed-snap-row", timeout=30000)
@@ -914,6 +931,10 @@ def test_p0_16_optimize_trail_chunk_stepper(editor):
     summary = page.inner_text("#ed-ot-summary-text")
     assert "4 geometry" in summary and "1 snapped" in summary, summary
     assert "1 kept" in summary and "1 skipped" in summary, summary
+    # Last chunk decided: chunk dialog gone, only Apply all decisions.
+    assert not page.locator("#btn-ed-ot-apply-suggested").is_visible()
+    assert not page.locator("#ed-ot-chunk-info").is_visible()
+    assert page.locator("#btn-ed-ot-finish").is_visible()
     trail_fid = page.inner_text("#ed-ot-summary-fidelity")
     assert "Whole-trail fidelity" in trail_fid and "/100" in trail_fid, trail_fid
     assert "worst chunk" in trail_fid, trail_fid
