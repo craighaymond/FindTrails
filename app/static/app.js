@@ -15690,9 +15690,40 @@ function _syncPlanMarkerWaypoints() {
   }
 }
 
+function _confirmOverwriteSave() {
+  // Strong warning before replacing the original GPX: Save As is the
+  // encouraged, default-focused choice; overwrite is explicit.
+  return new Promise((resolve) => {
+    const modal = document.getElementById("overwrite-warning-modal");
+    const body = document.getElementById("overwrite-warning-body");
+    const built = String(editorOriginal?.source || "").toLowerCase() === "planned_trip";
+    body.textContent =
+      `Save will replace "${editorOriginal?.name || "this trail"}" in My Trails ` +
+      "with your edited version. The pre-edit original will no longer be " +
+      "the library copy (only a .bak file is kept), so you could not " +
+      "compare against it or go back to it from My Trails." +
+      (built ? " This is a built route: a later Route Builder Save (Update) " +
+        "regenerates the combined GPX from the plan and can overwrite " +
+        "these direct editor changes." : "") +
+      " Save As New GPX keeps the original and records where the copy came from.";
+    modal.classList.remove("hidden");
+    const done = (choice) => {
+      modal.classList.add("hidden");
+      document.removeEventListener("keydown", onKey, true);
+      resolve(choice);
+    };
+    const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); done("cancel"); } };
+    document.addEventListener("keydown", onKey, true);
+    document.getElementById("btn-overwrite-save-as").addEventListener("click", () => done("save_as"), { once: true });
+    document.getElementById("btn-overwrite-anyway").addEventListener("click", () => done("overwrite"), { once: true });
+    document.getElementById("btn-overwrite-cancel").addEventListener("click", () => done("cancel"), { once: true });
+    document.getElementById("btn-overwrite-save-as").focus();
+  });
+}
+
 async function _saveEditorTrail(mode) {
   if (!editorOriginal) return;
-  const newName = document.getElementById("editor-new-name").value.trim();
+  let newName = document.getElementById("editor-new-name").value.trim();
   if (editorDraftSeg.length === 1) {
     if (!confirm("The unfinished draft segment has only 1 point and cannot " +
         "be saved as a segment. Save without it?")) {
@@ -15714,14 +15745,20 @@ async function _saveEditorTrail(mode) {
       return; // cancel: nothing mutated
     }
   }
-  if (mode === "overwrite" &&
-      !confirm(`Save changes over "${editorOriginal.name}" in My Trails? ` +
-        "The previous version is kept as a .bak file." +
-        (String(editorOriginal.source || "").toLowerCase() === "planned_trip"
-          ? " This is a built route: a later Route Builder Save (Update) " +
-            "regenerates the combined GPX from the plan and can overwrite " +
-            "these direct editor changes. Save As keeps both."
-          : ""))) return;
+  if (mode === "overwrite") {
+    const choice = await _confirmOverwriteSave();
+    if (choice === "cancel") return; // original untouched
+    if (choice === "save_as") {
+      mode = "as_new";
+      const nameEl = document.getElementById("editor-new-name");
+      const origStem = (editorOriginal.original_filename || "").replace(/\.gpx$/i, "").trim().toLowerCase();
+      if (!nameEl.value.trim() || nameEl.value.trim().toLowerCase() === origStem) {
+        nameEl.value = `${editorOriginal.name} (Edited)`;
+      }
+      validateEditorNewName();
+      newName = document.getElementById("editor-new-name").value.trim();
+    }
+  }
   _syncPlanMarkerWaypoints();
   const btn = document.getElementById(mode === "overwrite" ? "btn-ed-save" : "btn-ed-save-as");
   if (!_setBtnBusy(btn, true,

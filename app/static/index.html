@@ -1611,6 +1611,21 @@
     </div>
   </div>
 
+  <!-- OVERWRITE WARNING MODAL -->
+  <div id="overwrite-warning-modal" class="modal-backdrop hidden">
+    <div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="overwrite-warning-title" aria-describedby="overwrite-warning-body" tabindex="-1" style="max-width:480px;">
+      <div class="modal-header">
+        <h3 id="overwrite-warning-title">⚠️ Overwrite the original GPX?</h3>
+      </div>
+      <p id="overwrite-warning-body" class="small" style="line-height:1.55;"></p>
+      <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:14px;">
+        <button class="btn btn-ghost" id="btn-overwrite-cancel" type="button">Cancel</button>
+        <button class="btn btn-ghost" id="btn-overwrite-anyway" type="button">Overwrite anyway</button>
+        <button class="btn btn-primary" id="btn-overwrite-save-as" type="button">Save As New GPX instead</button>
+      </div>
+    </div>
+  </div>
+
   <!-- DEVICE TRAILS SYNC MODAL -->
   <div id="device-sync-modal" class="modal-backdrop hidden">
     <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="device-sync-title" tabindex="-1">

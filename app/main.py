@@ -1696,6 +1696,32 @@ async def api_save_edited_trail(trail_id: int, req: SaveEditedTrailRequest) -> d
             f"{counts_origin['added']} added{conn_part} segment(s)"
         )
 
+        if req.mode == "as_new":
+            # Origin attribution: DB row (via ingest parsing this block)
+            # + GPX extension, so original <-> copy stay pairable after
+            # rename/reimport. Inherit the root uid if the original was
+            # itself an edited copy.
+            from app.database import get_trail_origin
+            from app.trail_origin import (
+                build_origin_extension, geometry_hash, make_origin_record)
+            parent_origin = get_trail_origin(trail_id) or {}
+            orig_geom_hash = ""
+            try:
+                import gpxpy as _gpxpy2
+                _orig_gpx = _gpxpy2.parse(
+                    Path(orig["file_path"]).read_text(encoding="utf-8-sig"))
+                orig_geom_hash = geometry_hash([
+                    [(pt.latitude, pt.longitude) for pt in seg.points]
+                    for trk in _orig_gpx.tracks for seg in trk.segments])
+            except Exception:
+                pass
+            gpx.extensions.append(build_origin_extension(make_origin_record(
+                origin_name=orig["name"], origin_filename=orig["filename"],
+                origin_sha256=orig.get("sha256") or "",
+                origin_geometry_hash=orig_geom_hash,
+                edit_summary=gpx.description or "",
+                uid=parent_origin.get("uid") or "")))
+
         for wp in req.waypoints:
             gpx.waypoints.append(
                 gpxpy.gpx.GPXWaypoint(
@@ -1824,6 +1850,9 @@ async def api_save_edited_trail(trail_id: int, req: SaveEditedTrailRequest) -> d
     if result["status"] not in ("imported", "updated"):
         raise HTTPException(status_code=400, detail=result["message"])
     result["save_mode"] = "updated" if req.mode == "overwrite" else "created"
+    if req.mode == "as_new" and result.get("trail", {}).get("id"):
+        from app.database import get_trail_origin
+        result["origin"] = get_trail_origin(int(result["trail"]["id"]))
     return result
 
 

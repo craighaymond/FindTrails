@@ -133,7 +133,7 @@ console.log(JSON.stringify({ local: formatLocalDate(d) }));
 
 def test_all_modals_are_dialogs():
     assert HTML.count('role="dialog"') == 15  # + trip-edit, trip-picker, device-courses, pin-modal
-    assert HTML.count('aria-modal="true"') == 16  # 15 modals + offline alertdialog
+    assert HTML.count('aria-modal="true"') == 17  # 15 modals + offline + overwrite alertdialogs
     assert 'role="alertdialog"' in HTML
     for modal in ["send", "preview", "editor", "device-sync", "delete-trail",
                   "snapshot", "gallery", "update", "support", "strava-sync", "attention",

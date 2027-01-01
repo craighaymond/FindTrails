@@ -399,6 +399,25 @@ def init_db() -> None:
         # geometry identity; trail_id SET NULL keeps missing members.
         from app.device_groups import ensure_tables as _ensure_groups
         _ensure_groups(conn)
+        # Origin attribution for editor Save-As copies: pairs an edited
+        # copy with its original (stable uid also embedded in the GPX).
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS trail_origins (
+                trail_id INTEGER PRIMARY KEY REFERENCES trails(id) ON DELETE CASCADE,
+                uid TEXT NOT NULL,
+                origin_trail_id INTEGER REFERENCES trails(id) ON DELETE SET NULL,
+                origin_name TEXT NOT NULL DEFAULT '',
+                origin_filename TEXT NOT NULL DEFAULT '',
+                origin_sha256 TEXT NOT NULL DEFAULT '',
+                origin_geometry_hash TEXT NOT NULL DEFAULT '',
+                edited_at TEXT NOT NULL DEFAULT '',
+                edit_summary TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_trail_origins_uid ON trail_origins(uid)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_trail_origins_origin ON trail_origins(origin_trail_id)")
         for event in ("INSERT", "UPDATE", "DELETE"):
             conn.execute(
                 f"""
@@ -458,6 +477,52 @@ def _row_to_dict(row: sqlite3.Row, include_geojson: bool = False) -> dict[str, A
     else:
         item.pop("geojson", None)
     return item
+
+
+def record_trail_origin(trail_id: int, record: dict[str, Any]) -> None:
+    """Upsert the origin record for a Save-As copy (pairing key = uid)."""
+    origin_trail_id = record.get("origin_trail_id")
+    with get_db() as conn:
+        if origin_trail_id is None and record.get("origin_sha256"):
+            row = conn.execute(
+                "SELECT id FROM trails WHERE sha256 = ? AND id != ?",
+                (record["origin_sha256"], trail_id)).fetchone()
+            origin_trail_id = int(row["id"]) if row else None
+        conn.execute(
+            """
+            INSERT INTO trail_origins (trail_id, uid, origin_trail_id, origin_name,
+                origin_filename, origin_sha256, origin_geometry_hash, edited_at, edit_summary)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(trail_id) DO UPDATE SET uid=excluded.uid,
+                origin_trail_id=excluded.origin_trail_id, origin_name=excluded.origin_name,
+                origin_filename=excluded.origin_filename, origin_sha256=excluded.origin_sha256,
+                origin_geometry_hash=excluded.origin_geometry_hash,
+                edited_at=excluded.edited_at, edit_summary=excluded.edit_summary
+            """,
+            (trail_id, record.get("uid") or "", origin_trail_id,
+             record.get("origin_name") or "", record.get("origin_filename") or "",
+             record.get("origin_sha256") or "", record.get("origin_geometry_hash") or "",
+             record.get("edited_at") or "", record.get("edit_summary") or ""))
+
+
+def get_trail_origin(trail_id: int) -> dict[str, Any] | None:
+    with get_db() as conn:
+        try:
+            row = conn.execute(
+                "SELECT * FROM trail_origins WHERE trail_id = ?", (trail_id,)).fetchone()
+        except Exception:
+            return None
+        return dict(row) if row else None
+
+
+def find_trails_by_origin_uid(uid: str) -> list[dict[str, Any]]:
+    """Edited copies sharing one origin uid (future compare pairing)."""
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT o.*, t.name AS trail_name FROM trail_origins o "
+            "JOIN trails t ON t.id = o.trail_id WHERE o.uid = ? ORDER BY o.trail_id",
+            (uid,)).fetchall()
+        return [dict(r) for r in rows]
 
 
 def get_trail_by_sha256(sha256: str) -> dict[str, Any] | None:

@@ -21,6 +21,7 @@ from app.database import (
     get_trail_by_sha256,
     insert_trail,
     list_trails,
+    record_trail_origin,
     update_trail_from_scan,
     update_trail_stats,
 )
@@ -187,6 +188,16 @@ def _unique_target_path(folder: Path, base_name: str) -> Path:
     return candidate
 
 
+def _record_origin_from_gpx(trail_id: int, data: bytes) -> None:
+    """Persist GPX-embedded origin attribution (Save-As pairing)."""
+    try:
+        from app.trail_origin import parse_origin_extension
+        record = parse_origin_extension(data)
+        if record:
+            record_trail_origin(trail_id, record)
+    except Exception:
+        pass  # attribution must never fail an import
+
 def ingest_gpx_bytes(
     data: bytes,
     original_filename: str,
@@ -334,6 +345,7 @@ def ingest_gpx_bytes(
         }
         try:
             saved = insert_trail(record)
+            _record_origin_from_gpx(int(saved["id"]), data)
         except Exception:
             # Don't leave an orphan file that a later scan would resurrect.
             try:
@@ -522,8 +534,10 @@ def scan_library_folder(settings: AppSettings | None = None) -> dict[str, int]:
                 existing_row = file_index.get(str(gpx_file))
                 if existing_row is not None:
                     update_trail_from_scan(int(existing_row["id"]), record)
+                    _record_origin_from_gpx(int(existing_row["id"]), gpx_file.read_bytes())
                 else:
-                    insert_trail(record)
+                    _saved = insert_trail(record)
+                    _record_origin_from_gpx(int(_saved["id"]), gpx_file.read_bytes())
             known_shas.add(parsed.sha256)
             counts["imported"] += 1
         except Exception:
