@@ -20,10 +20,10 @@ have to take its safety on trust — the checks below are visible to anyone.
   the [Releases page](https://github.com/craighaymond/FindTrails/releases),
   and the in-app updater verifies that digest before running anything.
   To check a downloaded file with antivirus engines, open its
-  VirusTotal report by hash — for example, v1.1.7:
-  - [FindTrails-Setup-1.1.7.exe](https://www.virustotal.com/gui/file/f7592397d7a3183fa54503fb88db54699836448de63ba4147ccc1e4acce7b12c)
-  - [FindTrails-Windows-Portable.zip](https://www.virustotal.com/gui/file/9cf1be34e75051da96bf60b9bb2908681a1373c8bf56a21921b0a7782c0f3523)
-  - [FindTrails-macOS.dmg](https://www.virustotal.com/gui/file/fdc36cb6de6a15b3a71d59806dc0b51d7f3860872d4fbfbbf1720a1f850aea05)
+  VirusTotal report by hash — for example, v1.1.9:
+  - [FindTrails-Setup-1.1.9.exe](https://www.virustotal.com/gui/file/14378ba117c4541379e21c01a75b6b5dc92c9d81a5c447e4fa2278923da40f46)
+  - [FindTrails-Windows-Portable.zip](https://www.virustotal.com/gui/file/06a7db32f0a1d0a144847cb236b3a0b8e4c6ce1580c8a04832162b6602761634)
+  - [FindTrails-macOS.dmg](https://www.virustotal.com/gui/file/a362f5c3bcf7a79fe0c08135b9686434986427dacedda6f9f45eb455d02fc232)
 
   For any other release, copy the asset's SHA-256 digest from the
   release page and open `https://www.virustotal.com/gui/file/<digest>`.
