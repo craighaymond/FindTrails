@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -20,6 +21,7 @@ def is_custom_source(source: str | None) -> bool:
 
 def _connect() -> sqlite3.Connection:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH), timeout=5.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=5000;")
@@ -30,17 +32,45 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
+# Thread-local persistent connection (issue #13 item 1): connect +
+# mkdir + pragma setup per operation was pure overhead on every query.
+# Keyed by DB_PATH so a path switch (tests, data-dir move) reconnects
+# instead of silently serving the old database. Nested get_db() on the
+# same thread uses a SAVEPOINT so inner rollback/commit semantics match
+# the old separate-connection behaviour.
+_local = threading.local()
+
+
 @contextmanager
 def get_db() -> Iterator[sqlite3.Connection]:
-    conn = _connect()
+    conn = getattr(_local, "conn", None)
+    if conn is None or getattr(_local, "path", None) != str(DB_PATH):
+        if conn is not None:
+            conn.close()
+        conn = _connect()
+        _local.conn = conn
+        _local.path = str(DB_PATH)
+        _local.depth = 0
+    depth = _local.depth
+    _local.depth = depth + 1
+    savepoint = f"ft_nested_{depth}"
     try:
+        if depth:
+            conn.execute(f"SAVEPOINT {savepoint}")
         yield conn
-        conn.commit()
+        if depth:
+            conn.execute(f"RELEASE {savepoint}")
+        else:
+            conn.commit()
     except Exception:
-        conn.rollback()
+        if depth:
+            conn.execute(f"ROLLBACK TO {savepoint}")
+            conn.execute(f"RELEASE {savepoint}")
+        else:
+            conn.rollback()
         raise
     finally:
-        conn.close()
+        _local.depth = depth
 
 
 def init_db() -> None:

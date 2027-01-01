@@ -25,7 +25,10 @@ until the disk store lands.
 
 Storage: files under data/tile_cache/{source}/{z}/{x}/{y}.<ext> plus a
 small SQLite index (metadata, expiry, last-access) so TTL/LRU/stats queries
-never scan the tree. Writes are atomic (temp file + rename).
+never scan the tree. Writes are atomic (temp file + rename). One
+persistent index connection (lock-serialized); LRU eviction selects in
+SQL via an index on last_access; upstream 404s are negative-cached for
+a short TTL (ext='' rows, never counted as tiles).
 """
 from __future__ import annotations
 
@@ -58,6 +61,11 @@ TOUCH_THROTTLE_SECONDS = 3600
 # With a cached ancestor available, wait this long for the real tile
 # before serving a cropped parent/grandparent placeholder instead.
 PLACEHOLDER_WAIT_SECONDS = 0.25
+# Negative caching (issue #13 item 3): an upstream 404 is remembered
+# briefly so map edges/ocean zooms do not re-fetch on every view. Short
+# TTL (a tile can appear upstream), capped by upstream max-age, never
+# stored when upstream says no-store/no-cache.
+NEGATIVE_TTL_SECONDS = 3600
 
 
 @dataclass(frozen=True)
@@ -201,7 +209,11 @@ class TileCache:
         # In-memory last-access overlay: hits update this (no SQLite write);
         # DB writes are throttled, eviction consults both so LRU stays exact.
         self._recent: dict[tuple, float] = {}
-        self._db_initialized: bool = False
+        # Single persistent index connection (issue #13 item 1): every
+        # _db() use is already serialized by self._lock, so one
+        # check_same_thread=False connection removes connect+mkdir+
+        # pragma overhead from the tile hot path.
+        self._conn: sqlite3.Connection | None = None
         # Write-behind store: key -> pending entry served until disk lands.
         self._pending: dict[tuple, dict] = {}
         self._background: set[asyncio.Task] = set()
@@ -212,34 +224,46 @@ class TileCache:
     # -- index ------------------------------------------------------------
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
-        self.root.mkdir(parents=True, exist_ok=True)
-        db_path = self.root / "index.db"
-        existed = db_path.exists()
-        conn = sqlite3.connect(db_path, timeout=5.0)
-        try:
+        """Persistent index connection; caller must hold self._lock.
+
+        Commit on success, rollback on exception; the connection stays
+        open for the next operation (issue #13 item 1)."""
+        if self._conn is None:
+            self.root.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(self.root / "index.db", timeout=5.0,
+                                   check_same_thread=False)
+            # Pragma parity with the main DB (issue #13 item 4).
             conn.execute("PRAGMA busy_timeout=5000")
-            if not self._db_initialized or not existed:
-                conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA temp_store=MEMORY")
+            conn.execute("PRAGMA cache_size=-16000")
+            conn.execute("PRAGMA mmap_size=67108864")
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS tiles(
+                     source TEXT, z INT, x INT, y INT, ext TEXT, size INT,
+                     content_type TEXT, etag TEXT, last_modified TEXT,
+                     fetched_at REAL, expires_at REAL, last_access REAL,
+                     cache_control TEXT,
+                     PRIMARY KEY(source, z, x, y))"""
+            )
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(tiles)")}
+            if "cache_control" not in cols:
                 conn.execute(
-                    """CREATE TABLE IF NOT EXISTS tiles(
-                         source TEXT, z INT, x INT, y INT, ext TEXT, size INT,
-                         content_type TEXT, etag TEXT, last_modified TEXT,
-                         fetched_at REAL, expires_at REAL, last_access REAL,
-                         cache_control TEXT,
-                         PRIMARY KEY(source, z, x, y))"""
-                )
-                cols = {r[1] for r in conn.execute("PRAGMA table_info(tiles)")}
-                if "cache_control" not in cols:
-                    conn.execute(
-                        "ALTER TABLE tiles ADD COLUMN cache_control TEXT")
-                self._db_initialized = True
-            yield conn
+                    "ALTER TABLE tiles ADD COLUMN cache_control TEXT")
+            # SQL LRU eviction (issue #13 item 2): ORDER BY last_access
+            # LIMIT instead of loading/sorting every row in Python.
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tiles_last_access "
+                "ON tiles(last_access)")
             conn.commit()
+            self._conn = conn
+        try:
+            yield self._conn
+            self._conn.commit()
         except Exception:
-            conn.rollback()
+            self._conn.rollback()
             raise
-        finally:
-            conn.close()
 
     def _path(self, source: str, z: int, x: int, y: int, ext: str) -> Path:
         return self.root / source / str(z) / str(x) / f"{y}.{ext}"
@@ -254,6 +278,12 @@ class TileCache:
         if not row:
             return None
         ext, size, ctype, etag, lm, expires, last_access, cc = row
+        if not ext:
+            # Negative entry (upstream 404, no file stored).
+            return {"path": None, "negative": True, "size": 0,
+                    "content_type": ctype, "etag": None,
+                    "last_modified": None, "expires_at": expires,
+                    "cache_control": cc, "last_access": last_access or 0}
         path = self._path(source, z, x, y, ext)
         if not path.exists():
             return None
@@ -299,9 +329,36 @@ class TileCache:
                  headers.get("etag"), headers.get("last-modified"),
                  now, expires, now, headers.get("cache-control") or ""),
             )
-        if old and old[0] != ext:
+        if old and old[0] and old[0] != ext:
             self._path(source.name, z, x, y, old[0]).unlink(missing_ok=True)
         return path
+
+    def _store_negative(self, source: TileSource, z: int, x: int, y: int,
+                        headers: httpx.Headers, now: float) -> bool:
+        """Remember an upstream 404 briefly (issue #13 item 3).
+
+        Replaces any positive entry (upstream deletion respected).
+        Honours no-store/no-cache; upstream max-age caps the TTL."""
+        cc = (headers.get("cache-control") or "").lower()
+        if "no-store" in cc or "no-cache" in cc:
+            self._drop(source.name, z, x, y)
+            return False
+        ttl = NEGATIVE_TTL_SECONDS
+        m = re.search(r"max-age=(\d+)", cc)
+        if m:
+            ttl = min(ttl, int(m.group(1)))
+        with self._lock, self._db() as conn:
+            old = conn.execute(
+                "SELECT ext FROM tiles WHERE source=? AND z=? AND x=? AND y=?",
+                (source.name, z, x, y)).fetchone()
+            conn.execute(
+                "INSERT OR REPLACE INTO tiles VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (source.name, z, x, y, "", 0, "text/plain", None, None,
+                 now, now + ttl, now, headers.get("cache-control") or ""),
+            )
+        if old and old[0]:
+            self._path(source.name, z, x, y, old[0]).unlink(missing_ok=True)
+        return True
 
     def _refresh_expiry(self, source: TileSource, z: int, x: int, y: int,
                         headers: httpx.Headers, now: float) -> None:
@@ -319,7 +376,7 @@ class TileCache:
 
     def _drop(self, source: str, z: int, x: int, y: int) -> None:
         entry = self._lookup(source, z, x, y)
-        if entry:
+        if entry and entry["path"] is not None:
             entry["path"].unlink(missing_ok=True)
         with self._lock, self._db() as conn:
             conn.execute("DELETE FROM tiles WHERE source=? AND z=? AND x=? AND y=?",
@@ -327,19 +384,23 @@ class TileCache:
 
     # -- stats / clear / evict ---------------------------------------------
     def stats(self) -> dict:
+        # Aggregate in SQL; pending write-behind entries are checked
+        # with point queries instead of loading every stored key into
+        # a Python set (issue #13 item 2). Negative entries (ext='')
+        # are not tiles and never counted.
         count = total = 0
-        stored = set()
-        if (self.root / "index.db").exists():
+        pending: list[dict] = []
+        if (self.root / "index.db").exists() or self._conn is not None:
             with self._lock, self._db() as conn:
                 count, total = conn.execute(
-                    "SELECT COUNT(*), COALESCE(SUM(size),0) FROM tiles").fetchone()
-                stored = {(r[0], r[1], r[2], r[3]) for r in conn.execute(
-                    "SELECT source,z,x,y FROM tiles")}
-        # Write-behind entries not yet on disk still count as cached
-        # (but never double-count one whose store just landed).
-        with self._lock:
-            pending = [e for k, e in self._pending.items()
-                       if k not in stored]
+                    "SELECT COUNT(*), COALESCE(SUM(size),0) FROM tiles "
+                    "WHERE ext<>''").fetchone()
+                for key, e in self._pending.items():
+                    stored = conn.execute(
+                        "SELECT 1 FROM tiles WHERE source=? AND z=? "
+                        "AND x=? AND y=? AND ext<>''", key).fetchone()
+                    if not stored:
+                        pending.append(e)
         return {"tiles": int(count) + len(pending),
                 "bytes": int(total) + sum(e["size"] for e in pending)}
 
@@ -350,7 +411,8 @@ class TileCache:
             else:
                 with self._db() as conn:
                     count, total = conn.execute(
-                        "SELECT COUNT(*), COALESCE(SUM(size),0) FROM tiles"
+                        "SELECT COUNT(*), COALESCE(SUM(size),0) FROM tiles "
+                        "WHERE ext<>''"
                     ).fetchone()
                 before = {"tiles": int(count), "bytes": int(total)}
             self._recent.clear()
@@ -374,8 +436,12 @@ class TileCache:
         return before
 
     async def aclose(self) -> None:
-        """Close all pooled upstream HTTP clients on app shutdown."""
+        """Close pooled upstream HTTP clients + index conn on shutdown."""
         await self.flush_background()
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
         clients = list(self._clients.values())
         self._clients.clear()
         for _loop, client in clients:
@@ -386,25 +452,45 @@ class TileCache:
                 pass
 
     def evict_to_cap(self, cap_bytes: int) -> int:
-        """LRU eviction by last_access until under cap. Returns bytes freed."""
+        """LRU eviction by last_access until under cap. Returns bytes freed.
+
+        Selection happens in SQL via idx_tiles_last_access in batches
+        (issue #13 item 2) instead of loading/sorting every row in
+        Python. The in-memory recent-touch overlay is flushed first
+        so SQL ordering stays exactly LRU."""
         freed = 0
         with self._lock, self._db() as conn:
-            total = conn.execute("SELECT COALESCE(SUM(size),0) FROM tiles").fetchone()[0]
-            if total <= cap_bytes:
-                return 0
-            rows = conn.execute(
-                "SELECT source,z,x,y,ext,size,last_access FROM tiles"
-            ).fetchall()
-            rows.sort(key=lambda r: max(
-                r[6] or 0, self._recent.get((r[0], r[1], r[2], r[3]), 0)))
-            for source, z, x, y, ext, size, _la in rows:
-                if total <= cap_bytes:
+            if self._recent:
+                conn.executemany(
+                    "UPDATE tiles SET last_access=? WHERE source=? AND z=? "
+                    "AND x=? AND y=? AND last_access<?",
+                    [(ts, s, z, x, y, ts)
+                     for (s, z, x, y), ts in self._recent.items()])
+                self._recent.clear()
+            conn.execute(
+                "DELETE FROM tiles WHERE ext='' AND expires_at<?",
+                (time.time(),))
+            total = conn.execute(
+                "SELECT COALESCE(SUM(size),0) FROM tiles WHERE ext<>''"
+            ).fetchone()[0]
+            while total > cap_bytes:
+                rows = conn.execute(
+                    "SELECT source,z,x,y,ext,size FROM tiles WHERE ext<>'' "
+                    "ORDER BY last_access ASC, source, z, x, y LIMIT 256"
+                ).fetchall()
+                if not rows:
                     break
-                self._path(source, z, x, y, ext).unlink(missing_ok=True)
-                conn.execute("DELETE FROM tiles WHERE source=? AND z=? AND x=? AND y=?",
-                             (source, z, x, y))
-                total -= size
-                freed += size
+                batch = []
+                for source, z, x, y, ext, size in rows:
+                    if total <= cap_bytes:
+                        break
+                    self._path(source, z, x, y, ext).unlink(missing_ok=True)
+                    batch.append((source, z, x, y))
+                    total -= size
+                    freed += size
+                conn.executemany(
+                    "DELETE FROM tiles WHERE source=? AND z=? AND x=? AND y=?",
+                    batch)
         return freed
 
     def _schedule_eviction(self, cap_bytes: int) -> None:
@@ -457,7 +543,8 @@ class TileCache:
             if self._background:
                 await asyncio.gather(*list(self._background),
                                      return_exceptions=True)
-            threads = list(self._write_threads)
+            with self._lock:
+                threads = list(self._write_threads)
             if threads:
                 await asyncio.to_thread(
                     lambda: [t.join() for t in threads])
@@ -511,7 +598,7 @@ class TileCache:
                 continue
             entry = self._lookup(source_name, az, x >> levels_up,
                                  y >> levels_up)
-            if not entry:
+            if not entry or entry["path"] is None:
                 continue
             try:
                 data = entry["path"].read_bytes()
@@ -544,6 +631,11 @@ class TileCache:
         # All cache disk/SQLite work runs off the event loop.
         entry = await asyncio.to_thread(
             self._lookup, source_name, z, x, y) if enabled else None
+        if entry and entry.get("negative"):
+            if entry["expires_at"] > now:
+                # Remembered upstream 404: answer without re-fetching.
+                return 404, b"", "text/plain", "negative", 0, ""
+            entry = None  # expired negative: fetch again below
         if entry and entry["expires_at"] > now:
             await asyncio.to_thread(
                 self._touch, source_name, z, x, y, entry["last_access"])
@@ -659,8 +751,12 @@ class TileCache:
                 upstream_etag=resp.headers.get("etag") or entry["etag"], now=now)
             return 200, data, entry["content_type"], "revalidated", max_age, etag
         if resp.status_code == 404:
-            if entry:
-                # respect upstream deletion
+            if enabled:
+                # Respect upstream deletion and remember the 404
+                # briefly (negative caching, issue #13 item 3).
+                await asyncio.to_thread(
+                    self._store_negative, source, z, x, y, resp.headers, now)
+            elif entry:
                 await asyncio.to_thread(self._drop, source_name, z, x, y)
             return 404, b"", "text/plain", "error", 0, ""
         if resp.status_code != 200:
@@ -713,7 +809,10 @@ class TileCache:
                                   name=f"tile-store-{source_name}")
         with self._lock:
             self._write_threads.add(thread)
-        thread.start()
+            # Start under the lock: flush_background snapshots the set
+            # under the same lock, so it can never join an unstarted
+            # thread ("cannot join thread before it is started").
+            thread.start()
         max_age, etag = browser_cache_headers(
             source_name, z, x, y, expires_at=now + ttl, size=len(data),
             upstream_etag=resp.headers.get("etag"), now=now)
