@@ -266,3 +266,70 @@ def test_optimize_trail_ui_wiring():
                    "ed-ot-suggested-pts", "__otSuggestedMarkerCount",
                    "planTrailChunks"):
         assert needle in JS, needle
+
+
+def test_chunk_planner_dense_segment_not_quadratic():
+    """Regression (Craig 2027-01-01): Optimize trail froze on a
+    complicated section. The self-crossing scan was all-pairs O(n^2):
+    20k dense points took ~3.2 s, 50k ~20 s in Node. The spatial-grid
+    scan must plan 20k points well under that, with identical chunking
+    shape (caps honoured)."""
+    out = _node_probe(
+        """
+const pts = [];
+for (let i = 0; i < 20000; i++) {
+  pts.push({ lat: 33.5 + Math.sin(i / 7) * 0.001 + i * 1e-6,
+             lon: -111.9 + i * 2e-6, ele: 1000 + (i % 50) });
+}
+const t0 = Date.now();
+const chunks = _planOptimizeTrailChunksJs([pts], []);
+console.log(JSON.stringify({
+  ms: Date.now() - t0, chunks: chunks.length,
+  maxPts: Math.max(...chunks.map(c => c.pointCount)),
+  covered: chunks[chunks.length - 1].end,
+}));
+"""
+    )
+    assert out["covered"] == 19999
+    assert out["maxPts"] <= 120
+    assert out["ms"] < 2000, out
+
+
+def test_chunk_planner_self_crossing_junction_preserved():
+    """Grid scan must find the same self-crossing junction boundaries
+    the all-pairs scan found (figure-eight segment)."""
+    out = _node_probe(
+        """
+const pts = [];
+// Diagonal up, across, then diagonal down crossing the first leg at
+// an interior point (not a shared vertex).
+for (let i = 0; i <= 20; i++)
+  pts.push({ lat: 33.500 + i * 0.0004, lon: -111.900 + i * 0.0004, ele: 1000 + i });
+for (let i = 1; i <= 10; i++)
+  pts.push({ lat: 33.508, lon: -111.892 + i * 0.0004, ele: 1020 + i });
+for (let i = 1; i <= 20; i++)
+  pts.push({ lat: 33.508 - i * 0.00037, lon: -111.888 - i * 0.00063, ele: 1030 + i });
+const chunks = _planOptimizeTrailChunksJs([pts], []);
+console.log(JSON.stringify({ chunks }));
+"""
+    )
+    reasons = {r for c in out["chunks"]
+               for r in c["boundaryReasons"] + c["endReasons"]}
+    assert "junction" in reasons, out["chunks"]
+
+
+def test_optimize_trail_analyzing_indicator_wiring():
+    """Analyzing indicator + watchdog + skip-while-analyzing: a slow
+    chunk shows progress, Skip stays live, snap search times out at
+    20 s (not the 120 s api default) and is abortable by Skip."""
+    for needle in ('id="ed-ot-analyzing"', 'id="ed-ot-analyzing-text"',
+                   "Analyzing"):
+        assert needle in HTML, needle
+    for needle in ("_otSetAnalyzing", "_otYieldPaint",
+                   "_OT_ANALYZING_TIMEOUT_MS = 2500",
+                   "Analyzing chunk", "Still analyzing",
+                   "Skip chunk to move on", "ed-ot-skip-urgent",
+                   "timeoutMs: 20000", "editorOtAnalyzing?.abort?.abort()",
+                   "renderEditorGeometry({ markers: false })",
+                   "__otAnalyzing"):
+        assert needle in JS, needle

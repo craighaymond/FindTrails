@@ -10967,6 +10967,8 @@ let editorSnapForSelection = ""; // selection key the candidates belong to
 let editorOptimizeTrail = null; // whole-trail chunk stepper state, or null
 let editorOptimizeTrailKept = new Set(); // chunk keys kept this session
 let editorOtHoldPreview = false; // hold-to-preview suggested swap (visual only)
+let editorOtAnalyzing = null; // { gen, label, timer, abort } while chunk work runs
+let editorOtGen = 0; // bumped on skip/cancel/new chunk: stale async work aborts
 let editorSpaceHeld = false; // hold-space temporary pan in any mode
 let editorRightPan = null; // right-drag pan state {startX, startY, centerPx}
 let _editorSnapCache = null; // { zoom, index } projected-point grid; see _findEditorSnapPoint
@@ -12012,11 +12014,59 @@ function _planOptimizeTrailChunksJs(segments, waypoints, opts) {
       const o3 = orient(c, d, a), o4 = orient(c, d, b);
       return o1 !== 0 && o2 !== 0 && o3 !== 0 && o4 !== 0 && o1 !== o2 && o3 !== o4;
     };
-    for (let i = 1; i < seg.length; i++) {
-      for (let j = i + 2; j < seg.length; j++) {
+    // Self-crossings via a uniform spatial grid over edge bounding
+    // boxes, NOT all-pairs: a dense recorded segment (20k+ micro
+    // points) made this O(n^2) and froze Optimize trail for seconds
+    // (50k pts ~20 s). Only edges sharing a grid cell can intersect,
+    // so candidate pairs stay near-linear; the exact segIntersect
+    // test is unchanged, so junction boundaries are identical.
+    {
+      const edgeCount = seg.length - 1;
+      const lengths = [];
+      for (let i = 1; i < seg.length; i++) lengths.push(dist(xy[i - 1], xy[i]));
+      const sortedLens = [...lengths].sort((a, b) => a - b);
+      const medianLen = sortedLens[Math.floor(sortedLens.length / 2)] || 1;
+      const cell = Math.max(5, medianLen * 4);
+      const grid = new Map(); // "cx,cy" -> edge indices (edge i: pts i-1..i)
+      const longEdges = []; // bbox spans too many cells: check vs all
+      for (let i = 1; i < seg.length; i++) {
+        const minX = Math.min(xy[i - 1][0], xy[i][0]);
+        const maxX = Math.max(xy[i - 1][0], xy[i][0]);
+        const minY = Math.min(xy[i - 1][1], xy[i][1]);
+        const maxY = Math.max(xy[i - 1][1], xy[i][1]);
+        const cx0 = Math.floor(minX / cell), cx1 = Math.floor(maxX / cell);
+        const cy0 = Math.floor(minY / cell), cy1 = Math.floor(maxY / cell);
+        if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > 64) { longEdges.push(i); continue; }
+        for (let cx = cx0; cx <= cx1; cx++) {
+          for (let cy = cy0; cy <= cy1; cy++) {
+            const key = cx + "," + cy;
+            if (!grid.has(key)) grid.set(key, []);
+            grid.get(key).push(i);
+          }
+        }
+      }
+      const seenPairs = new Set();
+      const checkPair = (i, j) => {
+        if (j < i + 2) return;
+        const key = i * (edgeCount + 1) + j;
+        if (seenPairs.has(key)) return;
+        seenPairs.add(key);
         if (segIntersect(xy[i - 1], xy[i], xy[j - 1], xy[j])) {
           addBound(i, "junction");
           addBound(j, "junction");
+        }
+      };
+      for (const bucket of grid.values()) {
+        for (let a = 0; a < bucket.length; a++) {
+          for (let b = a + 1; b < bucket.length; b++) {
+            checkPair(Math.min(bucket[a], bucket[b]),
+                      Math.max(bucket[a], bucket[b]));
+          }
+        }
+      }
+      for (const i of longEdges) {
+        for (let j = 1; j < seg.length; j++) {
+          checkPair(Math.min(i, j), Math.max(i, j));
         }
       }
     }
@@ -12031,11 +12081,19 @@ function _planOptimizeTrailChunksJs(segments, waypoints, opts) {
         [xy[i][0] - xy[a][0], xy[i][1] - xy[a][1]],
         [xy[b][0] - xy[i][0], xy[b][1] - xy[i][1]]);
     };
+    // Cache turn angles: turnAt walks ~25 m each side (hundreds of
+    // micro points on a dense recording) and was recomputed 3x per
+    // point plus again in the cap search below.
+    const turnCache = new Array(seg.length).fill(null);
+    const turnCached = (i) => {
+      if (turnCache[i] === null) turnCache[i] = turnAt(i);
+      return turnCache[i];
+    };
     let lastBoundArc = -Infinity;
     for (let i = 2; i < seg.length - 2; i++) {
-      const turn = turnAt(i);
+      const turn = turnCached(i);
       if (turn < o.sharpTurnDeg) continue;
-      if (turn < turnAt(i - 1) || turn < turnAt(i + 1)) continue; // local max
+      if (turn < turnCached(i - 1) || turn < turnCached(i + 1)) continue; // local max
       if (arc[i] - lastBoundArc < 120) continue;
       addBound(i, "direction");
       lastBoundArc = arc[i];
@@ -12064,7 +12122,7 @@ function _planOptimizeTrailChunksJs(segments, waypoints, opts) {
         const lo = Math.max(start + 2, Math.floor(limit - o.maxPoints * 0.2));
         let best = limit, bestTurn = -1;
         for (let i = lo; i <= limit; i++) {
-          const t = turnAt(i);
+          const t = turnCached(i);
           if (t >= bestTurn) { bestTurn = t; best = i; } // ties: closest to cap
         }
         if (!bounds.has(best)) bounds.set(best, new Set());
@@ -13717,8 +13775,13 @@ async function _findSnapCandidates() {
     editorSnapForSelection = key;
     _renderSnapCandidates(data.source_notes || []);
   } catch (err) {
-    if (status) status.textContent = `Snap search failed: ${err.message || err}`;
+    if (gen === editorOtGen && status) {
+      status.textContent = abort.signal.aborted
+        ? "Snap search stopped — geometry optimize or Keep original still work."
+        : `Snap search failed: ${err.message || err}`;
+    }
   } finally {
+    if (gen === editorOtGen) _otSetAnalyzing(false);
     if (btn) btn.disabled = false;
   }
 }
@@ -13834,7 +13897,74 @@ function _otCurrent() {
   if (!editorOptimizeTrail) return null;
   return editorOptimizeTrail.chunks[editorOptimizeTrail.idx] || null;
 }
-function _startOptimizeTrail() {
+const _OT_ANALYZING_TIMEOUT_MS = 2500;
+function _otYieldPaint() {
+  // Let the analyzing indicator actually paint before heavy sync work.
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; resolve(); } };
+    requestAnimationFrame(() => requestAnimationFrame(finish));
+    setTimeout(finish, 120); // rAF can stall in a background tab
+  });
+}
+function _otSetAnalyzing(on, label, opts) {
+  const el = document.getElementById("ed-ot-analyzing");
+  const skipBtn = document.getElementById("btn-ed-ot-skip");
+  if (!on) {
+    if (editorOtAnalyzing?.timer) clearTimeout(editorOtAnalyzing.timer);
+    editorOtAnalyzing = null;
+    window.__otAnalyzing = false;
+    if (el) el.style.display = "none";
+    skipBtn?.classList.remove("ed-ot-skip-urgent");
+    // Re-enable everything analyzing disabled, then let _otRender
+    // re-apply the chunk-specific disabled states.
+    for (const id of ["btn-ed-ot-apply-suggested", "btn-ed-ot-show-suggested",
+                      "btn-ed-ot-snap-find", "ed-ot-snap-highways",
+                      "btn-ed-ot-keep", "btn-ed-ot-skip",
+                      "btn-ed-ot-apply-similar", "btn-ed-ot-undo-chunk",
+                      "btn-ed-ot-back", "btn-ed-ot-summary",
+                      "btn-ed-ot-finish", "btn-ed-ot-review"]) {
+      const b = document.getElementById(id);
+      if (b) b.disabled = false;
+    }
+    if (editorOptimizeTrail) _otRender();
+    return null;
+  }
+  if (editorOtAnalyzing?.timer) clearTimeout(editorOtAnalyzing.timer);
+  const gen = ++editorOtGen;
+  const panel = document.getElementById("ed-optimize-trail-panel");
+  if (panel) panel.style.display = "inline-flex";
+  const text = document.getElementById("ed-ot-analyzing-text");
+  if (text) text.textContent = label || "Analyzing…";
+  if (el) el.style.display = "inline-flex";
+  window.__otAnalyzing = true;
+  // Everything except Skip/Cancel is disabled while analyzing, so a
+  // slow chunk can always be skipped instead of freezing the stepper.
+  for (const id of ["btn-ed-ot-apply-suggested", "btn-ed-ot-show-suggested",
+                    "btn-ed-ot-snap-find", "ed-ot-snap-highways",
+                    "btn-ed-ot-keep", "btn-ed-ot-apply-similar",
+                    "btn-ed-ot-undo-chunk", "btn-ed-ot-back",
+                    "btn-ed-ot-summary", "btn-ed-ot-finish",
+                    "btn-ed-ot-review"]) {
+    const b = document.getElementById(id);
+    if (b) b.disabled = true;
+  }
+  if (skipBtn) skipBtn.disabled = !(opts && opts.skip);
+  const timer = setTimeout(() => {
+    if (!editorOtAnalyzing || editorOtAnalyzing.gen !== gen) return;
+    const status = document.getElementById("ed-ot-status");
+    if (status) {
+      status.textContent = "Still analyzing — this chunk is taking a " +
+        "while. Skip chunk to move on; it stays unreviewed.";
+    }
+    skipBtn?.classList.add("ed-ot-skip-urgent");
+    window.__otAnalyzingSlow = true;
+  }, _OT_ANALYZING_TIMEOUT_MS);
+  window.__otAnalyzingSlow = false;
+  editorOtAnalyzing = { gen, label, timer, abort: (opts && opts.abort) || null };
+  return gen;
+}
+async function _startOptimizeTrail() {
   if (editorOptimizeTrail) { _cancelOptimizeTrail(); return; }
   if (!editorSegments.length) return;
   const trimActive =
@@ -13845,8 +13975,14 @@ function _startOptimizeTrail() {
     toast("Optimize trail: clear trims first so chunk boundaries match the full trail.", "warn");
     return;
   }
+  const gen = _otSetAnalyzing(true,
+    "Analyzing trail — planning chunks…", { skip: false });
+  await _otYieldPaint();
+  if (gen !== editorOtGen) return; // cancelled while planning
   const chunks = _planOptimizeTrailChunksJs(editorSegments, editorWaypoints);
+  _otSetAnalyzing(false);
   if (!chunks.length) {
+    _otRender(); // hides the analyzing panel again
     toast("Optimize trail: no chunks to review.", "warn");
     return;
   }
@@ -13876,7 +14012,7 @@ function _otSetHoldPreview(on) {
   }
   renderEditorGeometry();
 }
-function _otGoto(idx) {
+async function _otGoto(idx) {
   const st = editorOptimizeTrail;
   if (!st) return;
   _otSetHoldPreview(false);
@@ -13888,8 +14024,20 @@ function _otGoto(idx) {
   editorSelectedSegment = chunk.sIdx;
   editorPointSelection = { sIdx: chunk.sIdx, start: chunk.start, end: chunk.end };
   _previewSnapCandidate(null);
-  renderEditorGeometry();
+  // Analyzing indicator first, then the chunk render: a complicated
+  // chunk must never look like a frozen app, and Skip stays live.
+  const gen = _otSetAnalyzing(true,
+    `Analyzing chunk ${st.idx + 1} of ${st.chunks.length}…`,
+    { skip: true });
+  await _otYieldPaint();
+  if (gen !== editorOtGen || editorOptimizeTrail !== st) return;
+  // Line-only render while stepping: rebuilding up to 1,200 vertex
+  // DOM markers on every chunk advance was the visible freeze.
+  // Geometry does not change while stepping; finish/cancel do a
+  // full render and rebuild handles.
+  renderEditorGeometry({ markers: false });
   _otRender();
+  _otSetAnalyzing(false);
   if (editorMap && editorMapLoaded) {
     const pts = editorSegments[chunk.sIdx].slice(chunk.start, chunk.end + 1);
     const lons = pts.map((p) => p.lon), lats = pts.map((p) => p.lat);
@@ -14001,11 +14149,19 @@ function _otAdvance() {
   const next = st.decisions.findIndex((d, i) => !d && i > st.idx);
   const wrap = next >= 0 ? next : st.decisions.findIndex((d) => !d);
   if (wrap >= 0) _otGoto(wrap);
-  else {
-    st.showSummary = true;
-    _previewSnapCandidate(null);
-    _otRender();
-  }
+  else _otShowSummary();
+}
+async function _otShowSummary() {
+  const st = editorOptimizeTrail;
+  if (!st) return;
+  st.showSummary = true;
+  _previewSnapCandidate(null);
+  const gen = _otSetAnalyzing(true,
+    "Analyzing whole trail — building summary…", { skip: false });
+  await _otYieldPaint();
+  if (gen !== editorOtGen || editorOptimizeTrail !== st) return;
+  _otRender();
+  _otSetAnalyzing(false);
 }
 function _otDecide(decision) {
   const st = editorOptimizeTrail;
@@ -14049,10 +14205,15 @@ async function _otFindSnapCandidates() {
   const status = document.getElementById("ed-ot-status");
   const btn = document.getElementById("btn-ed-ot-snap-find");
   if (status) status.textContent = "Searching mapped trails/roads…";
-  if (btn) btn.disabled = true;
+  const abort = new AbortController();
+  const gen = _otSetAnalyzing(true,
+    `Analyzing chunk ${st.idx + 1} of ${st.chunks.length} — ` +
+    "searching mapped trails/roads…", { skip: true, abort });
   try {
     const data = await api("/api/editor/snap-candidates", {
       method: "POST",
+      timeoutMs: 20000,
+      signal: abort.signal,
       body: JSON.stringify({
         points: rangePts.map((p) => ({ lat: p.lat, lon: p.lon, ele: p.ele ?? null })),
         trail_id: editorOriginal?.trail_id ?? null,
@@ -14152,9 +14313,13 @@ function _otApplySnap(cand) {
     candidate: { fit_score: cand.fit_score, coverage_pct: cand.coverage_pct,
       confidence: cand.confidence, warnings: cand.warnings } });
 }
-function _otFinish() {
+async function _otFinish() {
   const st = editorOptimizeTrail;
   if (!st) return;
+  const gen = _otSetAnalyzing(true,
+    "Applying all decisions…", { skip: false });
+  await _otYieldPaint();
+  if (gen !== editorOtGen || editorOptimizeTrail !== st) return;
   const sum = _summarizeOptimizeTrailJs(editorSegments, st.chunks, st.decisions);
   if (sum.geometry + sum.snap === 0) {
     _cancelOptimizeTrail();
@@ -14178,12 +14343,16 @@ function _otFinish() {
   renderEditorGeometry();
   const finishFid = _trailOptimizationFidelityJs(
     editorSegments, st.chunks, st.decisions);
+  _otSetAnalyzing(false);
   toast(`Optimize trail applied (fidelity ${finishFid.score}/100 ${finishFid.grade}): ` +
     `points ${sum.pointsBefore} → ${sum.pointsAfter} ` +
     `(−${sum.pointsRemoved}), ${sum.geometry} geometry, ${sum.snap} snapped, ` +
     `${sum.keep} kept, ${sum.skip} skipped. One Undo restores exactly.`, "ok");
 }
 function _cancelOptimizeTrail() {
+  editorOtGen++; // stale analyzing work must not resurrect the stepper
+  editorOtAnalyzing?.abort?.abort();
+  _otSetAnalyzing(false);
   _otSetHoldPreview(false);
   editorOptimizeTrail = null;
   editorPointSelection = null;
@@ -15488,7 +15657,12 @@ document.getElementById("btn-ed-ot-apply-suggested")?.addEventListener("click", 
 }
 document.getElementById("btn-ed-ot-snap-find")?.addEventListener("click", _otFindSnapCandidates);
 document.getElementById("btn-ed-ot-keep")?.addEventListener("click", () => _otDecide({ type: "keep" }));
-document.getElementById("btn-ed-ot-skip")?.addEventListener("click", () => _otDecide({ type: "skip" }));
+document.getElementById("btn-ed-ot-skip")?.addEventListener("click", () => {
+  // Skip works while analyzing: abort any snap search, mark this
+  // chunk skipped (unreviewed), and move on.
+  editorOtAnalyzing?.abort?.abort();
+  _otDecide({ type: "skip" });
+});
 document.getElementById("btn-ed-ot-apply-similar")?.addEventListener("click", _otApplySimilar);
 document.getElementById("btn-ed-ot-undo-chunk")?.addEventListener("click", _otUndoChunk);
 document.getElementById("btn-ed-ot-back")?.addEventListener("click", () => {
@@ -15496,8 +15670,7 @@ document.getElementById("btn-ed-ot-back")?.addEventListener("click", () => {
 });
 document.getElementById("btn-ed-ot-summary")?.addEventListener("click", () => {
   if (!editorOptimizeTrail) return;
-  editorOptimizeTrail.showSummary = true;
-  _otRender();
+  _otShowSummary();
 });
 document.getElementById("btn-ed-ot-review")?.addEventListener("click", () => {
   if (!editorOptimizeTrail) return;

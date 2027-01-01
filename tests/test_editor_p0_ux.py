@@ -858,6 +858,20 @@ def test_p0_16_optimize_trail_chunk_stepper(editor):
     chunk_fid = page.inner_text("#ed-ot-fidelity")
     assert "Chunk fidelity" in chunk_fid and "/100" in chunk_fid, chunk_fid
     assert sequence(page) == before, "stepper mutated before decisions"
+    # Analyzing indicator (Craig 2027-01-01 freeze): visible spinner,
+    # Apply disabled, Skip stays live so a slow chunk can be skipped.
+    page.evaluate(
+        "_otSetAnalyzing(true, 'Analyzing chunk 1 of 7…', { skip: true })")
+    page.wait_for_timeout(200)
+    assert page.locator("#ed-ot-analyzing").is_visible()
+    assert "Analyzing chunk 1 of 7" in page.inner_text("#ed-ot-analyzing")
+    assert page.locator("#btn-ed-ot-skip").is_enabled()
+    assert not page.locator("#btn-ed-ot-apply-suggested").is_enabled()
+    shot(editor, "16-optimize-trail-analyzing")
+    page.evaluate("_otSetAnalyzing(false)")
+    page.wait_for_timeout(200)
+    assert not page.locator("#ed-ot-analyzing").is_visible()
+    assert page.locator("#btn-ed-ot-apply-suggested").is_enabled()
     # Hold-to-preview: temporary swap while held, release restores,
     # geometry/sequence never mutated.
     stats_before = page.inner_text("#editor-live-stats")

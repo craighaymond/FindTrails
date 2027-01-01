@@ -4195,3 +4195,13 @@ body.drone-elev-open .drone-hud {
 #group-edit-map{flex:1;min-height:380px;border:1px solid var(--border);border-radius:8px;overflow:hidden}
 .group-edit-row.highlighted{background:rgba(56,189,248,.16);outline:1px solid rgba(56,189,248,.65)}
 @media(max-width:760px){.group-edit-panes{grid-template-columns:1fr}#group-edit-map{min-height:260px}.group-edit-left .group-edit-list{max-height:30vh}}
+
+/* Optimize-trail analyzing indicator: shown before any heavy chunk
+   work so a slow chunk never looks like a frozen app. Skip stays
+   enabled while analyzing; after the watchdog it pulses. */
+.ed-ot-analyzing { display:inline-flex; align-items:center; gap:2px; color:#7dd3fc; font-weight:600; }
+#btn-ed-ot-skip.ed-ot-skip-urgent { border-color:#facc15; color:#fde68a; animation:edOptimizeGlow 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  #btn-ed-ot-skip.ed-ot-skip-urgent { animation:none; box-shadow:0 0 10px 2px rgba(250,204,21,0.8); }
+}
+#ed-optimize-trail-panel button:disabled { opacity:0.45; cursor:not-allowed; }
