@@ -2707,7 +2707,11 @@ def api_send_to_usb(trail_id: int, req: SendToDeviceRequest) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Trail not found")
     src_path = Path(trail["file_path"])
     if not src_path.exists():
-        raise HTTPException(status_code=404, detail="GPX file missing on disk")
+        raise HTTPException(
+            status_code=404,
+            detail=(f"Send failed for “{trail['name']}” "
+                    f"(source: {trail.get('source') or 'unknown'}): "
+                    f"GPX file missing on disk ({src_path.name})"))
 
     target_dir, devices_snapshot = _resolve_device_target(req.target_dir or "")
     from app.share import sanitize_share_filename
@@ -2734,9 +2738,16 @@ def api_send_to_usb(trail_id: int, req: SendToDeviceRequest) -> dict[str, Any]:
                 dest = copy_gpx_to_device(src_path, target_dir,
                                           devices=devices_snapshot)
     except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
+        raise HTTPException(
+            status_code=403,
+            detail=(f"Send failed for “{trail['name']}” "
+                    f"(source: {trail.get('source') or 'unknown'}): {exc}"))
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to copy GPX to device: {exc}")
+        raise HTTPException(
+            status_code=500,
+            detail=(f"Send failed for “{trail['name']}” "
+                    f"(source: {trail.get('source') or 'unknown'}): "
+                    f"failed to copy GPX to device: {exc}"))
 
     return {"status": "sent", "destination": str(dest), "filename": dest.name,
             "turn_cues": len(cues), "note": note, "capacity": capacity}

@@ -10049,7 +10049,7 @@ async function sendTrailsToUsb(trails, targetDir, devName, btn = null) {
   });
 
   let sent = 0;
-  let errs = 0;
+  const failures = [];
   try {
     for (let i = 0; i < trails.length; i++) {
       if (cancelled) break;
@@ -10062,14 +10062,17 @@ async function sendTrailsToUsb(trails, targetDir, devName, btn = null) {
         sent++;
       } catch (err) {
         if (cancelled || err?.name === "AbortError") break;
-        errs++;
+        failures.push(`${t.name}: ${err?.message || err}`);
       }
     }
     const label = devName || "Garmin";
+    const failNote = failures.length
+      ? ` Failed: ${failures[0]}${failures.length > 1 ? ` (+${failures.length - 1} more)` : ""}`
+      : "";
     if (cancelled) {
-      toast(`Stopped USB send (${sent} sent to ${label}${errs ? `, ${errs} failed` : ""})`, "warn");
-    } else if (errs > 0) {
-      toast(`Sent ${sent}/${trails.length} trail(s) to ${label} (${errs} failed)`, "warn");
+      toast(`Stopped USB send (${sent} sent to ${label}${failures.length ? `, ${failures.length} failed` : ""}).${failNote}`, "warn");
+    } else if (failures.length > 0) {
+      toast(`Sent ${sent}/${trails.length} trail(s) to ${label} (${failures.length} failed).${failNote}`, "warn");
     } else {
       toast(`✓ Sent ${sent} trail(s) to ${label}!`);
     }
@@ -16377,6 +16380,20 @@ if (_toggleImportBtn) {
     const collapsed = body.classList.toggle("hidden");
     _toggleImportBtn.textContent = collapsed ? "▸" : "▾";
     _toggleImportBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  });
+}
+/* My Trails device groups: collapsible section below Sort (like the
+   Built Routes / Saved Trails sections), collapsed by default. */
+const _toggleLibGroupsBtn = document.getElementById("btn-toggle-lib-groups");
+if (_toggleLibGroupsBtn) {
+  _toggleLibGroupsBtn.addEventListener("click", () => {
+    const body = document.getElementById("lib-groups-body");
+    if (!body) return;
+    const collapsed = body.classList.toggle("hidden");
+    const caret = document.getElementById("lib-groups-caret");
+    if (caret) caret.textContent = collapsed ? "▸" : "▾";
+    _toggleLibGroupsBtn.setAttribute(
+      "aria-expanded", collapsed ? "false" : "true");
   });
 }
 const _toggleFiltersBtn = document.getElementById("btn-toggle-filters-box");
@@ -25799,7 +25816,8 @@ document.getElementById("btn-trip-device-group")?.addEventListener("click", asyn
 refreshDeviceGroupMemberships();
 
 async function _devnavSend(ids) {
-  let sent = 0, failed = 0;
+  let sent = 0;
+  const failures = [];
   for (const [i, id] of ids.entries()) {
     _devnavProgress("Sending to device", i, ids.length, _devnavItemName(id));
     try {
@@ -25807,11 +25825,15 @@ async function _devnavSend(ids) {
         { target_dir: devnavState.targetDir || _devnavCustomDir(),
           include_turn_cues: true });
       sent++;
-    } catch { failed++; }
+    } catch (err) {
+      failures.push(`${_devnavItemName(id)}: ${err?.message || err}`);
+    }
   }
   _devnavProgressDone();
-  toast(failed ? `Sent ${sent}; ${failed} failed` : `✓ Sent ${sent} trail(s) to device`,
-        failed ? "warn" : "ok");
+  toast(failures.length
+          ? `Sent ${sent}; ${failures.length} failed. Failed: ${failures[0]}${failures.length > 1 ? ` (+${failures.length - 1} more)` : ""}`
+          : `✓ Sent ${sent} trail(s) to device`,
+        failures.length ? "warn" : "ok");
   devnavState.libSel.clear();
   await loadDeviceNavigator();
 }

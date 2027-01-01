@@ -283,6 +283,7 @@ for ($i = 0; $i -lt 30; $i++) {
   $found = $dest.GetFolder.Items() | Where-Object { $_.Name -ieq $fname } | Select-Object -First 1
   if ($found) { break }
 }
+if (-not $found) { throw "Copy did not appear on device as '$fname' in '$($env:FT_MTP_SUB)' — the device may have rejected or renamed it." }
 Write-Output 'OK'
 """
     # Rotate .bak3 away via WPD (no Explorer confirmation popup);

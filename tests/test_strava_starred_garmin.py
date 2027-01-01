@@ -321,6 +321,48 @@ def test_library_trail_send_turn_cues_toggle(env, monkeypatch):
     assert sent["files"][1][1] == path.read_bytes()
 
 
+def test_device_source_send_failure_surfaces_reason(env, monkeypatch):
+    """A device-imported trail that fails to send back must say why:
+    trail name, source, and the underlying reason — never a bare count."""
+    import app.main as main
+
+    pts = _path([(90, 400), (180, 400)])
+    path = env / "hidden-valley.gpx"
+    path.write_bytes(_gpx(pts, name="Hidden Valley Via Mormon Fat Man"))
+    trail = database.insert_trail({
+        "name": "Hidden Valley Via Mormon Fat Man", "filename": path.name,
+        "file_path": str(path), "country": "USA", "state": "Arizona",
+        "source": "device:Fenix 6 Pro", "source_id": "Fenix 6 Pro:hidden.fit",
+        "source_url": None, "sha256": "hv1", "distance_km": 0.8,
+        "elevation_gain_m": 10, "elevation_loss_m": 10,
+        "route_type": "One-Way", "difficulty": "",
+        "activities": ["Hiking"], "gpx_date": "",
+        "min_lat": 33.4, "max_lat": 33.41, "min_lon": -111.9,
+        "max_lon": -111.89, "center_lat": 33.405, "center_lon": -111.895,
+        "start_lat": pts[0][0], "start_lon": pts[0][1],
+        "end_lat": pts[-1][0], "end_lon": pts[-1][1], "point_count": len(pts),
+        "geojson": '{"type":"LineString","coordinates":[[-111.9,33.4]]}',
+    })
+
+    def failing_copy(staged, target_dir, devices=None):
+        raise RuntimeError("Copy did not appear on device as "
+                           "'Hidden Valley Via Mormon Fat Man.gpx'")
+
+    monkeypatch.setattr(main, "copy_gpx_to_device", failing_copy)
+    res = _client().post(f"/api/trails/{trail['id']}/send-to-usb",
+                         headers=AUTH,
+                         json={"target_dir": "/device/NewFiles",
+                               "include_turn_cues": True})
+    assert res.status_code == 500, res.text
+    detail = res.json()["detail"]
+    assert "Hidden Valley Via Mormon Fat Man" in detail
+    assert "device:Fenix 6 Pro" in detail
+    assert "Copy did not appear on device" in detail
+    # Bulk/group/device sends surface the first failure reason too.
+    assert "Failed: ${failures[0]}" in JS
+    assert "failures.push" in JS
+
+
 def test_strava_ui_wiring():
     assert "Starred Segments" in JS and "data-strava-garmin" in JS
     assert "sendStravaItemToGarmin" in JS

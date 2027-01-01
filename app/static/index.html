@@ -148,13 +148,6 @@
               <button class="btn btn-sm" id="btn-lib-group-filtered" type="button" title="Add every trail matching the current filters (e.g. Ski + Easy/Moderate, or Recent) to a device group">Group filtered…</button>
               <button class="btn btn-sm" id="btn-lib-send-filtered" type="button" title="Send every trail matching the current filters to a device">Send filtered…</button>
             </div>
-            <div class="lib-groups" id="lib-groups">
-              <div class="lib-groups-head">
-                <span id="lib-groups-title">Device groups</span>
-                <span class="muted small">Edit, merge, or load a trip pack</span>
-              </div>
-              <div id="lib-groups-list"></div>
-            </div>
           </div>
         </div>
 
@@ -173,6 +166,20 @@
             </select>
           </div>
         </div>
+
+        <section class="lib-groups" id="lib-groups" aria-label="Device groups">
+          <button type="button" class="explore-section-header lib-groups-toggle"
+                  id="btn-toggle-lib-groups" aria-expanded="false"
+                  aria-controls="lib-groups-body"
+                  title="Edit, merge, or load a trip pack">
+            <span class="explore-section-caret" id="lib-groups-caret" aria-hidden="true">▸</span>
+            <span class="explore-section-title" id="lib-groups-title">Device groups</span>
+            <span class="muted small">trip packs</span>
+          </button>
+          <div class="hidden" id="lib-groups-body">
+            <div id="lib-groups-list"></div>
+          </div>
+        </section>
 
         <div class="list-header">
           <span id="lib-count">Loading trails…</span>

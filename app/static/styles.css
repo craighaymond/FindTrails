@@ -4174,9 +4174,9 @@ body.drone-elev-open .drone-hud {
 .devnav-pane-foot .btn{padding:5px 7px;font-size:12px}
 
 /* Device groups in My Trails + Edit dialog */
-.lib-groups{margin-top:10px;border-top:1px solid var(--border);padding-top:8px}
-.lib-groups-head{display:flex;gap:8px;align-items:baseline;justify-content:space-between}
-#lib-groups-title{font-weight:700;font-size:12px;letter-spacing:.04em}
+.lib-groups{margin:6px 0 2px}
+.lib-groups-toggle{position:static}
+#lib-groups-body{padding:2px 2px 6px}
 .lib-groups .devnav-group-row{gap:6px;padding:6px 2px}
 .lib-groups .devnav-group-row .btn{padding:4px 7px;font-size:12px}
 .group-edit-overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:1200;display:flex;align-items:center;justify-content:center;padding:16px}
