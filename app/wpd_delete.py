@@ -165,6 +165,13 @@ namespace FindTrailsWpd {
     static object Create(string clsid) {
       return Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid(clsid)));
     }
+    static void Release(object com) {
+      // Close handles explicitly: a lingering COM reference keeps
+      // the MTP session open on the watch and can hang it.
+      if (com != null && Marshal.IsComObject(com)) {
+        try { Marshal.FinalReleaseComObject(com); } catch { }
+      }
+    }
     static void Check(int hr, string what) {
       if (hr < 0) throw new Exception(
         what + " failed (HRESULT 0x" + hr.ToString("X8") + ")");
@@ -185,6 +192,7 @@ namespace FindTrailsWpd {
       IEnumPortableDeviceObjectIDs en;
       Check(content.EnumObjects(0, parentId, null, out en), "EnumObjects");
       var ids = new List<string>();
+      try {
       while (true) {
         IntPtr arr = Marshal.AllocHGlobal(10 * IntPtr.Size);
         try {
@@ -201,22 +209,25 @@ namespace FindTrailsWpd {
         } finally { Marshal.FreeHGlobal(arr); }
       }
       return ids;
+      } finally { Release(en); }
     }
     static string ObjectName(IPortableDeviceProperties props, string id) {
       var keys = (IPortableDeviceKeyCollection)
         Create("de2d022d-2480-43be-97f0-d1fa2cf98f4f");
       var k1 = ORIGINAL; var k2 = NAME;
       keys.Add(ref k1); keys.Add(ref k2);
-      IPortableDeviceValues values;
-      if (props.GetValues(id, keys, out values) < 0 || values == null)
+      IPortableDeviceValues values = null;
+      try {
+        if (props.GetValues(id, keys, out values) < 0 || values == null)
+          return "";
+        string v;
+        var ko = ORIGINAL;
+        if (values.GetStringValue(ref ko, out v) == 0 &&
+            !string.IsNullOrEmpty(v)) return v;
+        var kn = NAME;
+        if (values.GetStringValue(ref kn, out v) == 0 && v != null) return v;
         return "";
-      string v;
-      var ko = ORIGINAL;
-      if (values.GetStringValue(ref ko, out v) == 0 &&
-          !string.IsNullOrEmpty(v)) return v;
-      var kn = NAME;
-      if (values.GetStringValue(ref kn, out v) == 0 && v != null) return v;
-      return "";
+      } finally { Release(values); Release(keys); }
     }
     static List<string> Find(IPortableDeviceContent content,
         IPortableDeviceProperties props, string parentId,
@@ -251,8 +262,8 @@ namespace FindTrailsWpd {
                             StringComparison.OrdinalIgnoreCase)) pnp = id;
         }
       } finally { Marshal.FreeHGlobal(arr); }
-      if (pnp == null) throw new Exception(
-        "Garmin MTP device '" + devName + "' not found via WPD.");
+      if (pnp == null) { Release(mgr); throw new Exception(
+        "Garmin MTP device '" + devName + "' not found via WPD."); }
       var device = (IPortableDevice)
         Create("f7c0039a-4762-488a-b4b3-760ef9a1ba9b");
       var client = (IPortableDeviceValues)
@@ -261,11 +272,14 @@ namespace FindTrailsWpd {
       ck = CLIENT_MAJOR; client.SetUnsignedIntegerValue(ref ck, 1);
       ck = CLIENT_MINOR; client.SetUnsignedIntegerValue(ref ck, 0);
       ck = CLIENT_REVISION; client.SetUnsignedIntegerValue(ref ck, 0);
-      Check(device.Open(pnp, client), "Open device");
+      IPortableDeviceContent content = null;
+      IPortableDeviceProperties props = null;
+      IPortableDeviceValues values = null;
+      IPortableDevicePropVariantCollection ids = null;
+      IPortableDevicePropVariantCollection results = null;
       try {
-        IPortableDeviceContent content;
+      Check(device.Open(pnp, client), "Open device");
         Check(device.Content(out content), "Content");
-        IPortableDeviceProperties props;
         Check(content.Properties(out props), "Properties");
         string[] withStorage = { storage, garmin, folder, filename };
         string[] noStorage = { garmin, folder, filename };
@@ -278,16 +292,15 @@ namespace FindTrailsWpd {
           "Multiple device objects match '" + filename +
           "'; refusing to guess.");
         string objectId = matches[0];
-        var values = (IPortableDeviceValues)
+        values = (IPortableDeviceValues)
           Create("0c15d503-d017-47ce-9016-7b3f978721cc");
         var ok = OBJECT_ID;
         Check(values.SetStringValue(ref ok, objectId), "SetStringValue");
         PROPVARIANT pv;
         Check(values.GetValue(ref ok, out pv), "GetValue");
-        var ids = (IPortableDevicePropVariantCollection)
+        ids = (IPortableDevicePropVariantCollection)
           Create("08a99e2f-6d6d-4b80-af5a-baf2bcbe4cb9");
         Check(ids.Add(ref pv), "Add object id");
-        IPortableDevicePropVariantCollection results;
         int hr = content.Delete(0, ids, out results);
         if (hr == 1 && results != null) {  // S_FALSE: partial
           PROPVARIANT r;
@@ -302,7 +315,12 @@ namespace FindTrailsWpd {
         if (still.Count > 0) throw new Exception(
           "Device still lists '" + filename + "' after WPD delete.");
         return "deleted";
-      } finally { device.Close(); }
+      } finally {
+        try { device.Close(); } catch { }
+        Release(results); Release(ids); Release(values);
+        Release(props); Release(content); Release(client);
+        Release(device); Release(mgr);
+      }
     }
   }
 }

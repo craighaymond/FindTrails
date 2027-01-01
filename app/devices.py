@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -19,8 +20,19 @@ from typing import Any
 
 from app.bounded_cache import BoundedTTLCache
 
-_MTP_LOCK = threading.Lock()
+# One MTP session at a time, across every operation (detect, scan,
+# read, copy, delete): a Garmin watch tolerates a single MTP session,
+# and interleaved Shell/WPD operations from concurrent API requests
+# can hang the watch. RLock so a whole operation (e.g. .bak rotation
+# + copy) can hold the session while its steps re-enter.
+_MTP_LOCK = threading.RLock()
 _MTP_PREFIX = "mtp::"
+# A queued operation waits at most this long for the session instead
+# of piling up behind a hung one forever.
+MTP_SESSION_TIMEOUT_SECONDS = 90.0
+# After a timed-out operation the watch gets a brief settle period
+# inside the lock before the next operation touches it.
+MTP_TIMEOUT_SETTLE_SECONDS = 2.0
 
 # Device detection is expensive on Windows (a PowerShell COM subprocess for
 # MTP, serialized by _MTP_LOCK), so results are cached briefly. Validation
@@ -40,22 +52,65 @@ _IDENTITY_CACHE: BoundedTTLCache = BoundedTTLCache(maxsize=2000, ttl_seconds=Non
 MAX_DEVICE_BACKUPS = 3
 
 
+@contextmanager
+def _mtp_session(op: str):
+    """Hold the single MTP session for a whole operation.
+
+    No concurrent device operations: a second caller queues, but only
+    up to MTP_SESSION_TIMEOUT_SECONDS — then it fails with a clear
+    reason instead of hanging behind a stuck session.
+    """
+    if not _MTP_LOCK.acquire(timeout=MTP_SESSION_TIMEOUT_SECONDS):
+        raise RuntimeError(
+            f"MTP {op} not started: another device operation has held "
+            f"the watch session for over "
+            f"{int(MTP_SESSION_TIMEOUT_SECONDS)}s. Wait for it to finish, "
+            "or unplug/replug the watch if it is stuck.")
+    try:
+        yield
+    finally:
+        _MTP_LOCK.release()
+
+
+# COM handles are released explicitly in a finally: a lingering
+# Shell.Application reference keeps the MTP session open on the watch.
+_MTP_PS_CLEANUP = r"""
+} finally {
+  if ($sh) {
+    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($sh) } catch {}
+    $sh = $null
+  }
+  [GC]::Collect()
+  [GC]::WaitForPendingFinalizers()
+}
+"""
+
+
 def _run_mtp_ps(
     script: str,
     env_vars: dict[str, str] | None = None,
     timeout: float = 25.0,
+    op: str = "device operation",
 ) -> str:
-    """Run a silent Windows PowerShell COM script against Shell.Application (MTP)."""
+    """Run a silent Windows PowerShell COM script against Shell.Application (MTP).
+
+    Serialized on the single MTP session; on timeout the PowerShell
+    process is killed (closing its COM handles/session), the watch
+    gets a settle period, and a clear error surfaces.
+    """
     if sys.platform != "win32":
         return ""
     env = os.environ.copy()
     if env_vars:
         env.update(env_vars)
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    full_script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n" + script
+    full_script = ("[Console]::OutputEncoding = "
+                   "[System.Text.Encoding]::UTF8\n$sh = $null\ntry {\n"
+                   + script.replace("exit 0", "return")
+                   + _MTP_PS_CLEANUP)
     encoded = base64.b64encode(full_script.encode("utf-16-le")).decode("ascii")
-    with _MTP_LOCK:
-        proc = subprocess.run(
+    with _mtp_session(op):
+        proc = subprocess.Popen(
             [
                 "powershell.exe",
                 "-NoProfile",
@@ -65,18 +120,31 @@ def _run_mtp_ps(
                 "-EncodedCommand",
                 encoded,
             ],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             errors="replace",
             env=env,
-            timeout=timeout,
             creationflags=creationflags,
         )
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            time.sleep(MTP_TIMEOUT_SETTLE_SECONDS)
+            raise RuntimeError(
+                f"MTP {op} timed out after {int(timeout)}s and was "
+                "stopped so the watch session could close. If the "
+                "watch stays busy, unplug and replug it, then retry.")
     if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or "").strip()
+        err = (stderr or stdout or "").strip()
         raise RuntimeError(err or f"MTP PowerShell failed (exit {proc.returncode})")
-    return proc.stdout.strip()
+    return (stdout or "").strip()
 
 
 def _detect_windows_mtp_garmin_devices() -> list[dict[str, Any]]:
@@ -124,7 +192,7 @@ if ($out.Count -eq 0) { Write-Output '[]' } else { Write-Output ($out | ConvertT
     # Note: Windows PowerShell 5.1 does not have ConvertTo-Json -AsArray, so handle single object too!
     ps = ps.replace("ConvertTo-Json -Compress -AsArray", "ConvertTo-Json -Compress")
     try:
-        raw = _run_mtp_ps(ps, timeout=12.0)
+        raw = _run_mtp_ps(ps, timeout=12.0, op="device detection")
         if not raw:
             return []
         data = json.loads(raw)
@@ -208,7 +276,7 @@ if ($out.Count -eq 0) { Write-Output '[]' } else { Write-Output ($out | ConvertT
     raw = _run_mtp_ps(
         ps,
         env_vars={"FT_MTP_DEV": dev_name, "FT_MTP_STORAGE": storage_name},
-        timeout=30.0,
+        timeout=30.0, op="device scan",
     )
     if not raw:
         return []
@@ -286,25 +354,28 @@ for ($i = 0; $i -lt 30; $i++) {
 if (-not $found) { throw "Copy did not appear on device as '$fname' in '$($env:FT_MTP_SUB)' — the device may have rejected or renamed it." }
 Write-Output 'OK'
 """
-    # Rotate .bak3 away via WPD (no Explorer confirmation popup);
-    # a missing .bak3 is fine, other failures surface.
-    try:
-        _wpd_delete_mtp(dev_name, storage_name, garmin_name, sub_name,
-                        gpx_path.name + ".bak3")
-    except RuntimeError as exc:
-        if "not found" not in str(exc).lower():
-            raise
-    _run_mtp_ps(
-        ps,
-        env_vars={
-            "FT_MTP_DEV": dev_name,
-            "FT_MTP_STORAGE": storage_name,
-            "FT_MTP_GARMIN": garmin_name,
-            "FT_MTP_SUB": sub_name,
-            "FT_MTP_SRC": str(gpx_path.resolve()),
-        },
-        timeout=25.0,
-    )
+    # One session for .bak rotation + copy: no scan/send/delete may
+    # interleave mid-copy and hang the watch.
+    with _mtp_session("copy to device"):
+        # Rotate .bak3 away via WPD (no Explorer confirmation popup);
+        # a missing .bak3 is fine, other failures surface.
+        try:
+            _wpd_delete_mtp(dev_name, storage_name, garmin_name, sub_name,
+                            gpx_path.name + ".bak3")
+        except RuntimeError as exc:
+            if "not found" not in str(exc).lower():
+                raise
+        _run_mtp_ps(
+            ps,
+            env_vars={
+                "FT_MTP_DEV": dev_name,
+                "FT_MTP_STORAGE": storage_name,
+                "FT_MTP_GARMIN": garmin_name,
+                "FT_MTP_SUB": sub_name,
+                "FT_MTP_SRC": str(gpx_path.resolve()),
+            },
+            timeout=25.0, op="copy to device",
+        )
     return Path(f"{dev_name}/{storage_name}/{garmin_name}/{sub_name}/{gpx_path.name}")
 
 
@@ -522,7 +593,7 @@ Write-Output 'OK'
                 "FT_MTP_FILE": filename,
                 "FT_MTP_TMP": tmpdir,
             },
-            timeout=25.0,
+            timeout=25.0, op="read from device",
         )
         out_fp = Path(tmpdir) / filename
         if not out_fp.exists():
@@ -557,7 +628,7 @@ def _wpd_delete_mtp(dev_name: str, storage_name: str, garmin_name: str,
             "FT_MTP_SUB": folder_name,
             "FT_MTP_FILE": filename,
         },
-        timeout=60.0,
+        timeout=60.0, op="delete from device",
     )
 
 
