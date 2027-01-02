@@ -209,9 +209,10 @@ def test_group_edit_merge_and_my_trails_section_wiring():
     main = (root / "app/main.py").read_text()
     assert 'id="lib-groups-list"' in index
     assert 'id="lib-groups-title"' in index
-    # My Trails groups: collapsible section below the Sort dropdown
-    # (with Built Routes / Saved Trails), collapsed by default.
-    assert index.index('id="lib-sort"') < index.index('id="lib-groups"')
+    # My Trails groups: collapsible section below Open Folder / Fit
+    # Trails, above Built Routes / Saved Trails, collapsed by default.
+    assert index.index('id="lib-sort"') < index.index('id="btn-open-library-folder"')
+    assert index.index('id="btn-fit-all"') < index.index('id="lib-groups"')
     assert index.index('id="lib-groups"') < index.index('id="trail-list"')
     assert 'id="btn-toggle-lib-groups"' in index
     assert 'aria-expanded="false"' in index

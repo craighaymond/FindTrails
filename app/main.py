@@ -4188,9 +4188,27 @@ def api_list_trips(include_archived: bool = Query(default=False)) -> dict[str, A
 
 @app.get("/api/trips/memberships")
 def api_trip_memberships() -> dict[str, Any]:
-    from app.trips import trip_memberships
+    from app.trips import list_trips, trip_memberships
 
-    return {"memberships": trip_memberships()}
+    # Slim Route Builder plan summaries so My Trails "Built Routes" can
+    # list every plan, including ones not yet saved as a combined GPX
+    # (source=planned_trip) -- otherwise Built Routes can read (0)
+    # while Route Builder shows the plan.
+    trips = [
+        {
+            "id": t["id"],
+            "name": t["name"],
+            "trail_count": t.get("trail_count") or 0,
+            "combined_distance_km": t.get("combined_distance_km"),
+            "combined_elevation_gain_m": t.get("combined_elevation_gain_m"),
+            "total_distance_km": t.get("total_distance_km"),
+            "total_elevation_gain_m": t.get("total_elevation_gain_m"),
+            "updated_at": t.get("updated_at"),
+            "created_at": t.get("created_at"),
+        }
+        for t in list_trips(include_archived=False)
+    ]
+    return {"memberships": trip_memberships(), "trips": trips}
 
 
 @app.post("/api/trips")

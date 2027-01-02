@@ -167,6 +167,14 @@
           </div>
         </div>
 
+        <div class="list-header">
+          <span id="lib-count">Loading trails…</span>
+          <div class="queue-actions">
+            <button class="btn btn-sm btn-ghost" id="btn-open-library-folder" type="button" title="Open trails library folder on disk">📁 Open Folder</button>
+            <button class="btn btn-sm btn-ghost" id="btn-fit-all" type="button" title="Zoom map to fit all filtered trails in view">⛶ Fit Trails</button>
+          </div>
+        </div>
+
         <section class="lib-groups" id="lib-groups" aria-label="Device groups">
           <button type="button" class="explore-section-header lib-groups-toggle"
                   id="btn-toggle-lib-groups" aria-expanded="false"
@@ -180,14 +188,6 @@
             <div id="lib-groups-list"></div>
           </div>
         </section>
-
-        <div class="list-header">
-          <span id="lib-count">Loading trails…</span>
-          <div class="queue-actions">
-            <button class="btn btn-sm btn-ghost" id="btn-open-library-folder" type="button" title="Open trails library folder on disk">📁 Open Folder</button>
-            <button class="btn btn-sm btn-ghost" id="btn-fit-all" type="button" title="Zoom map to fit all filtered trails in view">⛶ Fit Trails</button>
-          </div>
-        </div>
 
         <div id="trail-list" class="trail-list" aria-busy="true">
           <div class="loading-shell" role="status"><span class="btn-spinner" aria-hidden="true"></span>Loading your trails…</div>

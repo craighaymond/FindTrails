@@ -3775,6 +3775,30 @@ function _renderLibraryPinItemHtml(t, sortMode) {
 `;
 }
 
+function _renderBuiltRoutePlanItemHtml(trip) {
+  const km = Number(trip.combined_distance_km ?? trip.total_distance_km ?? 0);
+  const gain = Number(trip.combined_elevation_gain_m
+    ?? trip.total_elevation_gain_m ?? 0);
+  const n = Number(trip.trail_count || 0);
+  return `
+  <div class="trail-item custom-trail" data-built-route-id="${Number(trip.id)}" tabindex="0" role="button" aria-label="${escapeHtml(trip.name)} — open in Route Builder">
+    <div class="trail-item-title">
+      <span class="trail-item-title-text">${escapeHtml(trip.name)}</span>
+    </div>
+    <div class="trail-item-stats">
+      <span class="mini-tag custom-badge" title="Route Builder plan that has not been saved as a combined GPX yet">🗺 Route Builder plan</span>
+      <span>${n} trail${n === 1 ? "" : "s"}</span>
+      ${km > 0 ? `<span>${km.toFixed(1)} km / ${(km * 0.621371).toFixed(1)} mi</span>` : ""}
+      ${gain > 0 ? `<span class="muted">↗ ${Math.round(gain)} m / ${Math.round(gain * 3.28084)} ft</span>` : ""}
+      <span class="muted small">Not saved as GPX yet</span>
+    </div>
+    <div class="trail-item-actions">
+      <button class="btn btn-sm" type="button" title="Open and edit this route in Route Builder" data-action="open-trip-builder" data-trip-id="${Number(trip.id)}">Edit Route</button>
+    </div>
+  </div>
+`;
+}
+
 let _libFocusKey = null;
 function renderTrailList() {
   _updateDifficultyCounts("#library-diff-chips", (state.trails || []).map((t) => t.difficulty));
@@ -3817,6 +3841,22 @@ function renderTrailList() {
     else if (_isPinTrail(t)) pinGroupAll.push(t);
     else trailGroupAll.push(t);
   }
+  // Built Routes must match Route Builder: a plan that has not been
+  // saved as a combined GPX yet has no planned_trip library trail, so
+  // list the plan itself (All/Custom views, name-search matched).
+  const _savedTripIds = new Set(
+    (state.trails || []).map((t) => _plannedTripIdForTrail(t)).filter(Boolean));
+  const _libQ = (document.getElementById("lib-search")?.value || "")
+    .trim().toLowerCase();
+  const _libMode = libFilterState.mode;
+  if ((_libMode === "all" || _libMode === "custom")
+      && typeof tripsState !== "undefined") {
+    for (const trip of tripsState.builtRoutes || []) {
+      if (_savedTripIds.has(Number(trip.id))) continue;
+      if (_libQ && !String(trip.name || "").toLowerCase().includes(_libQ)) continue;
+      tripGroupAll.push({ _builtRoutePlan: trip });
+    }
+  }
 
   const renderLibSection = (key, title, items, { cap = null, emptyHint = "", renderItem = null } = {}) => {
     const collapsed = !!_libSidebarCollapsed[key];
@@ -3845,7 +3885,10 @@ function renderTrailList() {
 
   el.innerHTML =
     renderLibSection("trips", "Built Routes", tripGroupAll, {
-      emptyHint: "No saved Route Builder routes match the current filter",
+      emptyHint: "No Route Builder routes match the current filter",
+      renderItem: (t) => t._builtRoutePlan
+        ? _renderBuiltRoutePlanItemHtml(t._builtRoutePlan)
+        : _renderLibraryTrailItemHtml(t, sortMode),
     }) +
     renderLibSection("pins", "Saved Pins", pinGroupAll, {
       emptyHint: "Right-click anywhere on a map to drop a saved pin",
@@ -3876,6 +3919,10 @@ function renderTrailList() {
       }
       const node = event.target.closest?.(".trail-item");
       if (!node || event.target.closest("button, a, input, select")) return;
+      if (node.dataset.builtRouteId) {
+        window.openPlannedRouteInBuilder(Number(node.dataset.builtRouteId));
+        return;
+      }
       window.zoomToTrail(Number(node.dataset.id));
     });
     listEl.addEventListener("mouseover", (event) => {
@@ -16382,8 +16429,8 @@ if (_toggleImportBtn) {
     _toggleImportBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
   });
 }
-/* My Trails device groups: collapsible section below Sort (like the
-   Built Routes / Saved Trails sections), collapsed by default. */
+/* My Trails device groups: collapsible section below Open Folder / Fit Trails, above the
+   Built Routes / Saved Trails sections, collapsed by default. */
 const _toggleLibGroupsBtn = document.getElementById("btn-toggle-lib-groups");
 if (_toggleLibGroupsBtn) {
   _toggleLibGroupsBtn.addEventListener("click", () => {
@@ -19716,6 +19763,7 @@ const tripsState = {
   selectedPlaceholderLeg: null,
   connectWizard: null, // { legIdx, phase, confirmedLegs, skippedLegs, proposals, recalculating }
   memberships: {}, // trail_id -> [trip names], for the My Trails badge
+  builtRoutes: [], // slim Route Builder plan summaries for My Trails Built Routes
   pendingCreateArea: null, // { area_bbox, area_label } from Explore "Plan Here"
   pendingAreaAttach: null, // { area_bbox, area_label } when choosing an existing trip
   areaOpen: false,
@@ -19815,6 +19863,8 @@ async function loadTrips() {
     const data = await api(`/api/trips?include_archived=${tripsState.showArchived ? "true" : "false"}`);
     tripsState.trips = data.trips || [];
     tripsState.activeShareLinks = data.active_share_links || {};
+    tripsState.builtRoutes = tripsState.trips.filter((t) => !t.archived);
+    if (state.libraryLoaded) renderTrailList();
     tripsState.loadError = null;
     tripsState.loaded = true;
   } catch (err) {
@@ -19831,6 +19881,7 @@ async function loadTripMemberships() {
   try {
     const data = await api("/api/trips/memberships");
     tripsState.memberships = data.memberships || {};
+    tripsState.builtRoutes = data.trips || [];
     renderTrailList();
     if (exploreMapLoaded && exploreFeatures.length) scheduleRenderExploreLayer();
   } catch { /* badge is decorative; never block the library */ }

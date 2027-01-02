@@ -190,8 +190,8 @@ def test_mtp_delete_is_validated_and_env_passed(monkeypatch):
         }])
     monkeypatch.setattr(
         devices, "_run_mtp_ps",
-        lambda ps, env_vars, timeout: calls.update(
-            ps=ps, env=env_vars, timeout=timeout) or "deleted")
+        lambda ps, env_vars, timeout, op="": calls.update(
+            ps=ps, env=env_vars, timeout=timeout, op=op) or "deleted")
     devices.delete_device_file(
         "mtp::fenix 6 Pro|Internal Storage|GARMIN|Courses|Alpha.gpx")
     assert calls["env"]["FT_MTP_FILE"] == "Alpha.gpx"
