@@ -205,6 +205,9 @@ def editor(tmp_path_factory):
 
     mp.setattr(main, "load_settings", lambda: settings)
     mp.setattr(main, "enrich_gpx_elevation", lambda data: (data, False))
+    # Isolate persisted UI state: a filter saved by one browser test
+    # (e.g. Ski + Easy/Moderate) must not hide every trail in the next.
+    mp.setattr(main, "UI_STATE_FILE", tmp / "ui_state.json")
 
     ids = {}
     for key, data in persona_fixtures().items():

@@ -1376,6 +1376,17 @@ input:focus, select:focus {
   margin-bottom: 10px;
 }
 
+/* Details popup: distance/gain headline lines, then difficulty/steepest. */
+.popup-stat-big {
+  font-size: 15px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.popup-stat-big b {
+  font-weight: 700;
+}
+
 .popup-actions {
   display: flex;
   gap: 6px;
@@ -2514,6 +2525,16 @@ a.btn {
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+/* Explore left-list "+" (Add to My Trails): bigger icon + hit target. */
+.explore-row-add-btn {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 2px 8px;
 }
 
 .explore-num-pill {

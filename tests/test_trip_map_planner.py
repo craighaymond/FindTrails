@@ -93,7 +93,8 @@ def test_library_sidebar_groups_moveable_popups_and_local_server_badge():
     assert "function _syncDroneElevationChart" in JS and "_syncDroneElevationChart(pose)" in JS
     assert "Used in: " in JS
     assert "const TRASH_ICON_SVG" in JS and "btn-icon-trash" in CSS
-    assert "View in Explore tab" in JS
+    # View in Explore was removed from the Save & Share menu (2027-01-01).
+    assert "View in Explore tab" not in JS
 
     # 4) Flattening a custom multi-segment GPX without waypoints injects <wpt> transition markers
     multi_custom = (
@@ -180,7 +181,7 @@ const raw = _droneFlattenGeojson({
   ],
 });
 const path = _droneBuildPath(raw);
-const poses = [0.0, 0.05, 0.18, 0.33, 0.41, 0.50, 0.75, 0.98, 1.0].map((u) => _dronePoseAt(path, u));
+const poses = [0.0, 0.09, 0.18, 0.22, 0.26, 0.50, 0.75, 0.98, 1.0].map((u) => _dronePoseAt(path, u));
 
 // Build a zig-zagging trail (northward + alternating +/-18m lateral wiggles every ~22m)
 // to verify the Gaussian wiggle filter damps camera jitter while keeping start/end pinned.
@@ -215,12 +216,25 @@ console.log(JSON.stringify({
     # Gaussian wiggle filter should damp rapid 18m zig-zags by >75% on camera guide path.
     assert out["camZigRms"] < out["rawZigRms"] * 0.25
     phases = [p["phase"] for p in out["poses"]]
-    assert "Overview • Start Arc" in phases
-    assert "Overview • Wide Pan" in phases
-    assert "Overview • End Arc" in phases
-    assert "Returning to Start" in phases
+    # Craig 2027-01-01: arc high with the dot parked at the start,
+    # then zoom in and follow the dot once -- no wide pan / end arc
+    # where the dot pre-traverses the trail.
+    assert "Overview • High Arc" in phases
+    assert "Zoom to Start" in phases
+    assert "Overview • Wide Pan" not in phases
+    assert "Overview • End Arc" not in phases
+    assert "Returning to Start" not in phases
     assert "Following Trail" in phases
     assert "Finish Reveal" in phases
+    # Dot does not move during the high arc or the zoom-in.
+    for pose in out["poses"][:5]:
+        assert pose["trailDistM"] == 0, pose
+        assert pose["marker"]["lat"] == out["poses"][0]["marker"]["lat"]
+        assert pose["marker"]["lon"] == out["poses"][0]["marker"]["lon"]
+    # High arc is wider than the chase; follow phase moves the dot.
+    assert out["poses"][1]["zoom"] < out["poses"][5]["zoom"]
+    assert out["poses"][5]["trailDistM"] > 0
+    assert out["poses"][6]["trailDistM"] > out["poses"][5]["trailDistM"]
     for p in out["poses"]:
         assert 10.0 <= p["zoom"] <= 17.0
         assert 45.0 <= p["pitch"] <= 65.0

@@ -305,11 +305,11 @@ def test_share_menu_model_gating_node():
     harness = JS[start:end] + """
 const mac = shareMenuModel({canShareFiles:true, clipboardFiles:true,
   revealLabel:"Reveal in Finder", pasteHint:"Paste into Messages or Mail to attach",
-  fileCount:3, downloadLabel:"Download .zip"});
+  fileCount:3, downloadLabel:"Save .zip"});
 const trailWin = shareMenuModel({canShareFiles:false, clipboardFiles:true,
-  canViewExplore:true, fileCount:1});
+  canSendToDevice:true, fileCount:1, downloadLabel:"Save GPX"});
 const linux = shareMenuModel({canShareFiles:false, clipboardFiles:false,
-  revealLabel:"Open containing folder", fileCount:1, downloadLabel:"Download GPX"});
+  revealLabel:"Open containing folder", fileCount:1, downloadLabel:"Save GPX"});
 const gpxNav = {share(){}, canShare(d){ return d.files[0].type.startsWith("image/"); }};
 console.log(JSON.stringify({mac, trailWin, linux,
   gpx: canShareFileType("application/gpx+xml", gpxNav),
@@ -319,16 +319,18 @@ console.log(JSON.stringify({mac, trailWin, linux,
     res = subprocess.run([node, "-e", harness], capture_output=True, text=True, timeout=30)
     assert res.returncode == 0, res.stderr
     out = json.loads(res.stdout)
-    # Share link + QR… is always first; Download is omitted (dedicated button already exists).
-    assert [i["id"] for i in out["mac"]] == ["link", "reveal", "copy", "share"]
-    assert out["mac"][0]["label"] == "Share link + QR…"
-    assert out["mac"][1]["label"] == "Reveal in Finder"
+    # Clean top: Save first, Share link + QR right under it.
+    assert [i["id"] for i in out["mac"]] == ["download", "link", "copy", "share", "reveal"]
+    assert out["mac"][0]["label"] == "Save .zip"
+    assert out["mac"][1]["label"] == "Share link + QR…"
     assert out["mac"][2]["label"] == "Copy 3 files"
-    # Trails & trips replace Reveal in Explorer with View in Explore tab.
-    assert [i["id"] for i in out["trailWin"]] == ["link", "explore", "copy"]
-    assert out["trailWin"][1]["label"] == "View in Explore tab"
+    # Trails: Save GPX, QR, then Send to Device; no View in Explore.
+    assert [i["id"] for i in out["trailWin"]] == ["download", "link", "send", "copy", "reveal"]
+    assert out["trailWin"][0]["label"] == "Save GPX"
+    assert out["trailWin"][2]["label"] == "Send to Device"
+    assert not any("Explore" in i["label"] for i in out["trailWin"])
     # No navigator.share for the type -> OS Share omitted; Copy disabled honestly.
-    assert [i["id"] for i in out["linux"]] == ["link", "reveal", "copy"]
+    assert [i["id"] for i in out["linux"]] == ["download", "link", "copy", "reveal"]
     assert out["linux"][2]["enabled"] is False
     assert out["linux"][2]["label"] == "Copy file"
     assert out["gpx"] is False and out["png"] is True and out["none"] is False

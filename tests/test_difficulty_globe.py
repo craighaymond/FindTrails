@@ -269,8 +269,11 @@ def test_progressive_import_refresh():
 
 def test_add_to_my_trails_wording():
     # Adding a discovered trail queues it into My Trails; it does not
-    # save a GPX file to disk, so no user-facing "Save GPX" copy.
-    assert "Save GPX" not in JS and "Save GPX" not in HTML
+    # save a GPX file to disk. "Save GPX" copy is only for actually
+    # saving the file (Save & Share menu, Craig 2027-01-01), never
+    # for the add-to-library action.
+    assert 'title="Save GPX"' not in JS
+    assert ">Save GPX</button>" not in JS
     assert "Save to My Trails" not in JS and "Save to My Trails" not in HTML
     assert JS.count("+ Add to My Trails</button>") >= 1  # Shared Explore trail inspector
     assert 'title="Add to My Trails" aria-label="Add to My Trails"' in JS

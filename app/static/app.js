@@ -1969,7 +1969,7 @@ function initMap() {
             <b>${fmtDistWithType(p.distance_km, rt)}</b><br/>
             Elev Gain: <b>${elev}</b>
           </div>
-          <div class="muted" style="font-size:11px;">Click for GPX, Send to Device &amp; Directions</div>
+          <div class="muted" style="font-size:11px;">Click for details, Save &amp; Share &amp; Directions</div>
         `
         )
         .addTo(map);
@@ -2493,6 +2493,30 @@ function closeExploreTrailInspector() {
   }
 }
 
+/* Same detail-card stats as My Trails, filled from the elevation
+   profile (gain / estimated time / average+max grade). */
+function _fillExploreInspectorStats(prof) {
+  const el = document.getElementById("explore-trail-inspector");
+  if (!el || !prof) return;
+  const gainEl = el.querySelector(".popup-stat-gain b");
+  const estEl = el.querySelector(".popup-stat-est-time b");
+  const gradeEl = el.querySelector(".popup-stat-grade b");
+  if (gainEl) {
+    gainEl.textContent = prof.elevation_gain_m > 0
+      ? `↗ ${fmtElev(prof.elevation_gain_m)}` : "—";
+  }
+  if (estEl) {
+    const actLabels = { hike: "hike", bike: "ride", horse: "horse", ohv: "4WD", ski: "ski" };
+    const act = actLabels[prof.est_activity] || "hike";
+    estEl.textContent = prof.est_hike_min
+      ? `~${fmtRawDuration(prof.est_hike_min)} (${act})` : "—";
+  }
+  if (gradeEl) {
+    gradeEl.textContent = prof.avg_grade_pct != null && prof.max_grade_pct != null
+      ? `${prof.avg_grade_pct}% avg / ${prof.max_grade_pct}% max` : "—";
+  }
+}
+
 function openExploreTrailInspector(p, key, badgeHtml, onClose) {
   const el = document.getElementById("explore-trail-inspector");
   if (!el) return null;
@@ -2503,8 +2527,12 @@ function openExploreTrailInspector(p, key, badgeHtml, onClose) {
     </div>
     <div class="popup-loc">${escapeHtml(p.source_label)} • ${escapeHtml(p.state)}, ${escapeHtml(p.country)}</div>
     <div class="popup-stats">
-      Distance: <b>${fmtDist(p.distance_km)}</b> (${escapeHtml(p.route_type)})${p.difficulty ? ` • Difficulty: ${difficultyBadgeHtml(p.difficulty)}` : ""}<br/>
-      ${p.already_downloaded ? '<span class="status-tag tag-saved">Already in Library</span>' : '<span class="status-tag tag-new">Available</span>'}
+      <div class="popup-stat-big popup-stat-distance">Distance: <b>${fmtDist(p.distance_km)}</b> (${escapeHtml(p.route_type)})</div>
+      <div class="popup-stat-big popup-stat-gain">Elev Gain: <b>…</b></div>
+      ${p.difficulty ? `<div class="popup-stat-difficulty">Difficulty: ${difficultyBadgeHtml(p.difficulty)}</div>` : ""}
+      <div class="popup-stat-est-time">Estimated time: <b>…</b></div>
+      <div class="popup-stat-grade">Grade: <b>…</b></div>
+      <div>${p.already_downloaded ? '<span class="status-tag tag-saved">Already in Library</span>' : '<span class="status-tag tag-new">Available</span>'}</div>
     </div>
     <div class="popup-actions">
       ${
@@ -2529,6 +2557,10 @@ function openExploreTrailInspector(p, key, badgeHtml, onClose) {
     if (notify && typeof onClose === "function") onClose();
   };
   el.querySelector("#btn-close-explore-trail-inspector")?.addEventListener("click", () => closeNow(true));
+  // Profile may already be cached by the elevation drawer.
+  const cachedProf = (typeof exploreProfileCache !== "undefined")
+    ? exploreProfileCache.get(key) : null;
+  if (cachedProf) _fillExploreInspectorStats(cachedProf);
   return { remove: () => closeNow(false) };
 }
 
@@ -2547,7 +2579,6 @@ function showTrailPopup(featureProps, lngLat) {
   const rt = props.route_type || "One-Way";
   const dirLat = props.start_lat ?? lngLat?.lat ?? props.center_lat;
   const dirLon = props.start_lon ?? lngLat?.lng ?? props.center_lon;
-  const fmt = preferredExportFmt();
   const isCustom = _isCustomTrail(props);
   const customPill = isCustom
     ? ` <span class="mini-tag custom-badge" title="${escapeHtml(_customTrailTitle(props))}">✦ Custom</span>`
@@ -2560,15 +2591,16 @@ function showTrailPopup(featureProps, lngLat) {
     </div>
     <div class="popup-loc">${escapeHtml(props.country)} / ${escapeHtml(props.state)} • <b>${escapeHtml(rt)}</b></div>
     <div class="popup-stats">
-      Distance: <b>${fmtDistWithType(props.distance_km, rt)}</b><br/>
-      Elev Gain: <b>${props.elevation_gain_m > 0 ? "↗ " + fmtElev(props.elevation_gain_m) : "—"}</b>${popupDiffHtml ? ` • Difficulty: ${popupDiffHtml}` : ""}<br/>
-      Source: ${escapeHtml(friendlySourceLabel(props.source))}${props.gpx_date ? ` (GPX date: ${escapeHtml(props.gpx_date)})` : ""}
+      <div class="popup-stat-big popup-stat-distance">Distance: <b>${fmtDistWithType(props.distance_km, rt)}</b></div>
+      <div class="popup-stat-big popup-stat-gain">Elev Gain: <b>${props.elevation_gain_m > 0 ? "↗ " + fmtElev(props.elevation_gain_m) : "—"}</b></div>
+      ${popupDiffHtml ? `<div class="popup-stat-difficulty">Difficulty: ${popupDiffHtml}</div>` : ""}
+      <div class="popup-stat-est-time">Estimated time: <b>…</b></div>
+      <div class="popup-stat-grade">Grade: <b>…</b></div>
+      <div class="popup-stat-source">Source: ${escapeHtml(friendlySourceLabel(props.source))}${props.gpx_date ? ` (GPX date: ${escapeHtml(props.gpx_date)})` : ""}</div>
     </div>
     <div class="popup-actions">
       <button class="btn btn-sm btn-primary" data-action="zoom-trail" data-id="${Number(props.id)}">Zoom Route</button>
-      <a class="btn btn-sm" href="/api/trails/${Number(props.id)}/download?fmt=${encodeURIComponent(fmt)}" style="text-decoration:none;">↓ ${fmt.toUpperCase()}</a>
-      <button class="btn btn-sm" data-action="open-send" data-id="${Number(props.id)}">Send to Device</button>
-      <button class="btn btn-sm" type="button" data-action="open-share" data-id="${Number(props.id)}" aria-haspopup="menu" aria-expanded="false" title="Share this trail">Share</button>
+      <button class="btn btn-sm" type="button" data-action="open-share" data-id="${Number(props.id)}" aria-haspopup="menu" aria-expanded="false" title="Save GPX, share link + QR, or send to a device">Save &amp; Share</button>
       ${(() => {
         if (!_isLibraryTripTrail(props)) {
           return `<button class="btn btn-sm" data-action="open-editor" data-id="${Number(props.id)}">Edit GPX</button>`;
@@ -2579,7 +2611,6 @@ function showTrailPopup(featureProps, lngLat) {
       })()}
       <a class="btn btn-sm" href="${drivingDirectionsUrl(dirLat, dirLon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
       ${globeButtonHtml(props.name, props.state, props.activities)}
-      <button class="btn btn-sm" data-action="reveal" data-id="${Number(props.id)}">Open Folder</button>
       ${(() => {
         const pTrips = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(props.id)]) || [];
         const locked = pTrips.length > 0;
@@ -2597,6 +2628,32 @@ function showTrailPopup(featureProps, lngLat) {
     inspector.classList.remove("hidden");
     _positionTrailInspector();
     inspector.querySelector("#btn-close-trail-inspector")?.addEventListener("click", closeTrailInspector);
+    // Estimated time + average/max grade from the same profile the
+    // elevation drawer uses (cached/prefetched); max grade is the
+    // steepest section, so no separate steepest line. Fill only if
+    // this trail is still shown.
+    const estEl = inspector.querySelector(".popup-stat-est-time b");
+    const gradeEl = inspector.querySelector(".popup-stat-grade b");
+    if (estEl && gradeEl && props.id != null && typeof fetchTrailProfile === "function") {
+      fetchTrailProfile(Number(props.id))
+        .then((prof) => {
+          if (inspector.dataset.trailId !== String(props.id)) return;
+          const actLabels = { hike: "hike", bike: "ride", horse: "horse", ohv: "4WD", ski: "ski" };
+          const act = actLabels[prof?.est_activity] || "hike";
+          estEl.textContent = prof?.est_hike_min
+            ? `~${fmtRawDuration(prof.est_hike_min)} (${act})`
+            : "—";
+          gradeEl.textContent = prof?.avg_grade_pct != null && prof?.max_grade_pct != null
+            ? `${prof.avg_grade_pct}% avg / ${prof.max_grade_pct}% max`
+            : "—";
+        })
+        .catch(() => {
+          if (inspector.dataset.trailId === String(props.id)) {
+            estEl.textContent = "—";
+            gradeEl.textContent = "—";
+          }
+        });
+    }
     return;
   }
   new maplibregl.Popup({ maxWidth: "360px" }).setLngLat(lngLat).setHTML(html).addTo(state.map);
@@ -3942,6 +3999,7 @@ function _deselectLibraryTrail() {
   renderTrailList();
   updateSelectedTrailStyle();
   clearSelectedTrailCallout();
+  closeTrailInspector();
   document.getElementById("elev-drawer")?.classList.add("hidden");
   if (typeof setMapEndpoints === "function") {
     setMapEndpoints(state.map, state.mapLoaded, "selected-endpoints", null, null);
@@ -4118,6 +4176,7 @@ window.zoomToTrail = (id) => {
   updateSelectedTrailStyle();
   clearSelectedTrailCallout();
   if (_isPinTrail(t)) {
+    closeTrailInspector();
     state.map.easeTo({
       center: [Number(t.start_lon), Number(t.start_lat)],
       zoom: Math.max(14.5, state.map.getZoom()),
@@ -4138,6 +4197,12 @@ window.zoomToTrail = (id) => {
     duration: motionDuration(450),
   });
   showSelectedTrailCallout(t);
+  // Same top-right details window a map-trace click fills: selecting
+  // from the left list must not leave it showing the previous trail.
+  showTrailPopup(t, {
+    lng: t.start_lon ?? ((t.min_lon + t.max_lon) / 2),
+    lat: t.start_lat ?? ((t.min_lat + t.max_lat) / 2),
+  });
   openMainElevationDrawer(t);
 };
 
@@ -6914,7 +6979,7 @@ function _exploreTrailRowHtml(f, tripNames = [], { allowDelete = false } = {}) {
           ${
             p.already_downloaded
               ? `<button class="btn btn-sm btn-ghost" type="button" disabled title="Already in My Trails" style="opacity:0.45;cursor:default;">✓</button>`
-              : `<button class="btn btn-sm btn-ghost" type="button" title="Add to My Trails" aria-label="Add to My Trails" data-action="download-explore" data-key="${safeKey}">+</button>`
+              : `<button class="btn btn-sm btn-ghost explore-row-add-btn" type="button" title="Add to My Trails" aria-label="Add to My Trails" data-action="download-explore" data-key="${safeKey}">+</button>`
           }
           ${deleteBtnHtml}
         </span>
@@ -7110,6 +7175,10 @@ function _renderExploreElevationStats(prof, gainM) {
     );
   }
   document.getElementById("explore-elev-stats").innerHTML = parts.join(` <span class="muted">•</span> `);
+  const insp = document.getElementById("explore-trail-inspector");
+  if (insp && insp.dataset.exploreKey === String(exploreElevActiveKey || "")) {
+    _fillExploreInspectorStats({ ...prof, elevation_gain_m: gVal });
+  }
 }
 
 async function openExploreElevationDrawer(feature) {
@@ -9062,6 +9131,13 @@ function shareMenuModel(opts) {
   const plural = count === 1 ? "file" : `${count} files`;
   const items = [];
   const liveLink = opts.activeLink || null;
+  // Clean top of the Save & Share menu: Save first, QR right under it.
+  items.push({
+    id: "download",
+    label: opts.downloadLabel || "Save file",
+    hint: "Save to this computer",
+    enabled: true,
+  });
   items.push({
     id: "link",
     label: "Share link + QR…",
@@ -9070,18 +9146,11 @@ function shareMenuModel(opts) {
       : "Upload to a free host, get a link + QR code",
     enabled: true,
   });
-  if (opts.canViewExplore) {
+  if (opts.canSendToDevice) {
     items.push({
-      id: "explore",
-      label: "View in Explore tab",
-      hint: "Open this location on the Explore map",
-      enabled: true,
-    });
-  } else {
-    items.push({
-      id: "reveal",
-      label: opts.revealLabel || "Reveal in Finder",
-      hint: count === 1 ? "Show the staged export file" : "Open the staged export folder",
+      id: "send",
+      label: "Send to Device",
+      hint: "Garmin watch, Connect, Explore, phone…",
       enabled: true,
     });
   }
@@ -9090,7 +9159,7 @@ function shareMenuModel(opts) {
     label: `Copy ${plural}`,
     hint: opts.clipboardFiles
       ? "Copy file to clipboard so you can Ctrl+V (Cmd+V) paste into email or chat"
-      : "Not supported on this operating system — use the Download button",
+      : "Not supported on this operating system — use Save instead",
     enabled: !!opts.clipboardFiles,
   });
   if (opts.canShareFiles) {
@@ -9101,6 +9170,12 @@ function shareMenuModel(opts) {
       enabled: true,
     });
   }
+  items.push({
+    id: "reveal",
+    label: opts.revealLabel || "Reveal in Finder",
+    hint: count === 1 ? "Show the staged export file" : "Open the staged export folder",
+    enabled: true,
+  });
   return items;
 }
 
@@ -9210,7 +9285,7 @@ function _renderShareMenu() {
     fileCount,
     downloadLabel: d.downloadLabel,
     activeLink,
-    canViewExplore: typeof d.viewInExplore === "function",
+    canSendToDevice: typeof d.sendToDevice === "function",
   });
   const hadFocus = el.contains(document.activeElement);
   const sub = stagedFiles
@@ -9316,9 +9391,9 @@ async function _runShareAction(action) {
     d.download();
     return;
   }
-  if (action === "explore") {
+  if (action === "send") {
     closeShareMenu(false);
-    if (typeof d.viewInExplore === "function") d.viewInExplore();
+    if (typeof d.sendToDevice === "function") d.sendToDevice();
     return;
   }
   if (action === "share") {
@@ -9696,19 +9771,14 @@ function _trailShareDescriptor(trail) {
     text: `${trail.name || "Trail"} (GPX from FindTrails)`,
     probeType: mime,
     fileCount: 1,
-    downloadLabel: `Download ${fmt.toUpperCase()}`,
+    downloadLabel: `Save ${fmt.toUpperCase()}`,
     stage: () => api("/api/share/stage", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kind: "trail", trail_id: Number(trail.id), fmt }),
     }),
     download: () => triggerDownload(Number(trail.id), fmt),
-    viewInExplore: () => {
-      const t = _libraryTrailById(trail.id) || trail;
-      const lat = t.start_lat ?? (t.min_lat != null && t.max_lat != null ? (t.min_lat + t.max_lat) / 2 : null);
-      const lon = t.start_lon ?? (t.min_lon != null && t.max_lon != null ? (t.min_lon + t.max_lon) / 2 : null);
-      window.jumpToExploreAt(lat, lon, 13.4);
-    },
+    sendToDevice: () => window.openSendModal(Number(trail.id)),
   };
 }
 
@@ -9723,51 +9793,12 @@ function _tripShareDescriptor(trip) {
     text: `${trip.name || "Trip"} (GPX from FindTrails)`,
     probeType: "application/gpx+xml",
     fileCount: 1,
-    downloadLabel: "Download GPX",
+    downloadLabel: "Save GPX",
     stage: () => api("/api/share/stage", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kind: "trip", trip_id: Number(trip.id), combined: true }),
     }),
-    viewInExplore: async () => {
-      let bbox = trip.area_bbox || null;
-      if (!bbox && Array.isArray(trip.trails) && trip.trails.length) {
-        const lats = trip.trails.flatMap((m) => [m.min_lat, m.max_lat, m.start_lat]).filter((v) => v != null);
-        const lons = trip.trails.flatMap((m) => [m.min_lon, m.max_lon, m.start_lon]).filter((v) => v != null);
-        if (lats.length && lons.length) {
-          window.jumpToExploreAt(
-            (Math.min(...lats) + Math.max(...lats)) / 2,
-            (Math.min(...lons) + Math.max(...lons)) / 2,
-            12.8
-          );
-          return;
-        }
-      }
-      if (!bbox) {
-        try {
-          const detail = await api(`/api/trips/${Number(trip.id)}`);
-          const dt = detail?.trip;
-          bbox = dt?.area_bbox || null;
-          if (!bbox && Array.isArray(dt?.trails) && dt.trails.length) {
-            const lats = dt.trails.flatMap((m) => [m.min_lat, m.max_lat, m.start_lat]).filter((v) => v != null);
-            const lons = dt.trails.flatMap((m) => [m.min_lon, m.max_lon, m.start_lon]).filter((v) => v != null);
-            if (lats.length && lons.length) {
-              window.jumpToExploreAt(
-                (Math.min(...lats) + Math.max(...lats)) / 2,
-                (Math.min(...lons) + Math.max(...lons)) / 2,
-                12.8
-              );
-              return;
-            }
-          }
-        } catch {}
-      }
-      if (bbox && bbox.south != null && bbox.north != null && bbox.west != null && bbox.east != null) {
-        window.jumpToExploreAt((bbox.south + bbox.north) / 2, (bbox.west + bbox.east) / 2, 12.8);
-      } else {
-        toast("No coordinates found for this trip yet.", "warn");
-      }
-    },
     download: async () => {
       try {
         await authReady;
@@ -9799,7 +9830,7 @@ function _snapshotShareDescriptor() {
     text: snapshotState.meta?.statsLine || "Trail map from FindTrails",
     probeType: mime,
     fileCount: 1,
-    downloadLabel: "Download image",
+    downloadLabel: "Save image",
     stage: async () => {
       const blob = await _taggedSnapshotBlob(fmt, _snapshotIncludeGps());
       const form = new FormData();
@@ -9819,7 +9850,7 @@ function _galleryShareDescriptor(item) {
     text: item.statsLine || "Trail map from FindTrails",
     probeType: mime,
     fileCount: 1,
-    downloadLabel: "Download image",
+    downloadLabel: "Save image",
     stage: () => api("/api/share/stage", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -26507,85 +26538,48 @@ function _dronePoseAt(path, u) {
   // Scale zoom gracefully with trail size so both 1-mi hikes and 20-mi loops frame cleanly.
   const overviewZoom = Math.max(12.2, Math.min(14.6, 14.7 - Math.log2(Math.max(1, totalKm)) * 0.55));
   const chaseZoom = Math.max(14.5, Math.min(15.35, 15.4 - Math.log2(Math.max(1, totalKm)) * 0.16));
-  const startFocusD = Math.min(totalM * 0.10, 220);
-  const endFocusD = Math.max(0, totalM - Math.min(totalM * 0.08, 180));
-  const overviewSideBearing = _droneNormAngle(path.macroBearing + 28);
-  const startArcFrom = _droneNormAngle(path.startHeading - 35);
-  const startArcTo = _droneNormAngle(overviewSideBearing);
-  const endArcFrom = overviewSideBearing;
-  const endArcTo = _droneNormAngle(endArcFrom + 105);
-
   const chaseStartTarget = _droneSampleCamPath(path, Math.min(totalM, Math.max(95, Math.min(175, totalM * 0.08))));
   const chaseStartBearing = _droneSmoothedHeading(path, 0, Math.max(130, Math.min(280, totalM * 0.10)));
+  const midPt = _droneSampleCamPath(path, totalM / 2);
+  const arcFrom = _droneNormAngle(path.macroBearing - 55);
+  const arcTo = _droneNormAngle(path.macroBearing + 55);
 
-  if (u <= 0.10) {
-    const t = _droneEaseInOut(u / 0.10);
-    const p = _droneSampleCamPath(path, startFocusD * t);
+  // 1) Arc high over the whole trail; the dot stays parked at the
+  //    start -- it only ever moves once, during the follow.
+  if (u <= 0.18) {
+    const t = _droneEaseInOut(u / 0.18);
     return {
-      phase: "Overview • Start Arc",
+      phase: "Overview • High Arc",
       act: "overview",
-      center: [p.lon, p.lat],
-      zoom: overviewZoom + 0.25 * (1 - t),
-      pitch: 56,
-      bearing: _droneLerpAngle(startArcFrom, startArcTo, t),
+      center: [midPt.lon, midPt.lat],
+      zoom: overviewZoom,
+      pitch: 52,
+      bearing: _droneLerpAngle(arcFrom, arcTo, t),
       marker: _droneSamplePath(path, 0),
       trailDistM: 0,
-      minAglM: 145,
+      minAglM: 160,
     };
   }
-  if (u <= 0.28) {
-    const t = _droneEaseInOut((u - 0.10) / 0.18);
-    const d = startFocusD + (endFocusD - startFocusD) * t;
-    const camP = _droneSampleCamPath(path, d);
-    const dotP = _droneSamplePath(path, d);
+  // 2) Zoom down to the start, dot still parked.
+  if (u <= 0.26) {
+    const t = _droneEaseInOut((u - 0.18) / 0.08);
+    const lon = midPt.lon + (chaseStartTarget.lon - midPt.lon) * t;
+    const lat = midPt.lat + (chaseStartTarget.lat - midPt.lat) * t;
     return {
-      phase: "Overview • Wide Pan",
-      act: "overview",
-      center: [camP.lon, camP.lat],
-      zoom: overviewZoom,
-      pitch: 54,
-      bearing: overviewSideBearing,
-      marker: dotP,
-      trailDistM: d,
-      minAglM: 150,
-    };
-  }
-  if (u <= 0.38) {
-    const t = _droneEaseInOut((u - 0.28) / 0.10);
-    const p = _droneSampleCamPath(path, endFocusD);
-    return {
-      phase: "Overview • End Arc",
-      act: "overview",
-      center: [p.lon, p.lat],
-      zoom: overviewZoom + 0.3 * t,
-      pitch: 57,
-      bearing: _droneNormAngle(endArcFrom + 105 * t),
-      marker: _droneSamplePath(path, totalM),
-      trailDistM: totalM,
-      minAglM: 145,
-    };
-  }
-  if (u <= 0.44) {
-    const t = _droneEaseInOut((u - 0.38) / 0.06);
-    const pEnd = _droneSampleCamPath(path, endFocusD);
-    const lon = pEnd.lon + (chaseStartTarget.lon - pEnd.lon) * t;
-    const lat = pEnd.lat + (chaseStartTarget.lat - pEnd.lat) * t;
-    // Slight altitude arch mid-swoop so return over ridges feels effortless.
-    const archZoom = (overviewZoom + 0.3) + (chaseZoom - (overviewZoom + 0.3)) * t - 0.55 * Math.sin(Math.PI * t);
-    return {
-      phase: "Returning to Start",
+      phase: "Zoom to Start",
       act: "overview",
       center: [lon, lat],
-      zoom: archZoom,
-      pitch: 57 + (60 - 57) * t,
-      bearing: _droneLerpAngle(endArcTo, chaseStartBearing, t),
+      zoom: overviewZoom + (chaseZoom - overviewZoom) * t,
+      pitch: 52 + (60 - 52) * t,
+      bearing: _droneLerpAngle(arcTo, chaseStartBearing, t),
       marker: _droneSamplePath(path, 0),
       trailDistM: 0,
       minAglM: 130,
     };
   }
+  // 3) Follow the dot along the trail.
   if (u <= 0.96) {
-    const t = (u - 0.44) / 0.52;
+    const t = (u - 0.26) / 0.70;
     const d = t * totalM;
     const dot = _droneSamplePath(path, d);
     const lookAheadM = Math.max(95, Math.min(180, totalM * 0.07));

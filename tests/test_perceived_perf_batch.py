@@ -379,7 +379,10 @@ def test_frontend_optimistic_and_prefetch():
 
 def test_frontend_flights_spinner_polling():
     assert "duration: motionDuration(850)" not in JS
-    assert "showSelectedTrailCallout(t);\n  openMainElevationDrawer(t);" in JS
+    # Left-list selection syncs callout + details inspector + drawer.
+    assert "showSelectedTrailCallout(t);" in JS
+    assert "showTrailPopup(t, {" in JS
+    assert "openMainElevationDrawer(t);" in JS
     assert "terrain-loading" in JS and ".map-btn.terrain-loading" in CSS
     assert "content-visibility: auto" in CSS
     assert "function startPollingLoops" in JS
