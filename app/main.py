@@ -3542,6 +3542,21 @@ async def api_discover_preview(
             source=source,
             activities=activities,
         )
+        if not prof.get("has_elevation"):
+            # Partial elevation (some gain, too few points for a
+            # profile) also gets the DEM/API enrichment pass.
+            enriched, did = enrich_gpx_elevation(gpx_data)
+            if did:
+                gpx_data = enriched
+                parsed = parse_gpx_bytes(
+                    gpx_data, fallback_name=fname, override_name=name)
+                prof = extract_elevation_profile(
+                    gpx_data,
+                    settings=load_settings(),
+                    trail_name=parsed.name,
+                    source=source,
+                    activities=activities,
+                )
         return {
             "source": source,
             "source_id": source_id,

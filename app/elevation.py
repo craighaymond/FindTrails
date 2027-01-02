@@ -8,6 +8,58 @@ from app.http_client import get_sync_client
 from app.security import reject_xml_entities
 
 _ELEVATION_API = "https://api.open-meteo.com/v1/elevation"
+# Same Terrarium DEM tiles that render the 3D terrain: if the
+# mountains draw in 3D, their heights are available as a fallback
+# when the elevation API is down/rate-limited.
+_TERRARIUM_TILE = (
+    "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
+)
+_TERRARIUM_ZOOM = 13
+
+
+def _terrarium_elevations(coords: list[tuple[float, float]]) -> list[float] | None:
+    """Sample Terrarium DEM tiles at (lat, lon) points.
+
+    Encoding: elevation_m = R*256 + G + B/256 - 32768. Returns None
+    if any needed tile cannot be fetched/decoded (caller keeps the
+    original GPX rather than inventing partial heights).
+    """
+    from app.tile_placeholder import _decode_png
+
+    z = _TERRARIUM_ZOOM
+    n = 2 ** z
+    tiles: dict[tuple[int, int], tuple[int, int, bytes] | None] = {}
+    out: list[float] = []
+    try:
+        client = get_sync_client()
+        for lat, lon in coords:
+            lat_c = max(-85.0511, min(85.0511, lat))
+            x_f = (lon + 180.0) / 360.0 * n
+            y_f = (
+                1.0
+                - math.log(math.tan(math.radians(lat_c))
+                           + 1.0 / math.cos(math.radians(lat_c))) / math.pi
+            ) / 2.0 * n
+            tx, ty = int(x_f), int(y_f)
+            if (tx, ty) not in tiles:
+                resp = client.get(
+                    _TERRARIUM_TILE.format(z=z, x=tx, y=ty), timeout=12.0)
+                tiles[(tx, ty)] = (
+                    _decode_png(resp.content)
+                    if resp.status_code == 200 else None
+                )
+            decoded = tiles[(tx, ty)]
+            if not decoded:
+                return None
+            width, height, rgba = decoded
+            px = min(width - 1, max(0, int((x_f - tx) * width)))
+            py = min(height - 1, max(0, int((y_f - ty) * height)))
+            i = (py * width + px) * 4
+            r, g, b = rgba[i], rgba[i + 1], rgba[i + 2]
+            out.append(r * 256.0 + g + b / 256.0 - 32768.0)
+    except Exception:
+        return None
+    return out
 
 
 def _finite_float(val: object) -> float | None:
@@ -97,6 +149,7 @@ def enrich_gpx_elevation_detailed(data: bytes) -> tuple[bytes, bool, int, int]:
     lats = ",".join(f"{segments[si][pi].latitude:.5f}" for si, pi in flat_refs)
     lons = ",".join(f"{segments[si][pi].longitude:.5f}" for si, pi in flat_refs)
 
+    elevations = None
     try:
         client = get_sync_client()
         resp = client.get(
@@ -104,12 +157,19 @@ def enrich_gpx_elevation_detailed(data: bytes) -> tuple[bytes, bool, int, int]:
             params={"latitude": lats, "longitude": lons},
             timeout=12.0,
         )
-        if resp.status_code != 200:
-            return data, False, total_points - has_ele, total_points
-        elevations = resp.json().get("elevation")
-        if not isinstance(elevations, list) or len(elevations) != len(flat_refs):
-            return data, False, total_points - has_ele, total_points
+        if resp.status_code == 200:
+            got = resp.json().get("elevation")
+            if isinstance(got, list) and len(got) == len(flat_refs):
+                elevations = got
     except Exception:
+        elevations = None
+    if elevations is None:
+        # DEM fallback: sample the Terrarium tiles behind the 3D view.
+        elevations = _terrarium_elevations(
+            [(segments[si][pi].latitude, segments[si][pi].longitude)
+             for si, pi in flat_refs]
+        )
+    if elevations is None:
         return data, False, total_points - has_ele, total_points
 
     # Validate all returned values before mutating any point

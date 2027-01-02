@@ -7253,7 +7253,7 @@ async function openExploreElevationDrawer(feature) {
   } catch (err) {
     if (err?.name === "AbortError" || exploreElevActiveKey !== key) return;
     statsEl.textContent = "";
-    chartEl.innerHTML = `<div class="muted small" style="padding:36px 0;text-align:center;">Elevation profile unavailable for this trail.</div>`;
+    chartEl.innerHTML = `<div class="muted small" style="padding:36px 0;text-align:center;">Elevation profile unavailable for this trail${err?.message ? ` — ${escapeHtml(err.message)}` : ""}.</div>`;
   }
 }
 
