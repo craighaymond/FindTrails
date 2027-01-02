@@ -1019,12 +1019,26 @@ async function syncCampWaterOverlay(targetMap, loaded, enabled, sourceId, circle
   }
 }
 
+/* Weather card shares the top-right corner with the trail-details
+   popup: whenever it appears, grows (loading -> forecast), or hides,
+   re-stack the popup below it (default position only; a user-dragged
+   popup keeps its saved spot). */
+function _repositionInspectorForWeather(cardId) {
+  if (typeof _positionTrailInspector !== "function") return;
+  if (cardId === "explore-weather-card") {
+    _positionTrailInspector("explore-trail-inspector", ["explore-sat-date-badge", "explore-weather-card"]);
+  } else if (cardId === "weather-card") {
+    _positionTrailInspector("map-trail-inspector", ["sat-date-badge", "weather-card"]);
+  }
+}
+
 async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLayerId, sourceId, layerId) {
   const card = document.getElementById(cardId);
   if (!targetMap || !loaded) {
     if (enabled && card) {
       card.innerHTML = `<div class="muted small">⏳ Map is still loading — weather will appear in a moment...</div>`;
       card.classList.remove("hidden");
+      _repositionInspectorForWeather(cardId);
     }
     return;
   }
@@ -1033,6 +1047,7 @@ async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLaye
     _overlayGuard(cardId).invalidate();
     if (card) card.classList.add("hidden");
     if (targetMap.getLayer(layerId)) targetMap.setLayoutProperty(layerId, "visibility", "none");
+    _repositionInspectorForWeather(cardId);
     return;
   }
   const _wxToken = _overlayGuard(cardId).begin();
@@ -1040,6 +1055,7 @@ async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLaye
   if (card && card.classList.contains("hidden")) {
     card.innerHTML = `<div class="muted small">⏳ Loading live radar &amp; forecast...</div>`;
     card.classList.remove("hidden");
+    _repositionInspectorForWeather(cardId);
   }
 
   const c = targetMap.getCenter();
@@ -1133,6 +1149,7 @@ async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLaye
     }
   } finally {
     bgTaskEnd(`weather-${cardId}`);
+    _repositionInspectorForWeather(cardId);
   }
 }
 
@@ -2530,8 +2547,8 @@ function openExploreTrailInspector(p, key, badgeHtml, onClose) {
       <div class="popup-stat-big popup-stat-distance">Distance: <b>${fmtDist(p.distance_km)}</b> (${escapeHtml(p.route_type)})</div>
       <div class="popup-stat-big popup-stat-gain">Elev Gain: <b>…</b></div>
       ${p.difficulty ? `<div class="popup-stat-difficulty">Difficulty: ${difficultyBadgeHtml(p.difficulty)}</div>` : ""}
-      <div class="popup-stat-est-time">Estimated time: <b>…</b></div>
-      <div class="popup-stat-grade">Grade: <b>…</b></div>
+      <div class="popup-stat-big popup-stat-est-time">Estimated time: <b>…</b></div>
+      <div class="popup-stat-big popup-stat-grade">Grade: <b>…</b></div>
       <div>${p.already_downloaded ? '<span class="status-tag tag-saved">Already in Library</span>' : '<span class="status-tag tag-new">Available</span>'}</div>
     </div>
     <div class="popup-actions">
@@ -2594,8 +2611,8 @@ function showTrailPopup(featureProps, lngLat) {
       <div class="popup-stat-big popup-stat-distance">Distance: <b>${fmtDistWithType(props.distance_km, rt)}</b></div>
       <div class="popup-stat-big popup-stat-gain">Elev Gain: <b>${props.elevation_gain_m > 0 ? "↗ " + fmtElev(props.elevation_gain_m) : "—"}</b></div>
       ${popupDiffHtml ? `<div class="popup-stat-difficulty">Difficulty: ${popupDiffHtml}</div>` : ""}
-      <div class="popup-stat-est-time">Estimated time: <b>…</b></div>
-      <div class="popup-stat-grade">Grade: <b>…</b></div>
+      <div class="popup-stat-big popup-stat-est-time">Estimated time: <b>…</b></div>
+      <div class="popup-stat-big popup-stat-grade">Grade: <b>…</b></div>
       <div class="popup-stat-source">Source: ${escapeHtml(friendlySourceLabel(props.source))}${props.gpx_date ? ` (GPX date: ${escapeHtml(props.gpx_date)})` : ""}</div>
     </div>
     <div class="popup-actions">

@@ -113,9 +113,12 @@ def test_left_list_click_updates_details_window(editor):  # noqa: F811
     assert not any("Explore" in (m or "") for m in menu_items), menu_items
     page.keyboard.press("Escape")
     page.wait_for_timeout(300)
-    # Distance/gain lines larger than the difficulty/steepest lines.
+    # Distance, elev gain, estimated time and grade all the same
+    # headline size (Craig 2027-01-02); difficulty stays smaller.
+    assert lines[0]["fontSize"] == lines[1]["fontSize"], lines
+    assert lines[3]["fontSize"] == lines[0]["fontSize"], lines
+    assert lines[4]["fontSize"] == lines[0]["fontSize"], lines
     assert lines[0]["fontSize"] > lines[2]["fontSize"], lines
-    assert lines[1]["fontSize"] > lines[2]["fontSize"], lines
 
     out = os.environ.get("FINDTRAILS_SELECTION_SHOTS")
     if out:
@@ -149,6 +152,9 @@ def test_selection_sync_wiring_present():
                 "popup-stat-difficulty", "popup-stat-est-time",
                 "popup-stat-grade"):
         assert cls in explore, cls
+    # Estimated time + grade headline-sized like distance, both cards.
+    assert src.count("popup-stat-big popup-stat-est-time") == 2
+    assert src.count("popup-stat-big popup-stat-grade") == 2
     assert "_fillExploreInspectorStats" in src
     # Explore left-list + button is enlarged.
     assert "explore-row-add-btn" in src

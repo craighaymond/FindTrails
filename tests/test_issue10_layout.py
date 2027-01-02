@@ -96,6 +96,54 @@ def test_issue10_02_inspector_not_clipped(editor, page):  # noqa: F811
     assert geo["top"] >= 0 and geo["bottom"] >= 0, geo
 
 
+def test_issue10_02b_inspector_not_on_weather_card(editor, page):  # noqa: F811
+    # Craig 2027-01-02: the trail-details popup's default top-right
+    # spot sat on top of the weather window. Weather appearing after
+    # the popup (or growing loading -> forecast) must re-stack the
+    # popup below it; weather hiding must let it move back up.
+    geo = page.evaluate(
+        """async () => {
+          _saveTrailInspectorPos(null);
+          const el = document.getElementById('map-trail-inspector');
+          const wx = document.getElementById('weather-card');
+          wx.classList.add('hidden');
+          el.classList.remove('hidden', 'user-moved');
+          el.innerHTML = '<div class="map-trail-inspector-header">'
+            + '<strong>Flatiron via Siphon Draw</strong></div>'
+            + '<div class="popup-stats">'
+            + '<div class="popup-stat-big popup-stat-distance">Distance: <b>4.5 mi</b></div>'
+            + '<div class="popup-stat-big popup-stat-gain">Elev Gain: <b>2,995 ft</b></div>'
+            + '<div class="popup-stat-big popup-stat-grade">Grade: <b>12% avg / 38% max</b></div>'
+            + '</div>';
+          _positionTrailInspector('map-trail-inspector',
+                                  ['sat-date-badge', 'weather-card']);
+          const wrap = el.offsetParent.getBoundingClientRect();
+          const before = el.getBoundingClientRect().top - wrap.top;
+          // Weather turns on after the popup is already showing.
+          await syncWeatherOverlay(null, false, true, 'weather-card',
+                                   null, 'weather-radar', 'weather-radar-layer');
+          const wxR = wx.getBoundingClientRect();
+          const during = el.getBoundingClientRect().top - wrap.top;
+          const wxBottom = wxR.bottom - wrap.top;
+          // Weather turns back off: popup returns to the top.
+          await syncWeatherOverlay({getLayer: () => null}, true, false,
+                                   'weather-card', null,
+                                   'weather-radar', 'weather-radar-layer');
+          const after = el.getBoundingClientRect().top - wrap.top;
+          const fonts = [...el.querySelectorAll('.popup-stat-big')]
+            .map((d) => parseFloat(getComputedStyle(d).fontSize));
+          return {before, during, wxBottom, after, fonts,
+                  wxHidden: wx.classList.contains('hidden')};
+        }""")
+    shot(editor, "02b-inspector-weather")
+    page.evaluate(
+        "document.getElementById('map-trail-inspector').classList.add('hidden')")
+    assert geo["during"] >= geo["wxBottom"] + 4, geo
+    assert geo["after"] <= geo["before"] + 2, geo
+    assert geo["wxHidden"], geo
+    assert len(set(geo["fonts"])) == 1, geo
+
+
 def test_issue10_03_explore_filters_do_not_cover_toolbar(editor, page):  # noqa: F811
     page.set_viewport_size({"width": 1024, "height": 768})
     page.evaluate("document.querySelector('.tab-btn[data-tab=\"explore\"]')?.click()")
