@@ -141,8 +141,10 @@ def test_groups_wiring():
                    'id="btn-lib-add-to-group"',
                    'id="btn-trip-device-group"',
                    'id="devnav-add-to-group"',
-                   "Device groups (trip packs)"):
+                   "Device groups"):
         assert needle in index, needle
+    assert "trip pack" not in index.lower()
+    assert "trip pack" not in app_js.lower()
     for needle in ("/api/device-groups", "record-offload",
                    "recognized, no new name needed",
                    "addTrailsToDeviceGroupPrompt",

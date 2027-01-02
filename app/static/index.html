@@ -118,7 +118,7 @@
               <select id="filter-device-group" aria-label="Filter by device group">
                 <option value="">All device groups</option>
               </select>
-              <button class="btn btn-sm" id="btn-lib-add-to-group" type="button" title="Add the selected trail to a device group (trip pack)">Add to group…</button>
+              <button class="btn btn-sm" id="btn-lib-add-to-group" type="button" title="Add the selected trail to a device group">Add to group…</button>
             </div>
             <div class="chip-bar" id="lib-chips">
               <button type="button" class="filter-chip active" aria-pressed="true" data-chip="all">All</button>
@@ -179,10 +179,9 @@
           <button type="button" class="explore-section-header lib-groups-toggle"
                   id="btn-toggle-lib-groups" aria-expanded="false"
                   aria-controls="lib-groups-body"
-                  title="Edit, merge, or load a trip pack">
+                  title="Edit, merge, or load a device group">
             <span class="explore-section-caret" id="lib-groups-caret" aria-hidden="true">▸</span>
             <span class="explore-section-title" id="lib-groups-title">Device groups</span>
-            <span class="muted small">trip packs</span>
           </button>
           <div class="hidden" id="lib-groups-body">
             <div id="lib-groups-list"></div>
@@ -312,7 +311,7 @@
               <div class="trip-detail-actions">
                 <button class="btn btn-sm" id="btn-trip-toggle-area" type="button" title="Browse and add trails from this trip's Explore area">🧭 Area Trails</button>
                 <button class="btn btn-primary btn-sm" id="btn-trip-add-trails" type="button">＋ Add trails</button>
-                <button class="btn btn-sm" id="btn-trip-device-group" type="button" title="Save this trip's trails as a device group (trip pack) to load/offload together">Make device group</button>
+                <button class="btn btn-sm" id="btn-trip-device-group" type="button" title="Save this trip's trails as a device group to load/offload together">Make device group</button>
                 <button class="btn btn-sm" id="btn-trip-send" type="button" title="Send every trail in this trip to a plugged-in Garmin in one operation">Send trip to device</button>
                 <button class="btn btn-sm" id="btn-trip-export" type="button" title="Download this trip's GPX files as a .zip">Export .zip</button>
                 <button class="btn btn-sm" id="btn-trip-share" type="button" aria-haspopup="menu" aria-expanded="false" title="Share this trip">Share</button>
@@ -949,7 +948,7 @@
               <span class="muted small" id="devnav-library-count"></span>
               <button class="btn btn-sm" id="devnav-lib-select-all" type="button" title="Select all trails matching the current filters">Select all</button>
               <button class="btn btn-sm" id="devnav-lib-deselect-all" type="button" title="Deselect trails matching the current filters">Deselect all</button>
-              <button class="btn btn-sm" id="devnav-add-to-group" type="button" disabled title="Add selected trails to a device group (trip pack)">Add to group…</button>
+              <button class="btn btn-sm" id="devnav-add-to-group" type="button" disabled title="Add selected trails to a device group">Add to group…</button>
               <button class="btn btn-sm" id="devnav-send" type="button" disabled>Send to device →</button>
             </div>
           </div>
@@ -991,7 +990,7 @@
         </div>
         <div class="devnav-groups" id="devnav-groups">
           <div class="devnav-pane-head">
-            <h3 id="devnav-groups-title">Device groups (trip packs)</h3>
+            <h3 id="devnav-groups-title">Device groups</h3>
             <span class="muted small">Offload a set once, load it back for the next trip. Re-offloading a known group never asks for a new name.</span>
           </div>
           <div id="devnav-groups-list"></div>

@@ -16030,7 +16030,7 @@ async function _saveEditorTrail(mode) {
     }
     refreshLibrary();
     if (mode !== "overwrite" && res.trail?.id &&
-        window.confirm("Add this saved trail to a device group (trip pack)?")) {
+        window.confirm("Add this saved trail to a device group?")) {
       await window.addTrailsToDeviceGroupPrompt([Number(res.trail.id)]);
     }
     if (pendingTripEdit && res.trail?.id && tripsState.current?.id === pendingTripEdit.tripId) {
@@ -25465,7 +25465,7 @@ function renderDeviceNavigator() {
   }
 }
 
-/* ---- Device groups / trip packs (#24) ---- */
+/* ---- Device groups (#24) ---- */
 window._deviceGroupMemberships = {};
 async function refreshDeviceGroupMemberships() {
   try {
@@ -25536,7 +25536,7 @@ function _renderDeviceGroups() {
     ? devnavState.groups : (window._deviceGroups || []);
   const title = document.getElementById("devnav-groups-title");
   if (title) title.textContent =
-    `Device groups (trip packs)${groups.length ? ` — ${groups.length}` : ""}`;
+    `Device groups${groups.length ? ` — ${groups.length}` : ""}`;
   const libTitle = document.getElementById("lib-groups-title");
   if (libTitle) libTitle.textContent =
     `Device groups${groups.length ? ` — ${groups.length}` : ""}`;
@@ -26072,7 +26072,7 @@ document.getElementById("devnav-offload")?.addEventListener("click", async () =>
       if (!recognized) {
         const stamp = formatLocalDate(new Date());
         const name = window.prompt(
-          "Save these offloaded trails as a device group (trip pack)?\n" +
+          "Save these offloaded trails as a device group?\n" +
           "Type a group name, or leave blank / Cancel for no group:",
           `${devnavState.stats?.device_name || "Device"} ${stamp}`);
         groupChoice = name?.trim() ? { name: name.trim() } : { no_group: true };
