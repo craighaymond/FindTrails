@@ -58,6 +58,12 @@ def test_built_routes_frontend_lists_unsaved_plans():
     assert "_builtRoutePlan" in js
     assert "_renderBuiltRoutePlanItemHtml" in js
     assert "Not saved as GPX yet" in js
+    # The unsaved label slow-glows so it is not missed in the stats line.
+    assert 'class="unsaved-plan-label"' in js
+    css = (ROOT / "app/static/styles.css").read_text()
+    assert ".unsaved-plan-label" in css
+    assert "unsaved-plan-glow" in css
+    assert "prefers-reduced-motion" in css.split(".unsaved-plan-label")[1][:600]
     assert "data-built-route-id" in js
     # Saved plans are not double-counted: unsaved list skips trip ids
     # that already have a planned_trip library trail.

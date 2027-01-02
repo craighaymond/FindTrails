@@ -3907,6 +3907,25 @@ input[type="checkbox"] { width: 16px; height: 16px; flex-shrink: 0; }
   }
 }
 
+/* Unsaved Route Builder plan label in My Trails Built Routes: slow
+   amber glow so "Not saved as GPX yet" is not missed in the stats line. */
+@keyframes unsaved-plan-glow {
+  0%, 100% { text-shadow: 0 0 3px rgba(251, 191, 36, 0.45); }
+  50% { text-shadow: 0 0 9px rgba(251, 191, 36, 0.9), 0 0 16px rgba(251, 191, 36, 0.5); }
+}
+.unsaved-plan-label {
+  color: #fcd34d;
+  font-size: 12px;
+  font-weight: 600;
+  animation: unsaved-plan-glow 3.2s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .unsaved-plan-label {
+    animation: none;
+    text-shadow: 0 0 6px rgba(251, 191, 36, 0.8);
+  }
+}
+
 .unnamed-count-badge {
   display: inline-block;
   margin-left: 4px;

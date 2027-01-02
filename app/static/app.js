@@ -3790,7 +3790,7 @@ function _renderBuiltRoutePlanItemHtml(trip) {
       <span>${n} trail${n === 1 ? "" : "s"}</span>
       ${km > 0 ? `<span>${km.toFixed(1)} km / ${(km * 0.621371).toFixed(1)} mi</span>` : ""}
       ${gain > 0 ? `<span class="muted">↗ ${Math.round(gain)} m / ${Math.round(gain * 3.28084)} ft</span>` : ""}
-      <span class="muted small">Not saved as GPX yet</span>
+      <span class="unsaved-plan-label" title="This Route Builder plan has not been saved as a GPX yet — open it in Route Builder and save to create one">Not saved as GPX yet</span>
     </div>
     <div class="trail-item-actions">
       <button class="btn btn-sm" type="button" title="Open and edit this route in Route Builder" data-action="open-trip-builder" data-trip-id="${Number(trip.id)}">Edit Route</button>
